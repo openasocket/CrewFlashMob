@@ -1,0 +1,5 @@
+interface:
+  display_name: "Crew Flashmob"
+  short_description: "Run parallel disjoint Crew persona slices on a shared board with read-only verifiers."
+policy:
+  allow_implicit_invocation: false

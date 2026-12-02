@@ -1,0 +1,5 @@
+interface:
+  display_name: "Crew Mob"
+  short_description: "Shorthand alias for /crew-flashmob parallel multi-persona execution."
+policy:
+  allow_implicit_invocation: false

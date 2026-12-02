@@ -1,17 +1,17 @@
 {
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "crew-flashmob",
+  "description": "Standalone Crew Flashmob coordinator skills (/crew, /crew-plan, /crew-flashmob, /crew-mob) and deterministic planner CLI.",
   "owner": {
     "name": "openasocket"
-  },
-  "metadata": {
-    "description": "Standalone Crew Flashmob coordinator skills and deterministic planner CLI."
   },
   "plugins": [
     {
       "name": "crew-flashmob",
       "source": "./",
       "description": "Standalone Crew Flashmob coordinator skills (/crew, /crew-plan, /crew-flashmob, /crew-mob) and zero-dependency planner CLI.",
-      "version": "0.1.0"
+      "version": "0.1.1",
+      "category": "productivity"
     }
   ]
 }

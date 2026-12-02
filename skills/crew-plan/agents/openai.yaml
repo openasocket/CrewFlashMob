@@ -1,0 +1,5 @@
+interface:
+  display_name: "Crew Plan"
+  short_description: "Decompose a task into 1-8 disjoint Crew slices and validate ownership without running workers."
+policy:
+  allow_implicit_invocation: false
