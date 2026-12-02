@@ -4,8 +4,9 @@
  * Standalone Crew Flashmob CLI (`crew-flashmob` / `crew-mob`).
  *
  * Commands:
- *   crew-flashmob plan [--json]                         Read JSON FlashmobRequest on stdin, emit validated plan.
- *   crew-flashmob mob plan [--json]                     Alias for `plan`.
+ *   crew-flashmob plan [--json] [--host <id>]           Read JSON FlashmobRequest on stdin, emit validated plan.
+ *   crew-flashmob mob plan [--json] [--host <id>]       Alias for `plan`.
+ *   crew-flashmob harness [--json]                      Detect active runtime harness & provider policy.
  *   crew-flashmob board validate --file <path>          Validate a `.crew/flashmob/<name>/board.md` file.
  *   crew-flashmob board post --file <path> --flashmob <slug> --number <n> --from <h> --to <h> [--body <text>]
  *   crew-flashmob status [--json] [--cwd <dir>]         List installed Crew personas and active flashmob boards.
@@ -21,9 +22,11 @@ const {
   appendBoardPost,
   slugOk,
 } = require('../lib/flashmob');
+const { detectRuntimeHarness } = require('../lib/harness');
 
 const MAX_STDIN_BYTES = 256 * 1024;
 const MAX_BOARD_BYTES = 512 * 1024;
+const MAX_DESCRIPTOR_BYTES = 32 * 1024;
 
 function readStdinBounded(maxBytes = MAX_STDIN_BYTES) {
   const raw = fs.readFileSync(0, 'utf8');
@@ -74,15 +77,74 @@ function writeFileAtomicNoFollow(filePath, content) {
   fs.renameSync(tmpPath, filePath);
 }
 
+function resolveCrewConfigDir(env = process.env) {
+  const safeEnv = env || process.env;
+  if (safeEnv.CREW_CONFIG_DIR && String(safeEnv.CREW_CONFIG_DIR).trim()) {
+    return path.resolve(String(safeEnv.CREW_CONFIG_DIR).trim());
+  }
+  const home = safeEnv.HOME || safeEnv.USERPROFILE || os.homedir();
+  const base = safeEnv.XDG_CONFIG_HOME && String(safeEnv.XDG_CONFIG_HOME).trim()
+    ? String(safeEnv.XDG_CONFIG_HOME).trim()
+    : path.join(home, '.config');
+  return path.join(base, 'crew');
+}
+
+function readRegisteredPersonas(env = process.env) {
+  const regDir = path.join(resolveCrewConfigDir(env), 'registry', 'personas');
+  const registered = new Map();
+  try {
+    const dirSt = fs.lstatSync(regDir);
+    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return registered;
+    for (const name of fs.readdirSync(regDir).sort()) {
+      if (!name.endsWith('.json') || name.startsWith('.')) continue;
+      const fullPath = path.join(regDir, name);
+      try {
+        const st = fs.lstatSync(fullPath);
+        if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > MAX_DESCRIPTOR_BYTES) continue;
+        const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        const id = typeof parsed.id === 'string' ? parsed.id.trim().toLowerCase() : '';
+        if (!slugOk(id)) continue;
+        const displayName = typeof parsed.handle === 'string' && parsed.handle.trim() ? parsed.handle.trim() : id;
+        registered.set(id, displayName);
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    return registered;
+  }
+  return registered;
+}
+
 function detectInstalledPersonas(env = process.env) {
-  const home = env.HOME || env.USERPROFILE || os.homedir();
-  const claudeRoot = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
-  const codexRoot = env.CODEX_HOME || path.join(home, '.codex');
+  const safeEnv = env || process.env;
+  const home = safeEnv.HOME || safeEnv.USERPROFILE || os.homedir();
+  const claudeRoot = safeEnv.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+  const codexRoot = safeEnv.CODEX_HOME || path.join(home, '.codex');
   const agyPlugins = path.join(home, '.gemini', 'config', 'plugins');
+  const geminiExt = path.join(home, '.gemini', 'extensions');
   const grokPlugins = path.join(home, '.grok', 'installed-plugins');
+  const cursorPlugins = path.join(home, '.cursor', 'plugins');
+  const copilotRoot = safeEnv.COPILOT_HOME || path.join(home, '.copilot');
+
+  let grokEntries = [];
+  if (fs.existsSync(grokPlugins)) {
+    try {
+      grokEntries = fs.readdirSync(grokPlugins);
+    } catch {
+      grokEntries = [];
+    }
+  }
+
+  const registered = readRegisteredPersonas(safeEnv);
+  const catalog = new Map(Object.entries(OFFICIAL_HANDLES));
+  for (const [id, displayName] of registered.entries()) {
+    if (!catalog.has(id)) catalog.set(id, displayName);
+  }
 
   const personas = [];
-  for (const [id, displayName] of Object.entries(OFFICIAL_HANDLES)) {
+  for (const [id, displayName] of catalog.entries()) {
     const harnesses = [];
     if (fs.existsSync(path.join(claudeRoot, 'plugins', 'cache', id)) || fs.existsSync(path.join(claudeRoot, 'plugins', 'marketplaces', id))) {
       harnesses.push('claude');
@@ -93,13 +155,20 @@ function detectInstalledPersonas(env = process.env) {
     if (fs.existsSync(path.join(agyPlugins, id))) {
       harnesses.push('antigravity');
     }
-    if (fs.existsSync(grokPlugins)) {
-      try {
-        const entries = fs.readdirSync(grokPlugins);
-        if (entries.some((e) => e === id || e === `${id}-local` || e.startsWith(`${id}-`))) {
-          harnesses.push('grok');
-        }
-      } catch {}
+    if (grokEntries.some((e) => e === id || e === `${id}-local` || e.startsWith(`${id}-`))) {
+      harnesses.push('grok');
+    }
+    if (fs.existsSync(path.join(cursorPlugins, id))) {
+      harnesses.push('cursor');
+    }
+    if (fs.existsSync(path.join(geminiExt, id))) {
+      harnesses.push('gemini');
+    }
+    if (fs.existsSync(path.join(copilotRoot, 'plugins', id)) || fs.existsSync(path.join(copilotRoot, 'skills', id))) {
+      harnesses.push('copilot');
+    }
+    if (registered.has(id)) {
+      harnesses.push('crew-registry');
     }
     if (harnesses.length > 0) {
       personas.push({ id, displayName, harnesses });
@@ -160,12 +229,13 @@ function formatUsage() {
     'Usage: crew-flashmob <command> [options]',
     '',
     'Commands:',
-    '  plan [--json]                Validate a JSON FlashmobRequest on stdin and emit the plan',
+    '  plan [--json] [--host <id>]  Validate a JSON FlashmobRequest on stdin (auto-detects host if omitted)',
     '  mob plan [--json]            Alias for `plan`',
+    '  harness [--json]             Detect active runtime harness and provider optimization policy',
     '  board validate --file <p>    Validate a closed-marker Crew flashmob board file',
     '  board post --file <p> --flashmob <slug> --number <n> --from <h> --to <h> [--body <text>]',
     '                               Atomically append an idempotent post (reads stdin if --body omitted)',
-    '  status [--json] [--cwd <d>]  List installed Crew personas and active .crew/flashmob boards',
+    '  status [--json] [--cwd <d>]  List installed Crew personas, detected harness, and active boards',
     '  -h, --help                   Show this help message',
   ].join('\n');
 }
@@ -192,6 +262,18 @@ function runCli(argv, io = {}) {
   }
   const asJson = args.includes('--json');
 
+  if (cmd === 'harness') {
+    const explicitHost = getFlagValue(args, '--host');
+    const info = detectRuntimeHarness(env, explicitHost);
+    return {
+      ok: true,
+      stdout: asJson
+        ? `${JSON.stringify(info, null, 2)}\n`
+        : `Harness: ${info.host || 'undetected'} (source=${info.source}${info.provider ? `, provider=${info.provider}, guard=${info.billingGuard}, verifier=${info.readOnlyTier}` : ''})\n`,
+      data: info,
+    };
+  }
+
   if (cmd === 'plan') {
     const raw = readStdin();
     let req;
@@ -199,6 +281,14 @@ function runCli(argv, io = {}) {
       req = JSON.parse(raw);
     } catch (err) {
       throw new Error(`Invalid JSON on stdin: ${err.message}`);
+    }
+    const cliHost = getFlagValue(args, '--host');
+    if (req && typeof req === 'object' && !Array.isArray(req) && (cliHost || req.host === undefined || req.host === null || req.host === '' || req.host === 'auto')) {
+      const detected = detectRuntimeHarness(env, cliHost || (req.host === 'auto' ? null : req.host));
+      if (!detected.host) {
+        throw new Error('Could not auto-detect flashmob host; set "host" in request JSON, pass --host <id>, or set CREW_HARNESS');
+      }
+      req = { ...req, host: detected.host };
     }
     const plan = planFlashmob(req);
     return {
@@ -252,13 +342,15 @@ function runCli(argv, io = {}) {
 
   if (cmd === 'status') {
     const cwd = getFlagValue(args, '--cwd') || process.cwd();
+    const detectedHarness = detectRuntimeHarness(env);
     const personas = detectInstalledPersonas(env);
     const boards = discoverActiveBoards(cwd);
-    const payload = { personas, boards };
+    const payload = { detectedHarness, personas, boards };
     if (asJson) {
       return { ok: true, stdout: `${JSON.stringify(payload, null, 2)}\n`, data: payload };
     }
     const lines = [
+      `Runtime Harness: ${detectedHarness.host || 'undetected'} (source=${detectedHarness.source})`,
       `Installed Crew Personas (${personas.length}):`,
       ...personas.map((p) => `  - ${p.displayName} (${p.id}): ${p.harnesses.join(', ')}`),
       `Active Flashmob Boards (${boards.length}):`,

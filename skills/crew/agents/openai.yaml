@@ -1,0 +1,5 @@
+interface:
+  display_name: "Crew Coordinator"
+  short_description: "Route /crew plan, mob, flashmob, and status across installed Crew personas."
+policy:
+  allow_implicit_invocation: false

@@ -1,12 +1,8 @@
 ---
 name: crew-flashmob
-description: >
-  Coordinate parallel independent work across installed Crew personas on one
-  shared board (.crew/flashmob/<name>/board.md). Use when a task splits across
-  files, packages, or questions, or when a second persona should check the
-  result before the user sees it. The coordinator assigns slices and does not
-  do the technical work.
+description: Coordinate parallel disjoint Crew persona slices and read-only verifiers on .crew/flashmob/<name>/board.md.
 argument-hint: "<goal or approved plan>"
+disable-model-invocation: true
 ---
 
 # Crew Flashmob (`/crew-flashmob` · `/crew mob`)
@@ -44,20 +40,20 @@ Run the deterministic planner and follow its output — do not invent a differen
 
 ## Lanes
 
-| Lane | Persona | Worker skill | Role | May write | Checker |
+| Lane | Persona | Worker skill | Role | May write | Checker handle (skill) |
 | --- | --- | --- | --- | --- | --- |
 | `value` | RainMaker | `rainmaker` | value | no | RainMaker is the value check |
-| `decompose` | PropellerHead | `propellerhead` | decompose | yes | `propellerhead-postmortem` |
-| `implement` | NeckBeard | `neckbeard` | implement | yes | `neckbeard-reviewer` |
-| `experience` | Hipster | `hipster` | experience | yes | `hipster-verifier` |
+| `decompose` | PropellerHead | `propellerhead` | decompose | yes | `propellerhead-postmortem` (`propellerhead-postmortem`) |
+| `implement` | NeckBeard | `neckbeard` | implement | yes | `neckbeard-reviewer` (`neckbeard-review`) |
+| `experience` | Hipster | `hipster` | experience | yes | `hipster-verifier` (`hipster-verify`) |
 | `audit` | EdgeLord | `edgelord-redteam` | audit | no | EdgeLord is the adversarial check |
-| `infra` | InfraSmith | `infrasmith` | implement | yes | `infrasmith-auditor` |
-| `policy` | RedLine | `redline-auditor` | audit | no | RedLine is the policy check |
-| `support` | UserChamp | `userchamp` | support | yes | `userchamp-triage` |
-| `narrative` | StoryTeller | `storyteller` | narrative | yes | `storyteller-auditor` |
-| `growth` | CloutChaser | `cloutchaser` | growth | yes | `cloutchaser-reviewer` |
-| `metrics` | MeasureUp | `measureup` | metrics | yes | `measureup-auditor` |
-| `sales` | DealMaker | `dealmaker` | sales | yes | `dealmaker-reviewer` |
+| `infra` | InfraSmith | `infrasmith` | implement | yes | `infrasmith-auditor` (`infrasmith`) |
+| `policy` | RedLine | `redline-review` | audit | no | RedLine is the policy check |
+| `support` | UserChamp | `userchamp` | support | yes | `userchamp-triage` (`userchamp-triage`) |
+| `narrative` | StoryTeller | `storyteller` | narrative | yes | `storyteller-auditor` (`storyteller`) |
+| `growth` | CloutChaser | `cloutchaser` | growth | yes | `cloutchaser-reviewer` (`cloutchaser`) |
+| `metrics` | MeasureUp | `measureup` | metrics | yes | `measureup-auditor` (`measureup`) |
+| `sales` | DealMaker | `dealmaker` | sales | yes | `dealmaker-reviewer` (`dealmaker`) |
 
 Hipster checks experience only: UX, DX, and graphics. Marketing goes to CloutChaser, sales to DealMaker, support to UserChamp, code review to NeckBeard, and an adversarial pass to EdgeLord. `value`, `audit`, and `policy` are already the check, so they stay read-only and do not get a second checker. HeadHoncho is the coordinator posture, not a worker.
 
@@ -84,11 +80,13 @@ The monitor is you. Do not start a monitor agent. If a wave returns no board pos
 
 ## How to start a worker
 
-Give each worker only its brief: goal, owned paths, forbidden paths, and done-when. Tell it to read the skill named on that member, use the installed version, and not invent a version or a link.
+Give each worker only its brief: goal, owned paths, forbidden paths, and done-when. Tell it to read the skill named on that member (falling back to `agents.disabled/<skill>.md` or `agents/<skill>.md` when a persona's read-only checker ships as an agent role rather than a separate `SKILL.md`), use the installed version, and not invent a version or a link.
 
-- **Antigravity:** a worker that may change files uses the built-in `self` helper (`1x`). A worker that must not change files uses the built-in `research` helper (`1x`). Load the persona skill into that helper. Do not call `define_subagent` and do not start a custom plugin agent.
+- **Antigravity (`1x`):** writers use built-in `self`; read-only workers/verifiers use built-in `research`. Load the persona skill (or `agents.disabled/<role>.md`) into that helper. Never call `define_subagent` or custom plugin agents.
+- **Codex:** use built-in `worker` for writers and `explorer` for read-only verifiers (loaded with the persona skill) under bounded concurrency (`max_concurrent_threads_per_session <= 4`, `max_depth = 1`).
+- **Grok:** use `general-purpose` for writers and `explore` for read-only verifiers (`max_depth = 1`, `max_concurrent <= 4`).
 - **Crew app:** start an official worker on the named persona. A session persona uses its basis persona plus the session card.
-- **Other CLIs (Claude Code, Codex, Grok, Cursor, Gemini, Copilot, Pi, OpenCode):** start an official worker through that persona's installed skill. A session persona loads its basis skill and includes the session card.
+- **Claude Code & other CLIs:** start an official worker via that persona's installed skill (or `agents.disabled/<role>.md` in skills-only mode). A session persona loads its basis skill and includes the session card.
 
 When the plan says `separateWorkingCopies`, give each writer its own working copy (e.g., `workspace: "share"` or git worktree) and land those changes before removing the copy. One writer may use the current workspace.
 

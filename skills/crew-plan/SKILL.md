@@ -1,12 +1,8 @@
 ---
 name: crew-plan
-description: >
-  Break down a task into 1 to 8 disjoint slices mapped to installed Crew
-  personas, assign read-only verifiers, and validate path ownership with
-  crew-flashmob plan --json without spawning workers yet. Use for `/crew plan`,
-  `/crew-plan`, or whenever the user wants a multi-persona work breakdown
-  before launching execution.
+description: Plan 1-8 disjoint Crew persona slices with conflict-checked ownership via crew-flashmob plan without spawning workers.
 argument-hint: "<goal or feature to break down>"
+disable-model-invocation: true
 ---
 
 # Crew Plan (`/crew-plan` · `/crew plan`)

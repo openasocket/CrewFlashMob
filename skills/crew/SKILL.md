@@ -1,12 +1,8 @@
 ---
 name: crew
-description: >
-  Top-level Crew coordinator skill for breaking down, assigning, and verifying
-  work across installed Crew personas without requiring the Crew desktop app.
-  Routes `/crew plan` to planning-only decomposition, `/crew mob` or
-  `/crew flashmob` to parallel worker execution on a shared board, and
-  `/crew status` to inspect installed personas and active boards.
+description: Route /crew plan, mob, flashmob, and status across installed Crew personas without requiring the Crew app.
 argument-hint: "<plan|mob|flashmob|status> [goal]"
+disable-model-invocation: true
 ---
 
 # Crew Coordinator (`/crew`)
@@ -24,11 +20,15 @@ Inspect the first argument or user intent and follow the matching skill:
    - Read and follow `skills/crew-flashmob/SKILL.md`.
    - Validate the plan, seed `.crew/flashmob/<name>/board.md`, launch workers in waves, run read-only persona checkers, route any fixes to the owning worker only, and summarize what landed.
 3. **`status` (`/crew status`):**
-   - Run `crew-flashmob status` (or inspect `~/.gemini/config/plugins`, `~/.claude/plugins/cache`, `~/.codex/plugins/cache`, `~/.grok/installed-plugins`, and `.crew/flashmob/*/board.md`) and report installed personas + active boards concisely.
-4. **General multi-persona request (no explicit subcommand):**
+   - Run `crew-flashmob status` (auto-detecting installed personas across harnesses + `$CREW_CONFIG_DIR/registry/personas`, active `.crew/flashmob/*/board.md` boards, and the detected runtime harness) and report concisely.
+4. **Ensemble activation verbs (`on`, `off`, `enable`, `disable`, `lite`, `full`, `paranoid`):**
+   - Defer to the installed Crew personas' session activation hooks (`hooks/activation.js`); do not start a flashmob.
+5. **General multi-persona request (no explicit subcommand):**
    - If the task is exploratory or risky, plan first (`skills/crew-plan/SKILL.md`) and ask for go-ahead.
    - If the user explicitly asked to execute in parallel across personas, run `skills/crew-flashmob/SKILL.md`.
 
-## Antigravity 1x Quota Rule
+## Harness & Quota Rule
 
-On Antigravity (`agy >= 1.5.17`), never call `define_subagent` or custom plugin agents (which incur a 4x quota multiplier). Always run writers via built-in `self` (`1x`) and read-only checkers/auditors via built-in `research` (`1x`), loading the named persona's `SKILL.md` into the worker prompt.
+Run `crew-flashmob harness` (or let `crew-flashmob plan --json` auto-detect the active harness) and follow only the active harness's spawn policy:
+- **Antigravity (`1x`):** Never call `define_subagent` or custom plugin agents (`4x`). Run writers via built-in `self` and read-only checkers via built-in `research`, loading the persona's `skills/<skill>/SKILL.md` (or `agents.disabled/<role>.md` when the checker has no separate skill).
+- **Claude Code / Grok / Codex:** Prefer skills-only defaults; on Codex use built-in `worker`/`explorer` with persona skills; on Grok use `general-purpose`/`explore` with bounded depth (`max_depth = 1`).

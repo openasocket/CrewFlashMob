@@ -1,10 +1,8 @@
 ---
 name: crew-mob
-description: >
-  Shorthand alias for `/crew-flashmob` (`/crew mob`): assemble disjoint Crew
-  personas, one verifier per four producing slices, and one shared board to
-  execute parallel independent work cleanly.
+description: Shorthand alias for /crew-flashmob parallel multi-persona execution on a shared board.
 argument-hint: "<goal or approved plan>"
+disable-model-invocation: true
 ---
 
 # Crew Mob (`/crew-mob` · `/crew mob`)
