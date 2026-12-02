@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """
-Builds CrewFlashMob multi-theme production assets following the Hipster / Crew Universe visual system:
-  - Gallery Daylight (Warm Editorial Light — default) & Studio Espresso (Warm Vinyl Dark) badges & seals
-  - Square ensemble emblem cutouts (clean white logo, dark-mode die-cut alabaster sticker, Crew UI sticker)
-  - Widescreen FlashMob ensemble hero banner (light & dark-mode adaptive die-cut sticker)
+Builds CrewFlashMob multi-theme production assets directly from the canonical Crew Universe
+character portraits in `assets/cast/`, following Hipster's Gallery Daylight & Studio Espresso
+visual system:
+  - Square 5-persona Core Build FlashMob emblem (logo.png, logo-dark.png, sticker.png)
+  - Widescreen 9-persona Crew FlashMob ensemble hero (hero.png, hero-dark.png)
+  - Gallery Daylight (light) & Studio Espresso (dark) badges and verification seals (PNG + SVG)
   - Multi-size favicon.ico, PNG app icons (16..1024), and macOS crew-flashmob.icns icon suite.
 
 Usage:
@@ -15,18 +17,17 @@ Usage:
 import argparse
 import base64
 import io
+import math
 import os
 import subprocess
+from collections import deque
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
-OPTS_DIR = ASSETS / "options"
+CAST_DIR = ASSETS / "cast"
 ICONS_DIR = ASSETS / "icons"
-
-EMBLEM_SRC = OPTS_DIR / "emblem-raw.png"
-HERO_SRC = OPTS_DIR / "hero-wide-raw.png"
 
 
 def load_mono_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
@@ -52,49 +53,327 @@ def load_mono_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     return ImageFont.load_default()
 
 
-def extract_ink_and_sticker(
-    src_path: Path,
+def normalize_to_ink_gray(src_path: Path) -> Image.Image:
+    """Flattens any RGBA/RGB portrait onto pure white and normalizes high-contrast comic ink."""
+    im = Image.open(src_path).convert("RGBA")
+    bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+    flat = Image.alpha_composite(bg, im).convert("L")
+    lut = []
+    for i in range(256):
+        if i > 228:
+            lut.append(255)
+        elif i < 50:
+            lut.append(0)
+        else:
+            val = int((i - 50) * 255 / (228 - 50))
+            lut.append(max(0, min(255, val)))
+    return flat.point(lut)
+
+
+def keep_main_portrait_mask(binary_ink: Image.Image) -> Image.Image:
+    """
+    Removes detached outer ink-splatter dots so overlapping portraits never drop stray dots
+    onto neighboring teammates' faces. Works on a 4x downsampled mask for instant speed.
+    """
+    w, h = binary_ink.size
+    scale = 4
+    sw, sh = max(1, w // scale), max(1, h // scale)
+    small = binary_ink.resize((sw, sh), Image.Resampling.BILINEAR)
+    # Slightly dilate so thin hair/propeller/collar strokes stay connected to the main head
+    connected = small.filter(ImageFilter.MaxFilter(size=5)).point(lambda p: 255 if p > 20 else 0)
+    px = connected.load()
+
+    visited = [[False] * sw for _ in range(sh)]
+    components = []
+    for y in range(sh):
+        for x in range(sw):
+            if px[x, y] > 0 and not visited[y][x]:
+                q = deque([(x, y)])
+                visited[y][x] = True
+                cells = []
+                while q:
+                    cx, cy = q.popleft()
+                    cells.append((cx, cy))
+                    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nx, ny = cx + dx, cy + dy
+                        if 0 <= nx < sw and 0 <= ny < sh and not visited[ny][nx] and px[nx, ny] > 0:
+                            visited[ny][nx] = True
+                            q.append((nx, ny))
+                components.append(cells)
+
+    if not components:
+        return binary_ink
+
+    largest = max(len(c) for c in components)
+    keep_small = Image.new("L", (sw, sh), 0)
+    kpx = keep_small.load()
+    # Keep the main portrait + any substantial nearby piece (>= 8% of largest)
+    threshold = max(35, int(largest * 0.08))
+    for comp in components:
+        if len(comp) >= threshold:
+            for cx, cy in comp:
+                kpx[cx, cy] = 255
+
+    keep_full = keep_small.resize((w, h), Image.Resampling.BILINEAR).filter(ImageFilter.MaxFilter(size=9))
+    keep_full = keep_full.point(lambda p: 255 if p > 40 else 0)
+    return ImageChops.multiply(binary_ink, keep_full)
+
+
+def extract_clean_portrait_cutout(src_path: Path, halo_px: int = 10) -> Image.Image:
+    """
+    Returns a tightly cropped RGBA cutout of a canonical Crew portrait:
+      - Opaque white interior (so faces never bleed through when layered in front of teammates)
+      - Smooth white separation halo around the contour
+      - Detached splatter specks stripped cleanly
+    """
+    gray = normalize_to_ink_gray(src_path)
+    inv = ImageOps.invert(gray)
+    raw_bin = inv.point(lambda p: 255 if p > 28 else 0)
+    main_bin = keep_main_portrait_mask(raw_bin)
+
+    # Mask the grayscale ink to only the main portrait region
+    clean_inv = ImageChops.multiply(inv, main_bin.point(lambda p: 255 if p > 0 else 0))
+
+    # Build solid interior fill (close small contour gaps, flood-fill outside)
+    closed = main_bin.filter(ImageFilter.MaxFilter(size=15))
+    w, h = closed.size
+    flood = closed.copy()
+    for corner in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+        if flood.getpixel(corner) == 0:
+            ImageDraw.floodfill(flood, corner, 128)
+    interior = flood.point(lambda p: 0 if p == 128 else 255)
+    body_mask = ImageChops.lighter(main_bin, interior)
+
+    # Smooth circular white separation halo
+    if halo_px > 0:
+        halo_mask = body_mask.filter(ImageFilter.GaussianBlur(radius=halo_px * 0.7))
+        halo_mask = halo_mask.point(lambda p: 255 if p > 24 else int(p * 10) if p > 6 else 0)
+        halo_mask = halo_mask.filter(ImageFilter.GaussianBlur(radius=1.0))
+        halo_mask = halo_mask.point(lambda p: 255 if p > 180 else int(p * 1.4) if p > 16 else 0)
+    else:
+        halo_mask = body_mask
+
+    white_matte = Image.new("RGBA", (w, h), (255, 255, 255, 0))
+    white_matte.putalpha(halo_mask)
+
+    zero = Image.new("L", (w, h), 0)
+    ink_rgba = Image.merge("RGBA", (zero, zero, zero, clean_inv))
+    cutout = Image.alpha_composite(white_matte, ink_rgba)
+
+    bbox = halo_mask.point(lambda p: 255 if p > 20 else 0).getbbox()
+    if bbox:
+        cutout = cutout.crop(bbox)
+    return cutout
+
+
+def place_cutout(canvas: Image.Image, cutout: Image.Image, center_x: int, center_y: int, target_h: int):
+    """Resizes cutout preserving aspect ratio and alpha-composites centered at (center_x, center_y)."""
+    scale = target_h / float(cutout.height)
+    new_w = max(1, int(round(cutout.width * scale)))
+    resized = cutout.resize((new_w, target_h), Image.Resampling.LANCZOS)
+    x0 = int(round(center_x - new_w / 2))
+    y0 = int(round(center_y - target_h / 2))
+    canvas.alpha_composite(resized, (x0, y0))
+
+
+def draw_ink_splatters(draw: ImageDraw.ImageDraw, points: list[tuple[int, int, int]]):
+    """Draws Crew's signature organic monochrome ink-splatter dots around an ensemble silhouette."""
+    for x, y, r in points:
+        draw.ellipse([x - r, y - r, x + r, y + r], fill=(0, 0, 0, 255))
+
+
+def draw_central_flash_spark(canvas: Image.Image, cx: int, cy: int, scale: float):
+    """Draws a bold hand-inked comic lightning-bolt spark at the nexus of the 5-persona huddle."""
+    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+
+    # Outer crisp white separation silhouette + bold comic lightning bolt
+    s = scale
+    bolt = [
+        (cx + s * 0.22, cy - s * 1.00),
+        (cx - s * 0.56, cy + s * 0.08),
+        (cx + s * 0.00, cy + s * 0.08),
+        (cx - s * 0.24, cy + s * 1.00),
+        (cx + s * 0.58, cy - s * 0.12),
+        (cx + s * 0.02, cy - s * 0.12),
+    ]
+    # Soft white separation backing behind the bolt
+    mask = Image.new("L", canvas.size, 0)
+    md = ImageDraw.Draw(mask)
+    md.polygon(bolt, fill=255)
+    halo = mask.filter(ImageFilter.GaussianBlur(radius=10)).point(lambda p: 255 if p > 20 else 0)
+    white_back = Image.new("RGBA", canvas.size, (255, 255, 255, 0))
+    white_back.putalpha(halo)
+    layer = Image.alpha_composite(layer, white_back)
+    d = ImageDraw.Draw(layer)
+
+    # Bold black comic lightning bolt with crisp inner highlight slit
+    d.polygon(bolt, fill=(0, 0, 0, 255))
+    inner_bolt = [
+        (cx + s * 0.08, cy - s * 0.62),
+        (cx - s * 0.28, cy - s * 0.04),
+        (cx + s * 0.08, cy - s * 0.04),
+        (cx - s * 0.08, cy + s * 0.56),
+        (cx + s * 0.30, cy - s * 0.02),
+        (cx - s * 0.04, cy - s * 0.02),
+    ]
+    d.polygon(inner_bolt, fill=(255, 255, 255, 255))
+
+    # Crisp short tapered comic spark wedges around the bolt
+    for deg in (-150, -30, 30, 150):
+        ang = math.radians(deg)
+        p0 = (cx + math.cos(ang) * (s * 0.72), cy + math.sin(ang) * (s * 0.72))
+        p1 = (cx + math.cos(ang) * (s * 1.15), cy + math.sin(ang) * (s * 1.15))
+        d.line([p0, p1], fill=(0, 0, 0, 255), width=max(5, int(s * 0.09)))
+
+    canvas.alpha_composite(layer)
+
+
+def build_ensemble_emblem(cast: dict[str, Image.Image]) -> Image.Image:
+    """
+    Composes the tight square 5-persona Core Build FlashMob emblem directly from canonical Crew portraits:
+      - Top-center: PropellerHead (Danny)
+      - Mid-left: Hipster (Slick Samuel)
+      - Mid-right: EdgeLord (Red-Team Ron)
+      - Front-left: NeckBeard (Ashy Larry)
+      - Front-right: RainMaker (Value Valentina)
+      - Center nexus: crisp hand-inked FlashMob comic lightning spark
+    """
+    W, H = 1200, 1200
+    canvas = Image.new("RGBA", (W, H), (255, 255, 255, 0))
+
+    # Tight unified huddle so the dark-mode die-cut forms one crisp cohesive sticker
+    place_cutout(canvas, cast["propellerhead"], 600, 330, 505)
+    place_cutout(canvas, cast["hipster"], 355, 540, 465)
+    place_cutout(canvas, cast["edgelord"], 845, 535, 465)
+    place_cutout(canvas, cast["neckbeard"], 430, 810, 480)
+    place_cutout(canvas, cast["rainmaker"], 775, 820, 470)
+
+    # Bold comic lightning spark uniting the 5 specialists at center
+    draw_central_flash_spark(canvas, 600, 610, 92)
+
+    # Tightly hugged ink-splatter dots (stays integrated inside the single vinyl sticker contour)
+    splat = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(splat)
+    draw_ink_splatters(
+        sd,
+        [
+            (372, 268, 7), (392, 248, 4),
+            (826, 265, 7), (806, 245, 4),
+            (178, 700, 7), (165, 678, 4),
+            (1022, 695, 7), (1035, 672, 4),
+            (600, 1025, 7), (582, 1012, 4),
+        ],
+    )
+    canvas.alpha_composite(splat)
+
+    white = Image.new("RGBA", (W, H), (255, 255, 255, 255))
+    return Image.alpha_composite(white, canvas)
+
+
+def draw_tapered_ray(draw: ImageDraw.ImageDraw, cx: int, cy: int, deg: float, r0: float, r1: float, base_w: float):
+    """Draws a crisp hand-inked tapered comic burst ray."""
+    ang = math.radians(deg)
+    perp = ang + math.pi / 2.0
+    p0 = (cx + math.cos(ang) * r0, cy + math.sin(ang) * r0)
+    tip_c = (cx + math.cos(ang) * r1, cy + math.sin(ang) * r1)
+    tip_l = (tip_c[0] + math.cos(perp) * (base_w * 0.5), tip_c[1] + math.sin(perp) * (base_w * 0.5))
+    tip_r = (tip_c[0] - math.cos(perp) * (base_w * 0.5), tip_c[1] - math.sin(perp) * (base_w * 0.5))
+    draw.polygon([p0, tip_l, tip_r], fill=(0, 0, 0, 255))
+
+
+def build_ensemble_hero(cast: dict[str, Image.Image]) -> Image.Image:
+    """
+    Composes the widescreen 9-persona Crew FlashMob hero banner directly from canonical Crew portraits:
+      - Back row (4 Extended Crew specialists peeking cleanly in the gaps):
+          StoryTeller (Nora), InfraSmith (Zack), RedLine (Julia), MeasureUp (Dave)
+      - Front row (5 Core Build legends surging forward in V-formation):
+          RainMaker (Valentina), PropellerHead (Danny), NeckBeard (Larry), Hipster (Samuel), EdgeLord (Ron)
+      - Tapered comic-ink burst rays behind the crest + tightly hugged ink-splatter flecks.
+    """
+    W, H = 1800, 840
+    canvas = Image.new("RGBA", (W, H), (255, 255, 255, 0))
+
+    # 1. Tapered comic-ink burst rays tightly framing the crest
+    rays = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    rd = ImageDraw.Draw(rays)
+    origin_x, origin_y = W // 2, int(H * 0.64)
+    for deg, r0, r1, bw in [
+        (-146, 515, 675, 10), (-141, 530, 645, 5),
+        (-127, 470, 615, 10), (-122, 485, 585, 5),
+        (-104, 435, 555, 9),  (-99, 445, 530, 5),
+        (-81, 435, 555, 9),   (-76, 445, 530, 5),
+        (-58, 470, 615, 10),  (-53, 485, 585, 5),
+        (-39, 515, 675, 10),  (-34, 530, 645, 5),
+    ]:
+        draw_tapered_ray(rd, origin_x, origin_y, deg, r0, r1, bw)
+    canvas.alpha_composite(rays)
+
+    # 2. Back row — 4 Extended Crew specialists elevated cleanly so zero faces/chins collide
+    place_cutout(canvas, cast["storyteller"], 385, 275, 355)
+    place_cutout(canvas, cast["infrasmith"], 730, 232, 365)
+    place_cutout(canvas, cast["redline"], 1085, 235, 365)
+    place_cutout(canvas, cast["measureup"], 1418, 272, 355)
+
+    # 3. Front row — 5 Core Build Crew legends in dramatic overlapping V-formation
+    place_cutout(canvas, cast["rainmaker"], 235, 510, 455)
+    place_cutout(canvas, cast["edgelord"], 1565, 500, 460)
+    place_cutout(canvas, cast["propellerhead"], 550, 495, 480)
+    place_cutout(canvas, cast["hipster"], 1248, 520, 460)
+    # Center-front anchor: NeckBeard
+    place_cutout(canvas, cast["neckbeard"], 900, 540, 525)
+
+    # 4. Tightly hugged signature Crew ink-splatter dots around the outer perimeter
+    splat = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(splat)
+    draw_ink_splatters(
+        sd,
+        [
+            (132, 305, 8), (154, 282, 4),
+            (168, 698, 7), (190, 718, 4),
+            (1668, 302, 8), (1646, 278, 4),
+            (1635, 695, 7), (1612, 715, 4),
+            (902, 165, 6), (924, 178, 4), (880, 178, 4),
+        ],
+    )
+    canvas.alpha_composite(splat)
+
+    white = Image.new("RGBA", (W, H), (255, 255, 255, 255))
+    return Image.alpha_composite(white, canvas)
+
+
+def extract_ink_and_sticker_from_image(
+    src_img: Image.Image,
     *,
     square: bool = True,
-    sticker_radius: int = 14,
+    sticker_radius: int = 16,
     max_dim: int = 1024,
 ) -> tuple[Image.Image, Image.Image, Image.Image]:
     """
-    Normalizes high-contrast comic pen-and-ink art into:
+    Normalizes a composed black-on-white ensemble image into:
       1. clean_white: crisp black ink on pure #FFFFFF
       2. transparent_ink: pure black ink with alpha mask
-      3. sticker_dark: warm alabaster (#FAF6EE) die-cut sticker on transparent RGBA for dark mode
+      3. sticker_dark: warm alabaster (#FAF6EE) smooth vinyl die-cut sticker on transparent RGBA
     """
-    raw = Image.open(src_path).convert("L")
-    lut = []
-    for i in range(256):
-        if i > 225:
-            lut.append(255)
-        elif i < 55:
-            lut.append(0)
-        else:
-            val = int((i - 55) * 255 / (225 - 55))
-            lut.append(max(0, min(255, val)))
-    gray = raw.point(lut)
+    gray = src_img.convert("L")
     inv = ImageOps.invert(gray)
 
     bbox = inv.point(lambda p: 255 if p > 25 else 0).getbbox()
     if bbox:
-        pad = int(max(raw.size) * 0.035)
+        pad = int(max(src_img.size) * 0.03)
         x0 = max(0, bbox[0] - pad)
         y0 = max(0, bbox[1] - pad)
-        x1 = min(raw.width, bbox[2] + pad)
-        y1 = min(raw.height, bbox[3] + pad)
+        x1 = min(src_img.width, bbox[2] + pad)
+        y1 = min(src_img.height, bbox[3] + pad)
         gray = gray.crop((x0, y0, x1, y1))
-        inv = inv.crop((x0, y0, x1, y1))
 
     w, h = gray.size
     if square:
-        side = int(max(w, h) * 1.10)
+        side = int(max(w, h) * 1.08)
         canvas_w, canvas_h = side, side
     else:
-        pad_x = int(w * 0.04)
-        pad_y = int(h * 0.06)
+        pad_x = int(w * 0.035)
+        pad_y = int(h * 0.05)
         canvas_w, canvas_h = w + pad_x * 2, h + pad_y * 2
 
     sq_gray = Image.new("L", (canvas_w, canvas_h), 255)
@@ -114,8 +393,8 @@ def extract_ink_and_sticker(
     zero = Image.new("L", (canvas_w, canvas_h), 0)
     transparent_ink = Image.merge("RGBA", (zero, zero, zero, sq_inv))
 
-    binary_ink = sq_inv.point(lambda p: 255 if p > 32 else 0)
-    closed = binary_ink.filter(ImageFilter.MaxFilter(size=15))
+    binary_ink = sq_inv.point(lambda p: 255 if p > 30 else 0)
+    closed = binary_ink.filter(ImageFilter.MaxFilter(size=17))
     flood = closed.copy()
     for corner in ((0, 0), (canvas_w - 1, 0), (0, canvas_h - 1), (canvas_w - 1, canvas_h - 1)):
         if flood.getpixel(corner) == 0:
@@ -123,7 +402,7 @@ def extract_ink_and_sticker(
     interior = flood.point(lambda p: 0 if p == 128 else 255)
     base_mask = ImageChops.lighter(binary_ink, interior)
 
-    # Smooth circular vinyl die-cut dilation (avoids boxy square corners from MaxFilter)
+    # Smooth circular vinyl die-cut halo
     sticker_mask = base_mask.filter(ImageFilter.GaussianBlur(radius=sticker_radius * 0.72))
     sticker_mask = sticker_mask.point(lambda p: 255 if p > 22 else int(p * 11) if p > 6 else 0)
     sticker_mask = sticker_mask.filter(ImageFilter.GaussianBlur(radius=1.2))
@@ -147,11 +426,6 @@ def png_to_data_uri(img_or_path) -> str:
 
 
 def build_badge_png(sticker_img: Image.Image, theme: str = "gallery") -> Image.Image:
-    """
-    Renders a crisp 2x Retina (912x56 -> displays at 456x28) GitHub README badge PNG.
-      - 'gallery' (default): Gallery Daylight — Warm Editorial Alabaster (#FAF6EE / #F2EBDF), Espresso Ink, Sage, Cobalt, Terracotta
-      - 'espresso': Studio Espresso — Warm Vinyl Dark (#181412 / #221D1A), Amber border, Parchment Ink, Sage, Sky, Warm Amber
-    """
     W, H = 912, 56
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -227,9 +501,6 @@ def wrap_svg_with_png(png_img: Image.Image, width: int, height: int, title: str,
 
 
 def build_seal_png(sticker_img: Image.Image, theme: str = "gallery") -> Image.Image:
-    """
-    Renders a crisp 2x Retina (660x316 -> displays at 380x182 in SVG) verification seal card.
-    """
     W, H = 660, 316
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -319,11 +590,6 @@ def build_seal_png(sticker_img: Image.Image, theme: str = "gallery") -> Image.Im
 
 
 def build_app_icon(sticker_dark: Image.Image, style: int = 1, size: int = 1024) -> Image.Image:
-    """
-    Style 1 (Default): Gallery Daylight Editorial Squircle (#FAF6EE, Espresso Ink border, Terracotta craft badge dot)
-    Style 2: Studio Espresso Dark Squircle (#181412, Warm Amber border, Sage craft badge dot)
-    Style 3: Bauhaus Cobalt & Vermilion Squircle
-    """
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     pad = int(size * 0.04)
@@ -414,25 +680,38 @@ def main():
     args = parser.parse_args()
 
     ASSETS.mkdir(parents=True, exist_ok=True)
-    OPTS_DIR.mkdir(parents=True, exist_ok=True)
     ICONS_DIR.mkdir(parents=True, exist_ok=True)
 
-    if not EMBLEM_SRC.exists():
-        raise SystemExit(f"Missing raw emblem artwork: {EMBLEM_SRC}")
-    if not HERO_SRC.exists():
-        raise SystemExit(f"Missing raw widescreen hero artwork: {HERO_SRC}")
+    cast_files = {
+        "rainmaker": CAST_DIR / "rainmaker.png",
+        "propellerhead": CAST_DIR / "propellerhead.png",
+        "neckbeard": CAST_DIR / "neckbeard.png",
+        "hipster": CAST_DIR / "hipster-samuel.png",
+        "edgelord": CAST_DIR / "edgelord.png",
+        "storyteller": CAST_DIR / "storyteller.png",
+        "infrasmith": CAST_DIR / "infrasmith.png",
+        "redline": CAST_DIR / "redline.png",
+        "measureup": CAST_DIR / "measureup.png",
+    }
+    for name, path in cast_files.items():
+        if not path.exists():
+            raise SystemExit(f"Missing canonical Crew cast portrait for {name}: {path}")
 
-    # 1. Square ensemble emblem -> logo, logo-dark, sticker, badges, seals, icons
-    emblem_white, _emblem_ink, emblem_sticker = extract_ink_and_sticker(
-        EMBLEM_SRC, square=True, sticker_radius=14, max_dim=1024
+    cast = {name: extract_clean_portrait_cutout(path, halo_px=12) for name, path in cast_files.items()}
+
+    # 1. Square 5-persona emblem -> logo, logo-dark, sticker, badges, seals, icons
+    emblem_composed = build_ensemble_emblem(cast)
+    emblem_white, _emblem_ink, emblem_sticker = extract_ink_and_sticker_from_image(
+        emblem_composed, square=True, sticker_radius=15, max_dim=1024
     )
     emblem_white.save(ASSETS / "logo.png")
     emblem_sticker.save(ASSETS / "logo-dark.png")
     emblem_sticker.save(ASSETS / "sticker.png")
 
-    # 2. Widescreen FlashMob ensemble hero -> hero.png (light) & hero-dark.png (dark-adaptive sticker)
-    hero_white, _hero_ink, hero_sticker = extract_ink_and_sticker(
-        HERO_SRC, square=False, sticker_radius=14, max_dim=1440
+    # 2. Widescreen 9-persona ensemble hero -> hero.png (light) & hero-dark.png (dark-adaptive sticker)
+    hero_composed = build_ensemble_hero(cast)
+    hero_white, _hero_ink, hero_sticker = extract_ink_and_sticker_from_image(
+        hero_composed, square=False, sticker_radius=15, max_dim=1500
     )
     hero_white.save(ASSETS / "hero.png")
     hero_sticker.save(ASSETS / "hero-dark.png")
@@ -494,7 +773,7 @@ def main():
     dark_icon = build_app_icon(emblem_sticker, style=2, size=1024)
     export_icon_suite(master_icon, dark_icon, ICONS_DIR, ROOT / "favicon.ico")
 
-    print("Built CrewFlashMob multi-theme assets (Gallery Daylight + Studio Espresso) successfully.")
+    print("Built CrewFlashMob canonical-cast multi-theme assets successfully.")
 
 
 if __name__ == "__main__":
