@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "flashmob",
+  "handle": "CrewFlashMob",
+  "version": "0.1.1",
+  "kind": "domaincraft",
+  "squad": "governance",
+  "pipelinePriority": 200,
+  "storeFile": ".flashmob.json",
+  "wireEnvelope": "[FLASHMOB-BOARD]",
+  "alterEgos": [
+    {
+      "id": "coordinator",
+      "name": "FlashMob Coordinator"
+    },
+    {
+      "id": "planner",
+      "name": "FlashMob Planner"
+    }
+  ],
+  "themePosture": "multi-theme",
+  "gates": [
+    "Disjoint Ownership",
+    "Verified 1:4",
+    "Idempotent Board"
+  ],
+  "pushbackDomain": "Overlapping writer paths, unverified parallel slices, board sequence conflicts, symlink escape, 4x custom-agent quota drift",
+  "skills": [
+    "crew",
+    "crew-plan",
+    "crew-flashmob",
+    "crew-mob"
+  ],
+  "memoryNamespace": "memory/agents/flashmob",
+  "enclaveAware": true,
+  "installerScript": "scripts/install-all.js"
+}
