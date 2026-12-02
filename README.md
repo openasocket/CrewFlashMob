@@ -123,20 +123,22 @@ crew-flashmob board post --file .crew/flashmob/date-utils/board.md \
 
 ## Official Persona Lanes
 
-| Lane | Persona | Worker Skill | Role | May Write | Verifier Handle | Verifier Skill |
-| :--- | :--- | :--- | :--- | :---: | :--- | :--- |
-| `value` | RainMaker | `rainmaker` | `value` | no | *(is the check)* | — |
-| `decompose` | PropellerHead | `propellerhead` | `decompose` | yes | `propellerhead-postmortem` | `propellerhead-postmortem` |
-| `implement` | NeckBeard | `neckbeard` | `implement` | yes | `neckbeard-reviewer` | `neckbeard-review` |
-| `experience` | Hipster | `hipster` | `experience` | yes | `hipster-verifier` | `hipster-verify` |
-| `audit` | EdgeLord | `edgelord-redteam` | `audit` | no | *(is the check)* | — |
-| `infra` | InfraSmith | `infrasmith` | `implement` | yes | `infrasmith-auditor` | `infrasmith` |
-| `policy` | RedLine | `redline-review` | `audit` | no | *(is the check)* | — |
-| `support` | UserChamp | `userchamp` | `support` | yes | `userchamp-triage` | `userchamp-triage` |
-| `narrative` | StoryTeller | `storyteller` | `narrative` | yes | `storyteller-auditor` | `storyteller` |
-| `growth` | CloutChaser | `cloutchaser` | `growth` | yes | `cloutchaser-reviewer` | `cloutchaser-reviewer` |
-| `metrics` | MeasureUp | `measureup` | `metrics` | yes | `measureup-auditor` | `measureup` |
-| `sales` | DealMaker | `dealmaker` | `sales` | yes | `dealmaker-reviewer` | `dealmaker` |
+Each lane maps a plain-English business or engineering function to an installed Crew specialist. Writing lanes are automatically paired with an independent read-only verifier (1 checker per 4 slices); read-only lanes act directly as auditors.
+
+| Persona | Focus (What They Do) | Lane | Mode | Verified By |
+| :--- | :--- | :---: | :---: | :--- |
+| **RainMaker** | **Product Strategy & ROI** — Validates customer value, scope, and priorities before building | `value` | Read-only | *(is the value check)* |
+| **PropellerHead** | **Architecture & Design** — Breaks complex work into clean specs, interfaces, and invariants | `decompose` | Writer | `propellerhead-postmortem` |
+| **NeckBeard** | **Core Engineering** — Ships boundary-safe, scalable backend, CLI, and library code | `implement` | Writer | `neckbeard-review` |
+| **Hipster** | **UX, Design & Decks** — Crafts UI/UX, CLIs, and executive decks/docs, verified live on screen | `experience` | Writer | `hipster-verify` |
+| **EdgeLord** | **Security & Red-Team QA** — Probes edge cases, attack surfaces, and failure modes | `audit` | Read-only | *(is the security check)* |
+| **InfraSmith** | **DevOps, Cloud & SRE** — Builds deployments, CI/CD pipelines, and zero-downtime reliability | `infra` | Writer | `infrasmith` |
+| **RedLine** | **Legal, Privacy & Policy** — Reviews compliance, privacy boundaries, and licensing risk | `policy` | Read-only | *(is the policy check)* |
+| **UserChamp** | **Customer Support & Success** — Solves user triage, onboarding friction, and help docs | `support` | Writer | `userchamp-triage` |
+| **StoryTeller** | **Marketing & Positioning** — Writes launch narrative, messaging, and product positioning | `narrative` | Writer | `storyteller` |
+| **CloutChaser** | **Social Media & Growth** — Creates founder-voice social content and distribution campaigns | `growth` | Writer | `cloutchaser-reviewer` |
+| **MeasureUp** | **Data, Analytics & Metrics** — Tracks KPIs, instrumentation, funnels, and unit economics | `metrics` | Writer | `measureup` |
+| **DealMaker** | **Sales & Revenue** — Produces sales collateral, pricing positioning, and deal enablement | `sales` | Writer | `dealmaker` |
 
 ## Crew Interface & Brand Assets
 
