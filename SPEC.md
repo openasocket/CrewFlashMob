@@ -1,0 +1,33 @@
+# CrewFlashMob Specification (`SPEC.md`)
+
+## 1. Coordinator Invariants
+
+1. **Coordinator never writes worker files (`coordinatorDoesTheWork: false`):** The coordinator plans slices, spawns workers, routes verifier findings, and summarizes outcomes.
+2. **Disjoint writer ownership:** Every slice must name 1–32 normalized relative repo paths (`<= 200` chars, no leading `/` or `\`, no `:`, no `..`, no glob `*`/`?`, no control characters). Any two write-enabled slices whose paths are equal or ancestor/descendant (ASCII case-insensitive) fail closed with `Overlap`.
+3. **Bounded fan-out:** A flashmob has 1–8 slices. Reserved handles (`all`, `coordinator`, `monitor`, `verifier`, `verifier-*`, and checker skill names/prefixes) fail closed with `ReservedHandle`.
+4. **Read-only lanes stay read-only:** `value`, `audit`, and `policy` lanes (and `review`/`audit`/`value` session roles) force `writes: false` and record `writesForcedOff: true` if `writes: true` was requested.
+5. **Grouped verifiers:** Every producing slice receives its persona's dedicated read-only checker skill, grouped 1 verifier per 4 slices of the same checker skill.
+6. **Ephemeral session personas:** Only minted when no official lane fits (`version: "0.0.0-session"`, `ephemeral: true`, `basis` must be one of the 12 worker personas — never `headhoncho`). Never written to any persona repo or registry.
+7. **Working-copy isolation:** `separateWorkingCopies` is `true` whenever `> 1` slice has `writes: true`.
+8. **Antigravity 1× spawn rule:** On `host: "antigravity"`, writers map to `spawn: "self"` and readers/verifiers map to `spawn: "research"`. Never `define_subagent` or custom plugin agents.
+
+## 2. Shared Board Wire Format (`.crew/flashmob/<slug>/board.md`)
+
+```text
+<!-- crew-board:v1 flashmob=<slug> -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @slice-a implement @neckbeard-reviewer review @monitor monitor
+<!-- /post -->
+<!-- /crew-board -->
+```
+
+- Exactly one opening `<!-- crew-board:v1 flashmob=<slug> -->` and one closing `<!-- /crew-board -->`.
+- Post numbers are strictly sequential (`1..200`); gaps fail with `PostGap`.
+- Replaying the exact same `(number, from, to, body)` is idempotent (byte-identical).
+- Posting a different body/sender/recipient for an existing post number fails with `PostExists`.
+- Empty bodies or bodies containing `<!--` fail with `PostShape`.
+- All CLI board writes validate the symlink chain (`lstatSync`) and swap atomically via temp file + `renameSync`.
+
+## 3. Parity with `crew-core::flashmob`
+
+`lib/flashmob.js` mirrors `crates/crew-core/src/flashmob.rs` so standalone users get identical JSON plans, error handling, and board serialization without installing the Rust/Tauri Crew application.
