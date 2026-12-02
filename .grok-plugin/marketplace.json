@@ -1,0 +1,11 @@
+{
+  "name": "crew-flashmob",
+  "plugins": [
+    {
+      "name": "crew-flashmob",
+      "version": "0.1.0",
+      "source": "./",
+      "description": "Standalone Crew Flashmob coordinator skills (/crew, /crew-plan, /crew-flashmob, /crew-mob)."
+    }
+  ]
+}

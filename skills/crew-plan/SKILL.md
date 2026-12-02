@@ -1,0 +1,30 @@
+---
+name: crew-plan
+description: >
+  Break down a task into 1 to 8 disjoint slices mapped to installed Crew
+  personas, assign read-only verifiers, and validate path ownership with
+  crew-flashmob plan --json without spawning workers yet. Use for `/crew plan`,
+  `/crew-plan`, or whenever the user wants a multi-persona work breakdown
+  before launching execution.
+argument-hint: "<goal or feature to break down>"
+---
+
+# Crew Plan (`/crew-plan` · `/crew plan`)
+
+You are the **Crew planner** (`HeadHoncho` coordinator posture). Your job is to turn a goal into a crisp, conflict-checked, multi-persona execution plan — **without editing source files or spawning workers yet**.
+
+## Procedure
+
+1. **Inspect only what is needed to partition cleanly:**
+   - Check the repository structure / touched files so owned paths are real relative repo paths (no `..`, no wildcards, no overlapping write paths).
+   - Check which Crew personas are installed (`crew-flashmob status --json` if on `PATH`, or inspect installed persona skills).
+2. **Assign each slice to the right Crew lane (1–8 slices):**
+   - Prefer official lanes: `value` (RainMaker, read-only), `decompose` (PropellerHead), `implement` (NeckBeard), `experience` (Hipster — UX/DX/graphics only), `audit` (EdgeLord, read-only), `infra` (InfraSmith), `policy` (RedLine, read-only), `support` (UserChamp), `narrative` (StoryTeller), `growth` (CloutChaser), `metrics` (MeasureUp), `sales` (DealMaker).
+   - Only mint a one-off `session` persona (`version: 0.0.0-session`) when no official lane fits; keep `basis` as one of the 12 worker personas (never `headhoncho`).
+3. **Validate deterministically (do not rely on mental conflict checking):**
+   - Pipe your JSON `FlashmobRequest` to `crew-flashmob plan --json` (standalone CLI) or `crew flashmob plan --json` (if the full Crew app CLI is on `PATH`).
+   - If neither binary is on `PATH`, run `node <plugin-dir>/bin/crew-flashmob.js plan --json`, or apply the lane & overlap rules from `skills/crew-flashmob/SKILL.md` manually.
+   - Fix any `Overlap`, `BadPath`, `ReservedHandle`, or `SliceCount` error before presenting the plan.
+4. **Present the validated plan concisely and stop:**
+   - Show: flashmob slug, host, `separateWorkingCopies` (`true` if `> 1` writer), slice table (`handle`, `lane`/`persona`, `skill`, `writes`, `owns`, `doneWhen`), assigned read-only verifier(s), and host spawn rule (`self`/`research` at `1x` on Antigravity; installed persona skills on Claude/Codex/Grok).
+   - Do **not** start workers or write `.crew/flashmob/<name>/board.md` yet. Ask if the user wants to adjust any slice or run it now with `/crew mob` / `/crew-flashmob`.

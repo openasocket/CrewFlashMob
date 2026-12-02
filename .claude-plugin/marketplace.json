@@ -1,0 +1,17 @@
+{
+  "name": "crew-flashmob",
+  "owner": {
+    "name": "openasocket"
+  },
+  "metadata": {
+    "description": "Standalone Crew Flashmob coordinator skills and deterministic planner CLI."
+  },
+  "plugins": [
+    {
+      "name": "crew-flashmob",
+      "source": "./",
+      "description": "Standalone Crew Flashmob coordinator skills (/crew, /crew-plan, /crew-flashmob, /crew-mob) and zero-dependency planner CLI.",
+      "version": "0.1.0"
+    }
+  ]
+}

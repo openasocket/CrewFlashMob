@@ -1,0 +1,33 @@
+{
+  "name": "crew-flashmob",
+  "version": "0.1.0",
+  "description": "Standalone Crew Flashmob coordinator skill, plugin bundle (/crew, /crew-plan, /crew-flashmob, /crew-mob), and zero-dependency planner CLI for parallel multi-persona work across Antigravity (1x), Claude Code, Codex, Grok, Cursor, and Gemini CLI.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/openasocket/CrewFlashMob.git"
+  },
+  "bin": {
+    "crew-flashmob": "./bin/crew-flashmob.js",
+    "crew-mob": "./bin/crew-flashmob.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "install:all": "node scripts/install-all.js",
+    "install:dry-run": "node scripts/install-all.js --dry-run"
+  },
+  "keywords": [
+    "crew",
+    "flashmob",
+    "multi-agent",
+    "skills",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "grok",
+    "cursor"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
