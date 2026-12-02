@@ -74,6 +74,15 @@ test('multi-theme README and Crew UI brand assets exist and are non-empty', () =
     'assets/icons/icon-1024.png',
     'assets/icons/icon-dark-512.png',
     'assets/icons/icon-dark-1024.png',
+    'assets/cast/rainmaker.png',
+    'assets/cast/propellerhead.png',
+    'assets/cast/neckbeard.png',
+    'assets/cast/hipster-samuel.png',
+    'assets/cast/edgelord.png',
+    'assets/cast/storyteller.png',
+    'assets/cast/infrasmith.png',
+    'assets/cast/redline.png',
+    'assets/cast/measureup.png',
   ];
 
   for (const rel of requiredAssets) {
