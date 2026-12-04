@@ -9,7 +9,7 @@
  *   - OpenAI Codex       (~/.codex/plugins/cache/ + config.toml)
  *   - GitHub Copilot CLI (~/.copilot/plugins/crew-flashmob/)
  *   - Grok CLI           (~/.grok/installed-plugins/ + config.toml)
- *   - Antigravity CLI    (~/.gemini/config/plugins/crew-flashmob/ in 1x skills mode + GEMINI.md rule)
+ *   - Antigravity CLI    (~/.gemini/config/plugins/crew-flashmob/ in 1x skills mode + rules/AGENTS.md bridge + GEMINI.md rule)
  *   - Gemini CLI         (~/.gemini/extensions/crew-flashmob/)
  *   - Pi / Oh My Pi      (~/.pi/agent/skills/)
  *   - OpenCode           (~/.config/opencode/skills/)
@@ -35,9 +35,13 @@ const {
   resolveCrewConfigDir,
 } = require('../lib/fs-safe');
 const {
+  AGY_BRIDGE_START,
+  AGY_BRIDGE_END,
+  buildAntigravityDiscoveryBridgeBody,
   normalizeAntigravityMode,
   resolveAntigravityMode,
   applyAntigravityPluginMode,
+  syncAntigravityDiscoveryBridge,
   syncAntigravityGlobalRule,
 } = require('./antigravity-mode');
 const {
@@ -173,9 +177,9 @@ function ensureOptionalPlainObjectField(obj, fieldName, label) {
 function readCurrentVersion() {
   try {
     const raw = readRegularFileBounded(path.join(ROOT, 'package.json'), MAX_CONFIG_BYTES, 'package.json');
-    return JSON.parse(raw).version || '0.1.2';
+    return JSON.parse(raw).version || '0.1.3';
   } catch {
-    return '0.1.2';
+    return '0.1.3';
   }
 }
 
@@ -1430,6 +1434,7 @@ function syncAntigravity(binPath, home, version, opts) {
   assertNoAncestorSymlinks(agyPluginDir, 'Antigravity plugin dir', home);
   copyHarnessBundle(ROOT, agyPluginDir, 'antigravity', home);
   applyAntigravityPluginMode(agyPluginDir, opts.antigravityMode, home);
+  syncAntigravityDiscoveryBridge(agyPluginDir, opts.antigravityMode, home);
   syncAntigravityGlobalRule(home, opts.antigravityMode, home);
 
   return {
@@ -1876,10 +1881,15 @@ module.exports = {
   syncAllHarnesses,
   formatSyncReport,
   mergeGrokEnabledPluginsToml,
+  AGY_BRIDGE_START,
+  AGY_BRIDGE_END,
+  buildAntigravityDiscoveryBridgeBody,
   normalizeAntigravityMode,
   resolveAntigravityMode,
   applyAntigravityPluginMode,
+  syncAntigravityDiscoveryBridge,
   syncAntigravityGlobalRule,
+  bundleItemsForHarness,
   assertNoAncestorSymlinks,
   copyHarnessBundle,
   syncStandaloneSkillsDir,
