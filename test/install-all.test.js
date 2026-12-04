@@ -24,8 +24,13 @@ const {
   formatUsage,
   formatSyncReport,
   syncAllHarnesses,
+  AGY_BRIDGE_START,
+  AGY_BRIDGE_END,
+  buildAntigravityDiscoveryBridgeBody,
   applyAntigravityPluginMode,
+  syncAntigravityDiscoveryBridge,
   syncAntigravityGlobalRule,
+  bundleItemsForHarness,
   assertNoAncestorSymlinks,
   copyHarnessBundle,
   syncStandaloneSkillsDir,
@@ -131,20 +136,31 @@ test('syncAllHarnesses deploys harness-tailored bundles, prunes duplicate standa
   assert.equal(fs.existsSync(path.join(claudeCache, '.claude-plugin', 'plugin.json')), true);
   assert.equal(fs.existsSync(path.join(claudeCache, '.codex-plugin')), false);
   assert.equal(fs.existsSync(path.join(claudeCache, '.grok-plugin')), false);
+  assert.equal(fs.existsSync(path.join(claudeCache, 'rules')), false);
   assert.equal(fs.existsSync(path.join(claudeCache, 'skills', 'crew', 'agents', 'openai.yaml')), false);
 
   assert.equal(fs.existsSync(path.join(codexCache, '.codex-plugin', 'plugin.json')), true);
   assert.equal(fs.existsSync(path.join(codexCache, '.claude-plugin')), false);
+  assert.equal(fs.existsSync(path.join(codexCache, 'rules')), false);
   assert.equal(fs.existsSync(path.join(codexCache, 'skills', 'crew', 'agents', 'openai.yaml')), true);
 
   assert.equal(fs.existsSync(path.join(grokPlugin, '.grok-plugin', 'marketplace.json')), true);
   assert.equal(fs.existsSync(path.join(grokPlugin, 'plugin.json')), true);
   assert.equal(fs.existsSync(path.join(grokPlugin, '.claude-plugin')), false);
+  assert.equal(fs.existsSync(path.join(grokPlugin, 'rules')), false);
   assert.equal(fs.existsSync(path.join(grokPlugin, 'skills', 'crew', 'agents', 'openai.yaml')), false);
 
-  // Antigravity: skills present, zero agents/, zero openai.yaml, GEMINI.md fenced block preserved
+  // Antigravity: skills + rules/AGENTS.md bridge present, zero agents/, zero openai.yaml, GEMINI.md fenced block preserved
   assert.equal(fs.existsSync(path.join(agyDir, 'agents')), false);
   assert.equal(fs.existsSync(path.join(agyDir, 'skills', 'crew', 'agents', 'openai.yaml')), false);
+  const agyBridgeSkillsPath = path.join(agyDir, 'rules', 'AGENTS.md');
+  assert.equal(fs.existsSync(agyBridgeSkillsPath), true);
+  const agyBridgeSkills = fs.readFileSync(agyBridgeSkillsPath, 'utf8');
+  assert.ok(agyBridgeSkills.includes(AGY_BRIDGE_START));
+  assert.ok(agyBridgeSkills.includes(AGY_BRIDGE_END));
+  assert.ok(agyBridgeSkills.includes('disable-model-invocation: true'));
+  assert.ok(agyBridgeSkills.includes('~/.gemini/config/plugins/<role>/skills/'));
+  assert.ok(agyBridgeSkills.includes('define_subagent'));
   for (const slug of SKILL_SLUGS) {
     assert.equal(fs.existsSync(path.join(agyDir, 'skills', slug, 'SKILL.md')), true);
     assert.equal(fs.existsSync(path.join(claudeCache, 'skills', slug, 'SKILL.md')), true);
@@ -184,12 +200,18 @@ test('syncAllHarnesses deploys harness-tailored bundles, prunes duplicate standa
   const shimBody = fs.readFileSync(path.join(home, '.local', 'bin', 'crew-flashmob'), 'utf8');
   assert.match(shimBody, /exec node '[^']+crew-flashmob\.js' "\$@"/);
 
-  // Reversible flip to agents mode removes GEMINI.md block cleanly
+  // Reversible flip to agents mode removes GEMINI.md block cleanly and drops ONLY the 1x define_subagent line in rules/AGENTS.md
   const resAgents = syncAllHarnesses({ env, autoPull: false, harnesses: ['antigravity'], antigravityMode: 'agents' });
   assert.equal(resAgents.antigravityMode, 'agents');
   const gmdAgents = fs.readFileSync(path.join(home, '.gemini', 'GEMINI.md'), 'utf8');
   assert.ok(gmdAgents.includes('Keep'));
   assert.equal(gmdAgents.includes('crew-antigravity-1x'), false);
+  const agyBridgeAgents = fs.readFileSync(agyBridgeSkillsPath, 'utf8');
+  assert.ok(agyBridgeAgents.includes(AGY_BRIDGE_START));
+  assert.ok(agyBridgeAgents.includes(AGY_BRIDGE_END));
+  assert.ok(agyBridgeAgents.includes('disable-model-invocation: true'));
+  assert.ok(agyBridgeAgents.includes('~/.gemini/config/plugins/<role>/skills/'));
+  assert.equal(agyBridgeAgents.includes('define_subagent'), false);
 
   // Formatted report displays proper labels for every harness (never "undefined (cursor)")
   const formatted = formatSyncReport(res);
@@ -928,4 +950,95 @@ test('findBinaryOnPath enforces POSIX X_OK and maybeAutoPullRepo guards branch, 
     results: [],
   });
   assert.match(formattedWithPull, /Repo update\s*:\s*updated main \(aaaaaaa -> bbbbbbb\)/);
+});
+
+test('Antigravity discovery bridge: rules/AGENTS.md stays in lockstep across skills|agents modes, preserves custom text, and fails closed on symlinks', (t) => {
+  const repoBridgePath = path.resolve(__dirname, '..', 'rules', 'AGENTS.md');
+  const repoBridge = fs.readFileSync(repoBridgePath, 'utf8');
+  assert.equal(repoBridge, `${buildAntigravityDiscoveryBridgeBody('skills')}\n`);
+  assert.ok(repoBridge.trim().split('\n').length <= 8, 'rules/AGENTS.md must stay compact (~6 lines)');
+  assert.ok(repoBridge.includes(AGY_BRIDGE_START));
+  assert.ok(repoBridge.includes(AGY_BRIDGE_END));
+  assert.ok(repoBridge.includes('disable-model-invocation: true'));
+  assert.ok(repoBridge.includes('~/.gemini/config/plugins/<role>/skills/'));
+  assert.ok(repoBridge.includes('SKILL.md'));
+  assert.ok(repoBridge.includes('/crew'));
+  assert.ok(repoBridge.includes('AGENTS.md'));
+  assert.ok(repoBridge.includes('define_subagent'));
+  assert.ok(repoBridge.includes('research'));
+  assert.ok(repoBridge.includes('self'));
+
+  // Bundle allowlist includes 'rules' ONLY for antigravity
+  assert.equal(bundleItemsForHarness('antigravity').includes('rules'), true);
+  for (const h of ['claude', 'codex', 'grok', 'gemini', 'cursor', 'copilot', 'pi', 'opencode']) {
+    assert.equal(bundleItemsForHarness(h).includes('rules'), false, `unexpected rules/ in ${h} bundle`);
+  }
+
+  // package.json publishes rules/
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
+  assert.equal(pkg.files.includes('rules/'), true);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flashmob-agy-bridge-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const pluginDir = path.join(tmp, 'crew-flashmob');
+  const rulesDir = path.join(pluginDir, 'rules');
+  const rulesMdPath = path.join(rulesDir, 'AGENTS.md');
+  fs.mkdirSync(rulesDir, { recursive: true });
+  fs.writeFileSync(rulesMdPath, `# Local Custom Note\nPreserve me.\n\n${repoBridge}`, 'utf8');
+
+  // Idempotent in skills mode
+  const rSame = syncAntigravityDiscoveryBridge(pluginDir, 'skills', tmp);
+  assert.equal(rSame.changed, false);
+
+  // applyAntigravityPluginMode flips to agents mode: drops ONLY the 1x define_subagent line while keeping standby discovery & custom note
+  const rAgents = applyAntigravityPluginMode(pluginDir, 'agents', tmp);
+  assert.equal(rAgents.mode, 'agents');
+  assert.equal(rAgents.changed, true);
+  assert.equal(rAgents.bridgeChanged, true);
+  const agentsMd = fs.readFileSync(rulesMdPath, 'utf8');
+  assert.ok(agentsMd.includes('# Local Custom Note\nPreserve me.'));
+  assert.ok(agentsMd.includes(AGY_BRIDGE_START));
+  assert.ok(agentsMd.includes(AGY_BRIDGE_END));
+  assert.ok(agentsMd.includes('disable-model-invocation: true'));
+  assert.ok(agentsMd.includes('~/.gemini/config/plugins/<role>/skills/'));
+  assert.ok(agentsMd.includes('SKILL.md'));
+  assert.equal(agentsMd.includes('define_subagent'), false);
+  assert.equal(agentsMd.includes('4x'), false);
+
+  // Repeat call in agents mode is a no-op
+  assert.equal(syncAntigravityDiscoveryBridge(pluginDir, 'agents', tmp).changed, false);
+
+  // Flip back to skills mode restores 1x define_subagent guidance while preserving custom note
+  const rBack = applyAntigravityPluginMode(pluginDir, 'skills', tmp);
+  assert.equal(rBack.mode, 'skills');
+  assert.equal(rBack.changed, true);
+  assert.equal(rBack.bridgeChanged, true);
+  const skillsMd = fs.readFileSync(rulesMdPath, 'utf8');
+  assert.ok(skillsMd.includes('# Local Custom Note\nPreserve me.'));
+  assert.ok(skillsMd.includes('define_subagent'));
+
+  // Non-regular rules/AGENTS.md (directory) fails closed
+  fs.rmSync(rulesMdPath);
+  fs.mkdirSync(rulesMdPath);
+  assert.throws(
+    () => syncAntigravityDiscoveryBridge(pluginDir, 'skills', tmp),
+    /must be a regular file/
+  );
+  fs.rmSync(rulesMdPath, { recursive: true, force: true });
+
+  // Symlink at rules/AGENTS.md and rules/ fails closed
+  if (process.platform !== 'win32') {
+    const outside = path.join(tmp, 'outside.md');
+    fs.writeFileSync(outside, 'outside\n', 'utf8');
+    fs.symlinkSync(outside, rulesMdPath);
+    assert.throws(() => syncAntigravityDiscoveryBridge(pluginDir, 'skills', tmp), /symlink/i);
+    assert.throws(() => applyAntigravityPluginMode(pluginDir, 'agents', tmp), /symlink/i);
+    assert.equal(fs.readFileSync(outside, 'utf8'), 'outside\n');
+
+    fs.rmSync(rulesDir, { recursive: true, force: true });
+    const outsideDir = path.join(tmp, 'outside-rules');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.symlinkSync(outsideDir, rulesDir);
+    assert.throws(() => syncAntigravityDiscoveryBridge(pluginDir, 'skills', tmp), /symlink/i);
+  }
 });

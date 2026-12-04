@@ -16,6 +16,8 @@ const MAX_CONFIG_BYTES = 1024 * 1024;
 const VALID_ANTIGRAVITY_MODES = new Set(['skills', 'agents']);
 const AGY_RULE_START = '<!-- crew-antigravity-1x:start -->';
 const AGY_RULE_END = '<!-- crew-antigravity-1x:end -->';
+const AGY_BRIDGE_START = '<!-- crew-antigravity-bridge:start -->';
+const AGY_BRIDGE_END = '<!-- crew-antigravity-bridge:end -->';
 const AGY_RULE_BODY = `${AGY_RULE_START}
 # Antigravity 1x Persona Delegation (avoid 4x custom-agent quota tax)
 
@@ -26,6 +28,24 @@ Antigravity CLI >= 1.5.17 bills custom plugin agents and \`define_subagent\` at 
 - For a flashmob of independent slices, you coordinate and do not edit the workers' files. Pipe the request to \`crew-flashmob plan --json\` (or \`crew flashmob plan --json\`) when installed; otherwise follow the \`crew-flashmob\` skill. Start writers with built-in \`self\` and readers with built-in \`research\`, and load the named persona skill into that helper. Mint a session persona only when no official lane fits, and do not install it.
 - To revert if Google removes the 4x multiplier, re-run with \`--antigravity-mode=agents\` (or \`CREW_ANTIGRAVITY_MODE=agents\`).
 ${AGY_RULE_END}`;
+
+function buildAntigravityDiscoveryBridgeBody(mode = 'skills') {
+  const normalized = normalizeAntigravityMode(mode, '--antigravity-mode');
+  const lines = [
+    AGY_BRIDGE_START,
+    '# Crew Standby Personas (Antigravity Discovery)',
+    '',
+    'Installed Crew plugins stay in standby (`disable-model-invocation: true`) under `~/.gemini/config/plugins/<role>/skills/` to keep `<skills>` compact.',
+    "- When `/crew`, `/<role>`, or a project's `AGENTS.md` activates a Crew persona (or for UX, architecture, review, or security passes), read `~/.gemini/config/plugins/<role>/skills/<skill>/SKILL.md` directly.",
+  ];
+  if (normalized === 'skills') {
+    lines.push(
+      '- Keep Antigravity on **1x** billing: never call `define_subagent` or custom plugin agents (4x); run inline or delegate via built-in `research` (read-only) / `self` (read/write) loading `skills/<skill>/SKILL.md` or `agents.disabled/<role>.md`.'
+    );
+  }
+  lines.push(AGY_BRIDGE_END);
+  return lines.join('\n');
+}
 
 function normalizeAntigravityMode(raw, flagName = '--antigravity-mode', opts = {}) {
   const empty = raw === undefined || raw === null || String(raw).trim() === '';
@@ -106,19 +126,76 @@ function applyAntigravityPluginMode(pluginDir, mode = 'skills', stopDir = null) 
     throw new Error(`Invalid Antigravity plugin agents.disabled: must be a directory (${disabledDir})`);
   }
 
+  let agentsChanged = false;
+  let activeDir = null;
   if (normalized === 'skills') {
     if (agentsStat && agentsStat.isDirectory()) {
       movePluginSubtreeStaged(agentsDir, disabledDir, Boolean(disabledStat), 'Antigravity plugin agents.disabled');
-      return { mode: 'skills', changed: true, activeDir: disabledDir };
+      agentsChanged = true;
+      activeDir = disabledDir;
+    } else {
+      activeDir = disabledStat ? disabledDir : null;
     }
-    return { mode: 'skills', changed: false, activeDir: disabledStat ? disabledDir : null };
+  } else if (disabledStat && disabledStat.isDirectory()) {
+    movePluginSubtreeStaged(disabledDir, agentsDir, Boolean(agentsStat), 'Antigravity plugin agents');
+    agentsChanged = true;
+    activeDir = agentsDir;
+  } else {
+    activeDir = agentsStat ? agentsDir : null;
   }
 
-  if (disabledStat && disabledStat.isDirectory()) {
-    movePluginSubtreeStaged(disabledDir, agentsDir, Boolean(agentsStat), 'Antigravity plugin agents');
-    return { mode: 'agents', changed: true, activeDir: agentsDir };
+  let bridgeChanged = false;
+  const rulesMdPath = path.join(pluginDir, 'rules', 'AGENTS.md');
+  const rulesMdStat = assertNotSymlinkIfExists(rulesMdPath, 'Antigravity discovery bridge AGENTS.md');
+  if (rulesMdStat) {
+    const bridgeRes = syncAntigravityDiscoveryBridge(pluginDir, normalized, stopDir);
+    bridgeChanged = Boolean(bridgeRes && bridgeRes.changed);
   }
-  return { mode: 'agents', changed: false, activeDir: agentsStat ? agentsDir : null };
+
+  return {
+    mode: normalized,
+    changed: agentsChanged || bridgeChanged,
+    activeDir,
+    bridgeChanged,
+  };
+}
+
+function syncAntigravityDiscoveryBridge(pluginDir, mode = 'skills', stopDir = null) {
+  const normalized = normalizeAntigravityMode(mode, '--antigravity-mode');
+  assertNoAncestorSymlinks(pluginDir, 'Antigravity plugin dir', stopDir);
+  const pluginStat = assertNotSymlinkIfExists(pluginDir, 'Antigravity plugin dir');
+  if (pluginStat && !pluginStat.isDirectory()) {
+    throw new Error(`Invalid Antigravity plugin dir: must be a directory (${pluginDir})`);
+  }
+  const rulesDir = path.join(pluginDir, 'rules');
+  const rulesMdPath = path.join(rulesDir, 'AGENTS.md');
+  assertNoAncestorSymlinks(rulesMdPath, 'Antigravity discovery bridge AGENTS.md', stopDir);
+  const rulesDirStat = assertNotSymlinkIfExists(rulesDir, 'Antigravity plugin rules dir');
+  if (rulesDirStat && !rulesDirStat.isDirectory()) {
+    throw new Error(`Invalid Antigravity plugin rules dir: must be a directory (${rulesDir})`);
+  }
+  const existingStat = assertNotSymlinkIfExists(rulesMdPath, 'Antigravity discovery bridge AGENTS.md');
+  if (existingStat && !existingStat.isFile()) {
+    throw new Error(`Invalid Antigravity discovery bridge AGENTS.md: must be a regular file (${rulesMdPath})`);
+  }
+  const existing = existingStat
+    ? readRegularFileBounded(rulesMdPath, MAX_CONFIG_BYTES, 'Antigravity discovery bridge AGENTS.md', stopDir)
+    : '';
+
+  const blockRe = new RegExp(
+    `\\n?${AGY_BRIDGE_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${AGY_BRIDGE_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n?`,
+    'g'
+  );
+  const stripped = existing.replace(blockRe, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const body = buildAntigravityDiscoveryBridgeBody(normalized);
+  const next = stripped ? `${stripped}\n\n${body}\n` : `${body}\n`;
+
+  if (next === existing) {
+    return { mode: normalized, changed: false, path: rulesMdPath };
+  }
+
+  writeAtomicNoFollow(rulesMdPath, next, 'Antigravity discovery bridge AGENTS.md', 0o600, stopDir);
+  return { mode: normalized, changed: true, path: rulesMdPath };
 }
 
 function syncAntigravityGlobalRule(home, mode = 'skills', stopDir = null) {
@@ -162,9 +239,13 @@ module.exports = {
   AGY_RULE_START,
   AGY_RULE_END,
   AGY_RULE_BODY,
+  AGY_BRIDGE_START,
+  AGY_BRIDGE_END,
+  buildAntigravityDiscoveryBridgeBody,
   normalizeAntigravityMode,
   resolveAntigravityMode,
   applyAntigravityPluginMode,
+  syncAntigravityDiscoveryBridge,
   syncAntigravityGlobalRule,
   resolveCrewConfigDir,
 };
