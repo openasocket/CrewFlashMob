@@ -13,7 +13,6 @@
  */
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const {
   OFFICIAL_HANDLES,
@@ -23,85 +22,80 @@ const {
   slugOk,
 } = require('../lib/flashmob');
 const { detectRuntimeHarness } = require('../lib/harness');
+const {
+  assertNotSymlinkIfExists,
+  assertNoAncestorSymlinks,
+  readRegularFileBounded,
+  writeAtomicNoFollow,
+  getHomeDir,
+  resolveCrewConfigDir,
+} = require('../lib/fs-safe');
 
 const MAX_STDIN_BYTES = 256 * 1024;
 const MAX_BOARD_BYTES = 512 * 1024;
 const MAX_DESCRIPTOR_BYTES = 32 * 1024;
+const STDIN_CHUNK_BYTES = 16 * 1024;
+const STDIN_EAGAIN_WAIT_MS = 10;
+const STDIN_MAX_EAGAIN_RETRIES = 500;
+const STDIN_WAIT_ARRAY = new Int32Array(new SharedArrayBuffer(4));
 
-function readStdinBounded(maxBytes = MAX_STDIN_BYTES) {
-  const raw = fs.readFileSync(0, 'utf8');
-  if (Buffer.byteLength(raw, 'utf8') > maxBytes) {
-    throw new Error(`Input exceeds ${maxBytes} byte limit`);
+function readStdinBounded(maxBytes = MAX_STDIN_BYTES, fd = 0, readSyncFn = fs.readSync) {
+  if (!Number.isInteger(maxBytes) || maxBytes < 0) {
+    throw new Error(`Invalid maxBytes: ${maxBytes}`);
   }
-  return raw;
-}
+  const chunkSize = Math.min(STDIN_CHUNK_BYTES, Math.max(1, maxBytes + 1));
+  const buf = Buffer.allocUnsafe(chunkSize);
+  const chunks = [];
+  let total = 0;
+  let eagainRetries = 0;
 
-const DARWIN_SYSTEM_SYMLINKS = new Set(['/var', '/tmp', '/etc']);
-
-function assertNoSymlinkChain(targetPath, stopDir = null) {
-  const resolved = path.resolve(targetPath);
-  const root = path.parse(resolved).root;
-  const stop = stopDir ? path.resolve(stopDir) : root;
-  let current = resolved;
-  const chain = [];
   while (true) {
-    chain.push(current);
-    if (current === stop || current === root) break;
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
-  }
-  for (const p of chain.reverse()) {
-    if (process.platform === 'darwin' && p !== resolved && DARWIN_SYSTEM_SYMLINKS.has(p)) {
-      continue;
-    }
+    const toRead = Math.min(chunkSize, maxBytes - total + 1);
+    let n = 0;
     try {
-      const st = fs.lstatSync(p);
-      if (st.isSymbolicLink()) {
-        throw new Error(`Refusing symlink path: ${p}`);
-      }
+      n = readSyncFn(fd, buf, 0, toRead, null);
     } catch (err) {
-      if (err && err.code === 'ENOENT') continue;
+      if (err && err.code === 'EINTR') {
+        continue;
+      }
+      if (err && (err.code === 'EAGAIN' || err.code === 'EWOULDBLOCK')) {
+        eagainRetries += 1;
+        if (eagainRetries > STDIN_MAX_EAGAIN_RETRIES) {
+          throw new Error('Timed out waiting for stdin (EAGAIN)');
+        }
+        Atomics.wait(STDIN_WAIT_ARRAY, 0, 0, STDIN_EAGAIN_WAIT_MS);
+        continue;
+      }
       throw err;
     }
+    if (n === 0) break;
+    eagainRetries = 0;
+    total += n;
+    if (total > maxBytes) {
+      throw new Error(`Input exceeds ${maxBytes} byte limit`);
+    }
+    chunks.push(Buffer.from(buf.subarray(0, n)));
   }
-}
 
-function writeFileAtomicNoFollow(filePath, content) {
-  const dir = path.dirname(path.resolve(filePath));
-  assertNoSymlinkChain(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const suffix = `${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
-  const tmpPath = `${filePath}.${suffix}.tmp`;
-  fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmpPath, filePath);
-}
-
-function resolveCrewConfigDir(env = process.env) {
-  const safeEnv = env || process.env;
-  if (safeEnv.CREW_CONFIG_DIR && String(safeEnv.CREW_CONFIG_DIR).trim()) {
-    return path.resolve(String(safeEnv.CREW_CONFIG_DIR).trim());
-  }
-  const home = safeEnv.HOME || safeEnv.USERPROFILE || os.homedir();
-  const base = safeEnv.XDG_CONFIG_HOME && String(safeEnv.XDG_CONFIG_HOME).trim()
-    ? String(safeEnv.XDG_CONFIG_HOME).trim()
-    : path.join(home, '.config');
-  return path.join(base, 'crew');
+  return Buffer.concat(chunks, total).toString('utf8');
 }
 
 function readRegisteredPersonas(env = process.env) {
   const regDir = path.join(resolveCrewConfigDir(env), 'registry', 'personas');
   const registered = new Map();
   try {
-    const dirSt = fs.lstatSync(regDir);
-    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return registered;
+    assertNoAncestorSymlinks(regDir, 'persona registry');
+    const dirSt = assertNotSymlinkIfExists(regDir, 'persona registry');
+    if (!dirSt || !dirSt.isDirectory()) return registered;
     for (const name of fs.readdirSync(regDir).sort()) {
       if (!name.endsWith('.json') || name.startsWith('.')) continue;
       const fullPath = path.join(regDir, name);
       try {
-        const st = fs.lstatSync(fullPath);
-        if (st.isSymbolicLink() || !st.isFile() || st.size <= 0 || st.size > MAX_DESCRIPTOR_BYTES) continue;
-        const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+        const st = assertNotSymlinkIfExists(fullPath, 'persona descriptor');
+        if (!st || !st.isFile() || st.size <= 0 || st.size > MAX_DESCRIPTOR_BYTES) continue;
+        const parsed = JSON.parse(
+          readRegularFileBounded(fullPath, MAX_DESCRIPTOR_BYTES, 'persona descriptor', regDir)
+        );
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
         const id = typeof parsed.id === 'string' ? parsed.id.trim().toLowerCase() : '';
         if (!slugOk(id)) continue;
@@ -119,22 +113,24 @@ function readRegisteredPersonas(env = process.env) {
 
 function detectInstalledPersonas(env = process.env) {
   const safeEnv = env || process.env;
-  const home = safeEnv.HOME || safeEnv.USERPROFILE || os.homedir();
-  const claudeRoot = safeEnv.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
-  const codexRoot = safeEnv.CODEX_HOME || path.join(home, '.codex');
+  const envTrim = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+  const home = getHomeDir(safeEnv);
+  const claudeRoot = envTrim(safeEnv.CLAUDE_CONFIG_DIR) || path.join(home, '.claude');
+  const codexRoot = envTrim(safeEnv.CODEX_HOME) || path.join(home, '.codex');
   const agyPlugins = path.join(home, '.gemini', 'config', 'plugins');
   const geminiExt = path.join(home, '.gemini', 'extensions');
   const grokPlugins = path.join(home, '.grok', 'installed-plugins');
   const cursorPlugins = path.join(home, '.cursor', 'plugins');
-  const copilotRoot = safeEnv.COPILOT_HOME || path.join(home, '.copilot');
+  const copilotRoot = envTrim(safeEnv.COPILOT_HOME) || path.join(home, '.copilot');
 
   let grokEntries = [];
-  if (fs.existsSync(grokPlugins)) {
-    try {
+  try {
+    const grokSt = assertNotSymlinkIfExists(grokPlugins, 'grok plugins');
+    if (grokSt && grokSt.isDirectory()) {
       grokEntries = fs.readdirSync(grokPlugins);
-    } catch {
-      grokEntries = [];
     }
+  } catch {
+    grokEntries = [];
   }
 
   const registered = readRegisteredPersonas(safeEnv);
@@ -178,29 +174,32 @@ function detectInstalledPersonas(env = process.env) {
 }
 
 function discoverActiveBoards(cwd = process.cwd()) {
-  const root = path.join(path.resolve(cwd), '.crew', 'flashmob');
+  const resolvedCwd = path.resolve(cwd);
+  const root = path.join(resolvedCwd, '.crew', 'flashmob');
   const boards = [];
-  if (!fs.existsSync(root)) return boards;
   try {
-    const rootStat = fs.lstatSync(root);
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return boards;
+    assertNoAncestorSymlinks(root, 'flashmob root', resolvedCwd);
+    const rootStat = assertNotSymlinkIfExists(root, 'flashmob root');
+    if (!rootStat || !rootStat.isDirectory()) return boards;
     for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !slugOk(entry.name)) continue;
+      if (entry.isSymbolicLink() || !entry.isDirectory() || !slugOk(entry.name)) continue;
       const boardFile = path.join(root, entry.name, 'board.md');
       try {
-        const st = fs.lstatSync(boardFile);
-        if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_BOARD_BYTES) continue;
-        const parsed = parseBoard(fs.readFileSync(boardFile, 'utf8'));
+        const st = assertNotSymlinkIfExists(boardFile, 'board file');
+        if (!st) continue;
+        const parsed = parseBoard(
+          readRegularFileBounded(boardFile, MAX_BOARD_BYTES, 'board file', root)
+        );
         boards.push({
           flashmob: parsed.flashmob,
-          path: path.relative(path.resolve(cwd), boardFile),
+          path: path.relative(resolvedCwd, boardFile),
           postCount: parsed.posts.length,
           lastPost: parsed.posts.length > 0 ? parsed.posts[parsed.posts.length - 1].number : 0,
         });
       } catch (err) {
         boards.push({
           flashmob: entry.name,
-          path: path.relative(path.resolve(cwd), boardFile),
+          path: path.relative(resolvedCwd, boardFile),
           error: err.message,
         });
       }
@@ -213,8 +212,11 @@ function formatPlanHuman(plan) {
   const lines = [
     `Flashmob Plan: ${plan.name} (host=${plan.host}, separateWorkingCopies=${plan.separateWorkingCopies})`,
     `Host rule: ${plan.hostRule}`,
-    'Members:',
   ];
+  if (plan.gitTrailer) {
+    lines.push(`Git trailer: ${plan.gitTrailer}`);
+  }
+  lines.push('Members:');
   for (const m of plan.members) {
     const mode = m.writes ? 'write' : 'read-only';
     const scope = m.owns.length > 0 ? ` owns=[${m.owns.join(', ')}]` : '';
@@ -240,30 +242,113 @@ function formatUsage() {
   ].join('\n');
 }
 
-function getFlagValue(args, name) {
+function parseCommandFlags(args, spec) {
+  const commandName = spec.commandName || 'command';
+  const booleans = new Set(spec.booleans || []);
+  const values = new Set(spec.values || []);
+  const allowFreeTextValues = new Set(spec.allowFreeTextValues || []);
+  const numericValues = new Set(spec.numericValues || []);
+
+  const parsedBooleans = new Set();
+  const parsedValues = new Map();
+
   for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === name && i + 1 < args.length) return args[i + 1];
-    if (args[i].startsWith(`${name}=`)) return args[i].slice(name.length + 1);
+    const tok = args[i];
+    if (typeof tok !== 'string' || !tok.startsWith('-') || tok === '-') {
+      throw new Error(`Unexpected argument for ${commandName}: ${tok}`);
+    }
+
+    if (tok.startsWith('--') && tok.includes('=')) {
+      const eqIdx = tok.indexOf('=');
+      const flag = tok.slice(0, eqIdx);
+      const val = tok.slice(eqIdx + 1);
+      if (booleans.has(flag)) {
+        throw new Error(`Flag ${flag} does not take a value`);
+      }
+      if (!values.has(flag)) {
+        throw new Error(`Unknown flag for ${commandName}: ${flag}`);
+      }
+      if (parsedValues.has(flag)) {
+        throw new Error(`Duplicate flag for ${commandName}: ${flag}`);
+      }
+      if (val === '' && !allowFreeTextValues.has(flag)) {
+        throw new Error(`Missing value for ${flag}`);
+      }
+      parsedValues.set(flag, val);
+      continue;
+    }
+
+    if (booleans.has(tok)) {
+      parsedBooleans.add(tok);
+      continue;
+    }
+
+    if (values.has(tok)) {
+      if (parsedValues.has(tok)) {
+        throw new Error(`Duplicate flag for ${commandName}: ${tok}`);
+      }
+      if (i + 1 >= args.length) {
+        throw new Error(`Missing value for ${tok}`);
+      }
+      const next = args[i + 1];
+      if (typeof next !== 'string') {
+        throw new Error(`Missing value for ${tok}`);
+      }
+      if (allowFreeTextValues.has(tok)) {
+        if (
+          next === '--' ||
+          booleans.has(next) ||
+          values.has(next) ||
+          (!/\s/.test(next) &&
+            (/^--[A-Za-z0-9][A-Za-z0-9_-]*(?:=.*)?$/.test(next) || /^-[A-Za-z0-9]$/.test(next)))
+        ) {
+          throw new Error(`Missing value for ${tok}`);
+        }
+      } else if (numericValues.has(tok)) {
+        if (next === '' || (next.startsWith('-') && !/^-\d/.test(next))) {
+          throw new Error(`Missing value for ${tok}`);
+        }
+      } else if (next === '' || next.startsWith('-')) {
+        throw new Error(`Missing value for ${tok}`);
+      }
+      parsedValues.set(tok, next);
+      i += 1;
+      continue;
+    }
+
+    throw new Error(`Unknown flag for ${commandName}: ${tok}`);
   }
-  return null;
+
+  return {
+    has: (flag) => parsedBooleans.has(flag),
+    get: (flag) => (parsedValues.has(flag) ? parsedValues.get(flag) : undefined),
+  };
 }
 
 function runCli(argv, io = {}) {
   const env = io.env || process.env;
   const readStdin = io.readStdin || readStdinBounded;
   const args = [...argv];
-  if (args.length === 0 || args[0] === '-h' || args[0] === '--help') {
+  if (args.length === 0 || (args.length === 1 && (args[0] === '-h' || args[0] === '--help'))) {
     return { ok: true, stdout: `${formatUsage()}\n` };
   }
 
   let cmd = args.shift();
   if (cmd === 'mob' || cmd === 'flashmob') {
-    cmd = args.shift() || '';
+    if (args.length === 0) {
+      throw new Error(`Missing subcommand after ${cmd}`);
+    }
+    cmd = args.shift();
   }
-  const asJson = args.includes('--json');
 
   if (cmd === 'harness') {
-    const explicitHost = getFlagValue(args, '--host');
+    const flags = parseCommandFlags(args, {
+      commandName: 'harness',
+      booleans: ['--json'],
+      values: ['--host'],
+    });
+    const asJson = flags.has('--json');
+    const explicitHost = flags.get('--host') ?? null;
     const info = detectRuntimeHarness(env, explicitHost);
     return {
       ok: true,
@@ -275,6 +360,16 @@ function runCli(argv, io = {}) {
   }
 
   if (cmd === 'plan') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'plan',
+      booleans: ['--json'],
+      values: ['--host'],
+    });
+    const asJson = flags.has('--json');
+    const cliHost = flags.get('--host') ?? null;
+    if (cliHost !== null) {
+      detectRuntimeHarness(env, cliHost);
+    }
     const raw = readStdin();
     let req;
     try {
@@ -282,7 +377,6 @@ function runCli(argv, io = {}) {
     } catch (err) {
       throw new Error(`Invalid JSON on stdin: ${err.message}`);
     }
-    const cliHost = getFlagValue(args, '--host');
     if (req && typeof req === 'object' && !Array.isArray(req) && (cliHost || req.host === undefined || req.host === null || req.host === '' || req.host === 'auto')) {
       const detected = detectRuntimeHarness(env, cliHost || (req.host === 'auto' ? null : req.host));
       if (!detected.host) {
@@ -300,15 +394,18 @@ function runCli(argv, io = {}) {
 
   if (cmd === 'board') {
     const sub = args.shift();
-    const file = getFlagValue(args, '--file');
-    if (!file) throw new Error('Missing required --file <path>');
     if (sub === 'validate') {
-      assertNoSymlinkChain(file);
-      const st = fs.lstatSync(file);
-      if (!st.isFile() || st.size > MAX_BOARD_BYTES) {
-        throw new Error('Board file must be a regular file within size limit');
-      }
-      const parsed = parseBoard(fs.readFileSync(file, 'utf8'));
+      const flags = parseCommandFlags(args, {
+        commandName: 'board validate',
+        booleans: ['--json'],
+        values: ['--file'],
+      });
+      const asJson = flags.has('--json');
+      const file = flags.get('--file');
+      if (!file) throw new Error('Missing required --file <path>');
+      assertNoAncestorSymlinks(file, 'board file');
+      const resolvedFile = path.resolve(file);
+      const parsed = parseBoard(readRegularFileBounded(resolvedFile, MAX_BOARD_BYTES, 'board file'));
       const summary = { ok: true, flashmob: parsed.flashmob, postCount: parsed.posts.length };
       return {
         ok: true,
@@ -319,17 +416,46 @@ function runCli(argv, io = {}) {
       };
     }
     if (sub === 'post') {
-      const flashmob = getFlagValue(args, '--flashmob');
-      const numberRaw = getFlagValue(args, '--number');
-      const from = getFlagValue(args, '--from');
-      const to = getFlagValue(args, '--to');
-      let body = getFlagValue(args, '--body');
-      if (body === null) body = readStdin();
-      const number = Number.parseInt(String(numberRaw || ''), 10);
-      assertNoSymlinkChain(file);
-      const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+      const flags = parseCommandFlags(args, {
+        commandName: 'board post',
+        booleans: ['--json'],
+        values: ['--file', '--flashmob', '--number', '--from', '--to', '--body'],
+        allowFreeTextValues: ['--body'],
+        numericValues: ['--number'],
+      });
+      const asJson = flags.has('--json');
+      const file = flags.get('--file');
+      const flashmob = flags.get('--flashmob');
+      const numberRaw = flags.get('--number');
+      const from = flags.get('--from');
+      const to = flags.get('--to');
+      if (!file) throw new Error('Missing required --file <path>');
+      if (!flashmob) throw new Error('Missing required --flashmob <slug>');
+      if (numberRaw === undefined) throw new Error('Missing required --number <n>');
+      if (!/^\d+$/.test(numberRaw)) {
+        throw new Error(`Invalid --number "${numberRaw}": expected non-negative integer`);
+      }
+      const number = Number.parseInt(numberRaw, 10);
+      if (!Number.isSafeInteger(number)) {
+        throw new Error(`Invalid --number "${numberRaw}": integer out of range`);
+      }
+      if (!from) throw new Error('Missing required --from <handle>');
+      if (!to) throw new Error('Missing required --to <handle>');
+
+      assertNoAncestorSymlinks(file, 'board file');
+      const resolvedFile = path.resolve(file);
+      const existingStat = assertNotSymlinkIfExists(resolvedFile, 'board file');
+      const existing = existingStat
+        ? readRegularFileBounded(resolvedFile, MAX_BOARD_BYTES, 'board file')
+        : '';
+
+      let body = flags.get('--body');
+      if (body === undefined) body = readStdin();
       const updated = appendBoardPost(existing, flashmob, number, from, to, body);
-      writeFileAtomicNoFollow(file, updated);
+      if (Buffer.byteLength(updated, 'utf8') > MAX_BOARD_BYTES) {
+        throw new Error(`Invalid board file: updated content exceeds ${MAX_BOARD_BYTES} byte limit (${file})`);
+      }
+      writeAtomicNoFollow(resolvedFile, updated, 'board file', 0o600);
       const result = { ok: true, file, flashmob, number, from, to };
       return {
         ok: true,
@@ -341,7 +467,13 @@ function runCli(argv, io = {}) {
   }
 
   if (cmd === 'status') {
-    const cwd = getFlagValue(args, '--cwd') || process.cwd();
+    const flags = parseCommandFlags(args, {
+      commandName: 'status',
+      booleans: ['--json'],
+      values: ['--cwd'],
+    });
+    const asJson = flags.has('--json');
+    const cwd = flags.get('--cwd') || process.cwd();
     const detectedHarness = detectRuntimeHarness(env);
     const personas = detectInstalledPersonas(env);
     const boards = discoverActiveBoards(cwd);
@@ -379,9 +511,15 @@ if (require.main === module) {
 }
 
 module.exports = {
+  MAX_STDIN_BYTES,
+  MAX_BOARD_BYTES,
   runCli,
+  readStdinBounded,
+  parseCommandFlags,
   detectInstalledPersonas,
   discoverActiveBoards,
-  assertNoSymlinkChain,
-  writeFileAtomicNoFollow,
+  assertNoSymlinkChain: (targetPath, stopDir = null) =>
+    assertNoAncestorSymlinks(targetPath, 'path', stopDir),
+  writeFileAtomicNoFollow: (filePath, content) =>
+    writeAtomicNoFollow(filePath, content, 'file', 0o600),
 };

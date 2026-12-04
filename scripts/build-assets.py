@@ -20,8 +20,10 @@ import io
 import math
 import os
 import subprocess
+import sys
 from collections import deque
 from pathlib import Path
+from xml.sax.saxutils import escape, quoteattr
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,6 +33,33 @@ ICONS_DIR = ASSETS / "icons"
 
 
 def load_mono_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
+    linux_paths = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/liberation-mono/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/liberation-mono/LiberationMono-Regular.ttf",
+        ]
+        if bold
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/liberation-mono/LiberationMono-Regular.ttf",
+        ]
+    )
+    windows_paths = (
+        ["C:/Windows/Fonts/consolab.ttf", "C:/Windows/Fonts/consola.ttf"]
+        if bold
+        else ["C:/Windows/Fonts/consola.ttf"]
+    )
     candidates = [
         "/System/Library/Fonts/SFNSMono.ttf",
         "/System/Library/Fonts/Menlo.ttc",
@@ -39,6 +68,8 @@ def load_mono_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
         "/System/Library/Fonts/Supplemental/Courier New Bold.ttf"
         if bold
         else "/System/Library/Fonts/Supplemental/Courier New.ttf",
+        *linux_paths,
+        *windows_paths,
     ]
     for c in candidates:
         if os.path.exists(c):
@@ -493,8 +524,8 @@ def wrap_svg_with_png(png_img: Image.Image, width: int, height: int, title: str,
     uri = png_to_data_uri(png_img)
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" role="img" aria-label="{aria}">\n'
-        f'  <title>{title}</title>\n'
+        f'viewBox="0 0 {width} {height}" role="img" aria-label={quoteattr(aria)}>\n'
+        f'  <title>{escape(title)}</title>\n'
         f'  <image href="{uri}" x="0" y="0" width="{width}" height="{height}"/>\n'
         f'</svg>\n'
     )
@@ -664,14 +695,22 @@ def export_icon_suite(master_icon: Image.Image, dark_icon: Image.Image, out_dir:
     }
     for fname, sz in icns_map.items():
         resized[sz].save(iconset_dir / fname)
-    try:
-        subprocess.run(
-            ["/usr/bin/iconutil", "-c", "icns", str(iconset_dir), "-o", str(out_dir / "crew-flashmob.icns")],
-            check=True,
-            capture_output=True,
-        )
-    except Exception:
-        pass
+    iconutil_path = Path("/usr/bin/iconutil")
+    if iconutil_path.exists():
+        try:
+            subprocess.run(
+                [str(iconutil_path), "-c", "icns", str(iconset_dir), "-o", str(out_dir / "crew-flashmob.icns")],
+                check=True,
+                capture_output=True,
+            )
+        except Exception as exc:
+            stderr_detail = ""
+            if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+                stderr_detail = f": {exc.stderr.decode('utf-8', errors='replace').strip()}"
+            print(
+                f"Warning: {iconutil_path} failed to build crew-flashmob.icns ({exc}){stderr_detail}",
+                file=sys.stderr,
+            )
 
 
 def main():

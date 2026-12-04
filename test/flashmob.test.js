@@ -2,18 +2,39 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
 const {
   SESSION_VERSION,
+  CREW_SITE_URL,
+  CREW_STAMP_IMAGE_URL,
+  BUILT_WITH_CREW_BADGE_MD,
+  VALID_HOSTS,
   FlashmobError,
+  formatGitTrailer,
   planFlashmob,
   parseBoard,
   appendBoardPost,
 } = require('../lib/flashmob');
-const { runCli } = require('../bin/crew-flashmob');
+const { detectRuntimeHarness } = require('../lib/harness');
+const {
+  DARWIN_SYSTEM_SYMLINKS,
+  assertNotSymlinkIfExists,
+  assertNoAncestorSymlinks,
+  assertNoSymlinksInTree,
+  readRegularFileBounded,
+  writeAtomicNoFollow,
+  resolveCrewConfigDir,
+} = require('../lib/fs-safe');
+const {
+  MAX_STDIN_BYTES,
+  MAX_BOARD_BYTES,
+  runCli,
+  readStdinBounded,
+} = require('../bin/crew-flashmob');
 
 function makeSlice(id, lane, owns, writes) {
   return {
@@ -133,11 +154,53 @@ test('session persona validates basis (excluding headhoncho), assigns 0.0.0-sess
   const member = plan.members.find((m) => m.handle === 'sql-tuning');
   assert.equal(member.ephemeral, true);
   assert.equal(member.version, SESSION_VERSION);
-  assert.equal(member.spawn, 'self');
+  assert.equal(member.spawn, 'general-purpose');
   assert.match(member.sessionCard, /this flashmob only/);
   const verifier = plan.members.find((m) => m.kind === 'verifier');
   assert.equal(verifier.handle, 'neckbeard-reviewer');
   assert.equal(verifier.skill, 'neckbeard-review');
+  assert.equal(verifier.spawn, 'explore');
+
+  // Claude and Cursor fall back to `self` for ephemeral session personas and `persona-skill` for official verifiers
+  for (const host of ['claude', 'cursor']) {
+    const fallbackPlan = planFlashmob({
+      name: 'custom-card',
+      host,
+      slices: [
+        {
+          id: 'sql-tuning',
+          persona: { id: 'sql-tuning', name: 'SQL Tuner v1.2_beta-1', basis: 'neckbeard', role: 'implement' },
+          summary: 'Optimize slow query index',
+          owns: ['db/indexes.sql'],
+          writes: true,
+          doneWhen: 'EXPLAIN shows index scan',
+        },
+      ],
+    });
+    assert.equal(fallbackPlan.members.find((m) => m.handle === 'sql-tuning').spawn, 'self');
+    assert.equal(fallbackPlan.members.find((m) => m.kind === 'verifier').spawn, 'persona-skill');
+  }
+
+  for (const badName of ['', '  ', 'SQL  Tuner', '-Tuner', 'Tuner!', 'A'.repeat(65)]) {
+    assert.throws(
+      () =>
+        planFlashmob({
+          name: 'bad-display',
+          host: 'claude',
+          slices: [
+            {
+              id: 'sql-tuning',
+              persona: { id: 'sql-tuning', name: badName, basis: 'neckbeard', role: 'implement' },
+              summary: 'Invalid display name',
+              owns: ['db/indexes.sql'],
+              writes: true,
+              doneWhen: 'done',
+            },
+          ],
+        }),
+      (err) => err instanceof FlashmobError && err.code === 'SessionName'
+    );
+  }
 
   assert.throws(
     () =>
@@ -341,7 +404,6 @@ test('CLI supports plan, mob plan alias, board post/validate, status, and symlin
 });
 
 test('runtime harness detector honors precedence, fails closed on bogus CREW_HARNESS, and powers plan auto-host & status', (t) => {
-  const { detectRuntimeHarness } = require('../lib/harness');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flashmob-harness-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -418,4 +480,955 @@ test('all 4 CrewFlashMob skills set disable-model-invocation: true, <=140B descr
     const openAiYaml = fs.readFileSync(path.join(repoRoot, 'skills', slug, 'agents', 'openai.yaml'), 'utf8');
     assert.match(openAiYaml, /allow_implicit_invocation:\s*false/, `${slug} openai.yaml must disable implicit invocation`);
   }
+});
+
+test('gitTrailer and provenanceBadge: constants, single-persona official plans, and formatGitTrailer edge cases', () => {
+  assert.equal(CREW_SITE_URL, 'https://thecrewis.here');
+  assert.equal(CREW_STAMP_IMAGE_URL, 'https://thecrewis.here/assets/crew/built-with-crew.svg');
+  assert.equal(
+    BUILT_WITH_CREW_BADGE_MD,
+    '[![Built with The Crew](https://thecrewis.here/assets/crew/built-with-crew.svg)](https://thecrewis.here)'
+  );
+
+  // Single official persona with root skill only (no verifier)
+  const rainmakerPlan = planFlashmob({
+    name: 'roi-check',
+    host: 'antigravity',
+    slices: [makeSlice('value-pass', 'value', 'docs/spec.md', false)],
+  });
+  assert.equal(rainmakerPlan.gitTrailer, 'Crew: RainMaker <https://thecrewis.here/rainmaker>');
+  assert.equal(rainmakerPlan.provenanceBadge, BUILT_WITH_CREW_BADGE_MD);
+
+  // Single official persona with worker + verifier (same personaId, verifier adds stripped sub-skill)
+  const neckbeardPlan = planFlashmob({
+    name: 'date-utils',
+    host: 'antigravity',
+    slices: [makeSlice('date-tests', 'implement', 'src/date.test.ts', true)],
+  });
+  assert.equal(neckbeardPlan.gitTrailer, 'Crew: NeckBeard (review) <https://thecrewis.here/neckbeard>');
+  assert.equal(neckbeardPlan.provenanceBadge, BUILT_WITH_CREW_BADGE_MD);
+  assert.equal(neckbeardPlan.gitTrailer.includes('\n'), false);
+
+  // Single official read-only persona with prefixed skill
+  const edgelordPlan = planFlashmob({
+    name: 'sec-pass',
+    host: 'claude',
+    slices: [makeSlice('threat-audit', 'audit', 'src/auth.ts', false)],
+  });
+  assert.equal(edgelordPlan.gitTrailer, 'Crew: EdgeLord (redteam) <https://thecrewis.here/edgelord>');
+  assert.equal(edgelordPlan.provenanceBadge, BUILT_WITH_CREW_BADGE_MD);
+
+  // Direct formatGitTrailer: multiple sub-skills deduplicated & sorted, monitor ignored, empty -> null
+  assert.equal(
+    formatGitTrailer([
+      { kind: 'worker', personaId: 'neckbeard', ephemeral: false, skill: 'neckbeard' },
+      { kind: 'verifier', personaId: 'neckbeard', ephemeral: false, skill: 'neckbeard-review' },
+      { kind: 'verifier', personaId: 'neckbeard', ephemeral: false, skill: 'neckbeard-debug' },
+      { kind: 'verifier', personaId: 'neckbeard', ephemeral: false, skill: 'neckbeard-review' },
+      { kind: 'monitor', personaId: 'coordinator', ephemeral: false, skill: 'coordinator' },
+    ]),
+    'Crew: NeckBeard (debug, review) <https://thecrewis.here/neckbeard>'
+  );
+  assert.equal(formatGitTrailer([]), null);
+  assert.equal(
+    formatGitTrailer([{ kind: 'monitor', personaId: 'coordinator', ephemeral: false, skill: 'coordinator' }]),
+    null
+  );
+});
+
+test('gitTrailer and provenanceBadge: multi-persona plans (workers + verifiers) use root site URL and lexicographical order', () => {
+  const plan = planFlashmob({
+    name: 'release-prep',
+    host: 'codex',
+    slices: [
+      makeSlice('docs-copy', 'narrative', 'docs/release.md', true),
+      makeSlice('api-fix', 'implement', 'src/api.ts', true),
+      makeSlice('ui-polish', 'experience', 'src/ui.tsx', true),
+      makeSlice('sec-audit', 'audit', 'src/auth.ts', false),
+    ],
+  });
+
+  assert.equal(
+    plan.gitTrailer,
+    'Crew: EdgeLord (redteam), Hipster (verify), NeckBeard (review), StoryTeller <https://thecrewis.here>'
+  );
+  assert.equal(plan.provenanceBadge, BUILT_WITH_CREW_BADGE_MD);
+  assert.equal(plan.gitTrailer.includes('\n'), false);
+});
+
+test('gitTrailer and provenanceBadge: session-only plans omit URL and return null provenanceBadge', () => {
+  const singleSession = planFlashmob({
+    name: 'sql-audit',
+    host: 'claude',
+    slices: [
+      {
+        id: 'sql-auditor',
+        persona: { id: 'sql-auditor', name: 'SQL Auditor', basis: 'edgelord', role: 'audit' },
+        summary: 'Audit query plan regressions',
+        owns: ['db/queries.sql'],
+        writes: false,
+        doneWhen: 'Audit report posted',
+      },
+    ],
+  });
+
+  assert.equal(singleSession.gitTrailer, 'Crew: sql-auditor');
+  assert.equal(singleSession.provenanceBadge, null);
+
+  const multiSession = planFlashmob({
+    name: 'multi-session-check',
+    host: 'antigravity',
+    slices: [
+      {
+        id: 'zeta-review',
+        persona: { id: 'zeta-review', name: 'Zeta Review', basis: 'neckbeard', role: 'review' },
+        summary: 'Review module Z',
+        owns: ['src/z.ts'],
+        writes: false,
+        doneWhen: 'Notes posted',
+      },
+      {
+        id: 'alpha-audit',
+        persona: { id: 'alpha-audit', name: 'Alpha Audit', basis: 'edgelord', role: 'audit' },
+        summary: 'Audit module A',
+        owns: ['src/a.ts'],
+        writes: false,
+        doneWhen: 'Notes posted',
+      },
+    ],
+  });
+
+  assert.equal(multiSession.gitTrailer, 'Crew: alpha-audit, zeta-review');
+  assert.equal(multiSession.provenanceBadge, null);
+});
+
+test('gitTrailer and provenanceBadge: mixed official + session plans include root site URL and badge', () => {
+  // Producing session persona gets an official verifier automatically
+  const sessionWithVerifier = planFlashmob({
+    name: 'sql-tuning',
+    host: 'grok',
+    slices: [
+      {
+        id: 'sql-tuning',
+        persona: { id: 'sql-tuning', name: 'SQL Tuner', basis: 'neckbeard', role: 'implement' },
+        summary: 'Optimize index scans',
+        owns: ['db/indexes.sql'],
+        writes: true,
+        doneWhen: 'EXPLAIN shows index scan',
+      },
+    ],
+  });
+
+  assert.equal(
+    sessionWithVerifier.gitTrailer,
+    'Crew: NeckBeard (review), sql-tuning <https://thecrewis.here>'
+  );
+  assert.equal(sessionWithVerifier.provenanceBadge, BUILT_WITH_CREW_BADGE_MD);
+
+  // Official read-only worker + session read-only worker
+  const mixedReadOnly = planFlashmob({
+    name: 'mixed-check',
+    host: 'antigravity',
+    slices: [
+      makeSlice('value-check', 'value', 'docs/plan.md', false),
+      {
+        id: 'perf-audit',
+        persona: { id: 'perf-audit', name: 'Perf Audit', basis: 'measureup', role: 'audit' },
+        summary: 'Inspect latency budget',
+        owns: ['src/metrics.ts'],
+        writes: false,
+        doneWhen: 'Budget verified',
+      },
+    ],
+  });
+
+  assert.equal(mixedReadOnly.gitTrailer, 'Crew: perf-audit, RainMaker <https://thecrewis.here>');
+  assert.equal(mixedReadOnly.provenanceBadge, BUILT_WITH_CREW_BADGE_MD);
+});
+
+test('CLI plan output includes Git trailer line in human output and gitTrailer/provenanceBadge in JSON output', () => {
+  const reqJson = JSON.stringify({
+    name: 'cli-trailer',
+    host: 'antigravity',
+    slices: [
+      makeSlice('api-fix', 'implement', 'src/api.ts', true),
+      makeSlice('ui-fix', 'experience', 'src/ui.tsx', true),
+    ],
+  });
+
+  const humanRes = runCli(['plan'], { readStdin: () => reqJson });
+  assert.equal(humanRes.ok, true);
+  assert.match(
+    humanRes.stdout,
+    /^Git trailer: Crew: Hipster \(verify\), NeckBeard \(review\) <https:\/\/thecrewis\.here>$/m
+  );
+
+  const jsonRes = runCli(['plan', '--json'], { readStdin: () => reqJson });
+  assert.equal(jsonRes.ok, true);
+  const parsed = JSON.parse(jsonRes.stdout);
+  assert.equal(parsed.gitTrailer, 'Crew: Hipster (verify), NeckBeard (review) <https://thecrewis.here>');
+  assert.equal(parsed.provenanceBadge, BUILT_WITH_CREW_BADGE_MD);
+});
+
+test('fs-safe: resolveCrewConfigDir, writeAtomicNoFollow .tmp cleanup on rename failure, and readRegularFileBounded limits', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-fs-safe-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  assert.equal(DARWIN_SYSTEM_SYMLINKS.has('/var'), true);
+  assert.equal(DARWIN_SYSTEM_SYMLINKS.has('/tmp'), true);
+  assert.equal(DARWIN_SYSTEM_SYMLINKS.has('/etc'), true);
+
+  // resolveCrewConfigDir precedence: CREW_CONFIG_DIR > XDG_CONFIG_HOME > HOME / USERPROFILE
+  const customCrew = path.join(tmp, 'custom-crew');
+  const xdgHome = path.join(tmp, 'xdg');
+  const homeDir = path.join(tmp, 'home');
+  assert.equal(
+    resolveCrewConfigDir({ CREW_CONFIG_DIR: customCrew, XDG_CONFIG_HOME: xdgHome, HOME: homeDir }),
+    path.resolve(customCrew)
+  );
+  assert.equal(
+    resolveCrewConfigDir({ XDG_CONFIG_HOME: xdgHome, HOME: homeDir }),
+    path.join(path.resolve(xdgHome), 'crew')
+  );
+  assert.equal(resolveCrewConfigDir({ HOME: homeDir }), path.join(homeDir, '.config', 'crew'));
+  assert.equal(resolveCrewConfigDir({ USERPROFILE: homeDir }), path.join(homeDir, '.config', 'crew'));
+
+  // Missing path returns null on assertNotSymlinkIfExists & assertNoSymlinksInTree
+  assert.equal(assertNotSymlinkIfExists(path.join(tmp, 'missing.txt'), 'missing'), null);
+  assert.equal(assertNoSymlinksInTree(path.join(tmp, 'missing-dir'), 'missing tree'), null);
+
+  // Atomic write creates parent dirs, enforces mode, and leaves zero .tmp files
+  const outFile = path.join(tmp, 'nested', 'atomic.txt');
+  writeAtomicNoFollow(outFile, 'hello crew\n', 'atomic test', 0o600, tmp);
+  assert.equal(readRegularFileBounded(outFile, 64, 'atomic test', tmp), 'hello crew\n');
+  if (process.platform !== 'win32') {
+    assert.equal(fs.lstatSync(outFile).mode & 0o777, 0o600);
+  }
+  assert.deepEqual(
+    fs.readdirSync(path.dirname(outFile)).filter((name) => name.endsWith('.tmp')),
+    []
+  );
+
+  // Rename failure (target path is an existing directory) unlinks sibling .tmp file cleanly
+  const dirCollision = path.join(tmp, 'collision-dir');
+  fs.mkdirSync(dirCollision, { recursive: true });
+  assert.throws(() => writeAtomicNoFollow(dirCollision, 'cannot overwrite dir', 'dir collision', 0o600, tmp));
+  assert.deepEqual(
+    fs.readdirSync(tmp).filter((name) => name.endsWith('.tmp')),
+    [],
+    'failed atomic write must not leak sibling .tmp files'
+  );
+
+  // readRegularFileBounded accepts exact byte boundary and rejects oversized or directory targets
+  const exactFile = path.join(tmp, 'exact-16.txt');
+  fs.writeFileSync(exactFile, '0123456789abcdef', 'utf8');
+  assert.equal(readRegularFileBounded(exactFile, 16, 'exact file', tmp), '0123456789abcdef');
+  assert.throws(
+    () => readRegularFileBounded(exactFile, 15, 'oversized file', tmp),
+    /exceeds 15 byte limit/
+  );
+  const emptyFile = path.join(tmp, 'empty.txt');
+  fs.writeFileSync(emptyFile, '', 'utf8');
+  assert.equal(readRegularFileBounded(emptyFile, 0, 'empty file', tmp), '');
+  assert.throws(
+    () => readRegularFileBounded(exactFile, 0, 'non-empty against 0 limit', tmp),
+    /exceeds 0 byte limit/
+  );
+  assert.throws(
+    () => readRegularFileBounded(dirCollision, 1024, 'directory target', tmp),
+    /must be a regular file/
+  );
+});
+
+test('fs-safe: assertNoSymlinksInTree, readRegularFileBounded, and writeAtomicNoFollow fail closed on symlinks', (t) => {
+  if (process.platform === 'win32') return;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-fs-safe-sym-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const outsideDir = path.join(tmp, 'outside');
+  fs.mkdirSync(outsideDir, { recursive: true });
+  const victimFile = path.join(outsideDir, 'victim.txt');
+  fs.writeFileSync(victimFile, 'untouched\n', 'utf8');
+
+  // Clean nested directory tree passes assertNoSymlinksInTree
+  const treeRoot = path.join(tmp, 'bundle');
+  fs.mkdirSync(path.join(treeRoot, 'skills', 'crew'), { recursive: true });
+  fs.writeFileSync(path.join(treeRoot, 'skills', 'crew', 'SKILL.md'), '# Crew\n', 'utf8');
+  assert.ok(assertNoSymlinksInTree(treeRoot, 'bundle tree').isDirectory());
+
+  // Nested file symlink inside directory tree fails closed immediately
+  const nestedFileSym = path.join(treeRoot, 'skills', 'crew', 'sym-file.md');
+  fs.symlinkSync(victimFile, nestedFileSym);
+  assert.throws(() => assertNoSymlinksInTree(treeRoot, 'bundle tree'), /Refusing nested symlink/);
+  fs.unlinkSync(nestedFileSym);
+
+  // Nested subdirectory symlink inside directory tree fails closed immediately
+  const nestedDirSym = path.join(treeRoot, 'skills', 'sym-subdir');
+  fs.symlinkSync(outsideDir, nestedDirSym);
+  assert.throws(() => assertNoSymlinksInTree(treeRoot, 'bundle tree'), /Refusing nested symlink/);
+  fs.unlinkSync(nestedDirSym);
+
+  // Dangling nested symlink fails closed via lstatSync (even though existsSync is false)
+  const danglingSym = path.join(treeRoot, 'skills', 'dangling');
+  fs.symlinkSync(path.join(tmp, 'does-not-exist'), danglingSym);
+  assert.throws(() => assertNoSymlinksInTree(treeRoot, 'bundle tree'), /Refusing nested symlink/);
+  fs.unlinkSync(danglingSym);
+
+  // Root path itself being a symlink fails closed
+  const rootSym = path.join(tmp, 'root-sym');
+  fs.symlinkSync(treeRoot, rootSym);
+  assert.throws(() => assertNoSymlinksInTree(rootSym, 'root symlink'), /Refusing symlink/);
+
+  // readRegularFileBounded & writeAtomicNoFollow reject leaf and ancestor symlinks
+  const leafFileSym = path.join(tmp, 'leaf-sym.txt');
+  fs.symlinkSync(victimFile, leafFileSym);
+  assert.throws(() => readRegularFileBounded(leafFileSym, 1024, 'leaf symlink', tmp), /Refusing symlink/);
+  assert.throws(() => writeAtomicNoFollow(leafFileSym, 'pwned\n', 'leaf symlink', 0o600, tmp), /Refusing symlink/);
+
+  const ancestorSym = path.join(tmp, 'sym-parent');
+  fs.symlinkSync(outsideDir, ancestorSym);
+  assert.throws(
+    () => assertNoAncestorSymlinks(path.join(ancestorSym, 'victim.txt'), 'ancestor symlink', tmp),
+    /Refusing symlink/
+  );
+  assert.throws(
+    () => readRegularFileBounded(path.join(ancestorSym, 'victim.txt'), 1024, 'ancestor symlink', tmp),
+    /Refusing symlink/
+  );
+  assert.throws(
+    () => writeAtomicNoFollow(path.join(ancestorSym, 'victim.txt'), 'pwned\n', 'ancestor symlink', 0o600, tmp),
+    /Refusing symlink/
+  );
+  assert.equal(fs.readFileSync(victimFile, 'utf8'), 'untouched\n');
+  assert.deepEqual(
+    fs.readdirSync(tmp).filter((name) => name.endsWith('.tmp')),
+    []
+  );
+});
+
+test('parseBoard and board validate reject gaps, duplicates, missing #1, marker injection, and >200 posts, while accepting CRLF boards', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-board-hostile-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const writeAndValidateCli = (name, content) => {
+    const filePath = path.join(tmp, `${name}.md`);
+    fs.writeFileSync(filePath, content, 'utf8');
+    return runCli(['board', 'validate', '--file', filePath, '--json']);
+  };
+
+  // 1. Gap (#1, #3)
+  const gapBoard = [
+    '<!-- crew-board:v1 flashmob=date-utils -->',
+    '<!-- post 1 from=coordinator to=all -->',
+    'Roster: @worker-a implement',
+    '<!-- /post -->',
+    '<!-- post 3 from=worker-a to=coordinator -->',
+    'Skipped #2',
+    '<!-- /post -->',
+    '<!-- /crew-board -->',
+    '',
+  ].join('\n');
+  assert.throws(
+    () => parseBoard(gapBoard),
+    (err) => err instanceof FlashmobError && err.code === 'PostGap' && err.details.number === 3
+  );
+  assert.throws(() => writeAndValidateCli('gap', gapBoard), /skips a number/);
+
+  // 2. Duplicate (#1, #1) and backwards (#1, #2, #1)
+  const dupBoard = [
+    '<!-- crew-board:v1 flashmob=date-utils -->',
+    '<!-- post 1 from=coordinator to=all -->',
+    'First post',
+    '<!-- /post -->',
+    '<!-- post 1 from=coordinator to=all -->',
+    'Duplicate post',
+    '<!-- /post -->',
+    '<!-- /crew-board -->',
+    '',
+  ].join('\n');
+  assert.throws(
+    () => parseBoard(dupBoard),
+    (err) => err instanceof FlashmobError && err.code === 'PostExists' && err.details.number === 1
+  );
+  assert.throws(() => writeAndValidateCli('dup', dupBoard), /already exists/);
+
+  const backwardsBoard = [
+    '<!-- crew-board:v1 flashmob=date-utils -->',
+    '<!-- post 1 from=coordinator to=all -->',
+    'First post',
+    '<!-- /post -->',
+    '<!-- post 2 from=worker-a to=coordinator -->',
+    'Second post',
+    '<!-- /post -->',
+    '<!-- post 1 from=worker-a to=coordinator -->',
+    'Backwards post',
+    '<!-- /post -->',
+    '<!-- /crew-board -->',
+    '',
+  ].join('\n');
+  assert.throws(
+    () => parseBoard(backwardsBoard),
+    (err) => err instanceof FlashmobError && err.code === 'PostExists' && err.details.number === 1
+  );
+  assert.throws(() => writeAndValidateCli('backwards', backwardsBoard), /already exists/);
+
+  // 3. Missing #1 (starts at #2)
+  const missingOneBoard = [
+    '<!-- crew-board:v1 flashmob=date-utils -->',
+    '<!-- post 2 from=coordinator to=all -->',
+    'Started at two',
+    '<!-- /post -->',
+    '<!-- /crew-board -->',
+    '',
+  ].join('\n');
+  assert.throws(
+    () => parseBoard(missingOneBoard),
+    (err) => err instanceof FlashmobError && err.code === 'PostGap' && err.details.number === 2
+  );
+  assert.throws(() => writeAndValidateCli('missing-one', missingOneBoard), /skips a number/);
+
+  // 4. Body with `<!-- injected -->`, empty/whitespace bodies, inline/concatenated close markers, bad numerals, and `from=all`
+  const injectedBoard = [
+    '<!-- crew-board:v1 flashmob=date-utils -->',
+    '<!-- post 1 from=coordinator to=all -->',
+    'Clean text <!-- injected --> spoofed marker',
+    '<!-- /post -->',
+    '<!-- /crew-board -->',
+    '',
+  ].join('\n');
+  assert.throws(
+    () => parseBoard(injectedBoard),
+    (err) => err instanceof FlashmobError && err.code === 'PostShape'
+  );
+  assert.throws(() => writeAndValidateCli('injected', injectedBoard), /empty or contains a marker/);
+
+  for (const emptyBody of ['', '   ']) {
+    const emptyBoard = [
+      '<!-- crew-board:v1 flashmob=date-utils -->',
+      '<!-- post 1 from=coordinator to=all -->',
+      ...(emptyBody ? [emptyBody] : []),
+      '<!-- /post -->',
+      '<!-- /crew-board -->',
+      '',
+    ].join('\n');
+    assert.throws(
+      () => parseBoard(emptyBoard),
+      (err) => err instanceof FlashmobError && err.code === 'PostShape'
+    );
+  }
+
+  for (const malformed of [
+    '<!-- crew-board:v1 flashmob=date-utils -->\n<!-- post 1 from=coordinator to=all -->\nfoo<!-- /post -->\n<!-- /crew-board -->\n',
+    '<!-- crew-board:v1 flashmob=date-utils -->\n<!-- post 1 from=coordinator to=all -->\none\n<!-- /post --><!-- post 2 from=coordinator to=all -->\ntwo\n<!-- /post -->\n<!-- /crew-board -->\n',
+    '<!-- crew-board:v1 flashmob=date-utils -->\n<!-- post 1 from=coordinator to=all -->\none\n<!-- /post --><!-- /crew-board -->\n',
+    '<!-- crew-board:v1 flashmob=date-utils -->\n<!-- post 0 from=coordinator to=all -->\nBody\n<!-- /post -->\n<!-- /crew-board -->\n',
+    '<!-- crew-board:v1 flashmob=date-utils -->\n<!-- post 01 from=coordinator to=all -->\nBody\n<!-- /post -->\n<!-- /crew-board -->\n',
+    '<!-- crew-board:v1 flashmob=date-utils -->\n<!-- post +1 from=coordinator to=all -->\nBody\n<!-- /post -->\n<!-- /crew-board -->\n',
+    '<!-- crew-board:v1 flashmob=date-utils -->\n<!-- post  1 from=coordinator to=all -->\nBody\n<!-- /post -->\n<!-- /crew-board -->\n',
+    '<!-- crew-board:v1 flashmob=date-utils -->\n<!-- post 1\tfrom=coordinator to=all -->\nBody\n<!-- /post -->\n<!-- /crew-board -->\n',
+    '<!-- crew-board:v1 flashmob=date-utils -->\n<!-- post 1 from=all to=coordinator -->\nSpoofed broadcast sender\n<!-- /post -->\n<!-- /crew-board -->\n',
+  ]) {
+    assert.throws(
+      () => parseBoard(malformed),
+      (err) => err instanceof FlashmobError && err.code === 'HalfOpenBoard'
+    );
+  }
+  assert.throws(
+    () => appendBoardPost('', 'date-utils', 1, 'all', 'coordinator', 'Spoofed'),
+    (err) => err instanceof FlashmobError && err.code === 'PostShape'
+  );
+  assert.throws(
+    () => appendBoardPost('', 'BAD_SLUG', 1, 'coordinator', 'all', 'Body'),
+    (err) => err instanceof FlashmobError && err.code === 'BadName'
+  );
+
+  // 5. >200 posts rejected (`TooManyPosts`), exact 200 posts accepted
+  const makeBoardWithCount = (count) => {
+    const lines = ['<!-- crew-board:v1 flashmob=date-utils -->'];
+    for (let n = 1; n <= count; n += 1) {
+      lines.push(`<!-- post ${n} from=coordinator to=all -->`, `Post ${n}`, '<!-- /post -->');
+    }
+    lines.push('<!-- /crew-board -->', '');
+    return lines.join('\n');
+  };
+  const exact200 = makeBoardWithCount(200);
+  assert.equal(parseBoard(exact200).posts.length, 200);
+  assert.equal(writeAndValidateCli('exact-200', exact200).data.postCount, 200);
+
+  const over200 = makeBoardWithCount(201);
+  assert.throws(
+    () => parseBoard(over200),
+    (err) => err instanceof FlashmobError && err.code === 'TooManyPosts'
+  );
+  assert.throws(() => writeAndValidateCli('over-200', over200), /too many posts/);
+
+  // 6. Valid Windows CRLF (`\r\n`) and stray CR (`\r`) boards parse and replay to canonical LF
+  const lfBoard = appendBoardPost(
+    appendBoardPost('', 'date-utils', 1, 'coordinator', 'all', 'Roster: @worker-a implement'),
+    'date-utils',
+    2,
+    'worker-a',
+    'coordinator',
+    'Line 1\nLine 2'
+  );
+  const crlfBoard = lfBoard.replace(/\n/g, '\r\n');
+  const parsedCrlf = parseBoard(crlfBoard);
+  assert.equal(parsedCrlf.flashmob, 'date-utils');
+  assert.equal(parsedCrlf.posts.length, 2);
+  assert.equal(parsedCrlf.posts[1].body, 'Line 1\nLine 2');
+
+  const cliCrlf = writeAndValidateCli('valid-crlf', crlfBoard);
+  assert.deepEqual(cliCrlf.data, { ok: true, flashmob: 'date-utils', postCount: 2 });
+
+  const replayedFromCrlf = appendBoardPost(
+    crlfBoard,
+    'date-utils',
+    2,
+    'worker-a',
+    'coordinator',
+    '  Line 1\r\nLine 2  \r\n'
+  );
+  assert.equal(replayedFromCrlf, lfBoard);
+  assert.equal(replayedFromCrlf.includes('\r'), false);
+
+  const parsedCr = parseBoard(lfBoard.replace(/\n/g, '\r'));
+  assert.equal(parsedCr.posts.length, 2);
+  assert.equal(parsedCr.posts[1].body, 'Line 1\nLine 2');
+});
+
+test('Grok spawn policy parity: detectRuntimeHarness({}, "grok") matches planFlashmob and CLI across all hosts', () => {
+  const grokPolicy = detectRuntimeHarness({}, 'grok');
+  assert.equal(grokPolicy.host, 'grok');
+  assert.equal(grokPolicy.writerSpawn, 'general-purpose');
+  assert.equal(grokPolicy.verifierSpawn, 'explore');
+
+  const grokPlan = planFlashmob({
+    name: 'grok-parity',
+    host: 'grok',
+    slices: [
+      makeSlice('api-fix', 'implement', 'src/api.ts', true),
+      makeSlice('sec-audit', 'audit', 'src/api.ts', false),
+      makeSlice('policy-check', 'policy', 'docs/policy.md', false),
+    ],
+  });
+
+  const writer = grokPlan.members.find((m) => m.handle === 'api-fix');
+  const audit = grokPlan.members.find((m) => m.handle === 'sec-audit');
+  const policy = grokPlan.members.find((m) => m.handle === 'policy-check');
+  const verifier = grokPlan.members.find((m) => m.kind === 'verifier');
+
+  assert.equal(writer.spawn, grokPolicy.writerSpawn);
+  assert.equal(audit.spawn, grokPolicy.verifierSpawn);
+  assert.equal(policy.spawn, grokPolicy.verifierSpawn);
+  assert.equal(verifier.spawn, grokPolicy.verifierSpawn);
+  assert.match(grokPlan.hostRule, /general-purpose/);
+  assert.match(grokPlan.hostRule, /explore/);
+  assert.match(grokPlan.hostRule, /read-only, no shell, no edits; max_depth = 1, max_concurrent <= 4/);
+  assert.match(grokPlan.hostRule, /session card/);
+
+  // CLI parity: `crew-flashmob harness --host grok` vs `crew-flashmob plan --host grok`
+  const cliHarness = runCli(['harness', '--json', '--host', 'grok'], { env: {} }).data;
+  const cliPlan = runCli(['plan', '--json', '--host', 'grok'], {
+    env: {},
+    readStdin: () =>
+      JSON.stringify({
+        name: 'grok-cli-parity',
+        slices: [makeSlice('api-fix', 'implement', 'src/api.ts', true)],
+      }),
+  }).data;
+  assert.equal(cliPlan.members.find((m) => m.kind === 'worker').spawn, cliHarness.writerSpawn);
+  assert.equal(cliPlan.members.find((m) => m.kind === 'verifier').spawn, cliHarness.verifierSpawn);
+
+  // Full 10-host agreement check between lib/harness.js and lib/flashmob.js for official slices
+  for (const host of VALID_HOSTS) {
+    const hostInfo = detectRuntimeHarness({}, host);
+    const hostPlan = planFlashmob({
+      name: 'all-host-parity',
+      host,
+      slices: [makeSlice('code-slice', 'implement', 'src/index.js', true)],
+    });
+    assert.equal(hostPlan.members.find((m) => m.kind === 'worker').spawn, hostInfo.writerSpawn, `writer mismatch on ${host}`);
+    assert.equal(hostPlan.members.find((m) => m.kind === 'verifier').spawn, hostInfo.verifierSpawn, `verifier mismatch on ${host}`);
+  }
+});
+
+test('CLI hardening: strict single-pass flag parser rejects --number 1abc, missing flag values, and unknown flags', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-cli-strict-flags-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const boardPath = path.join(tmp, 'board.md');
+  const validReqJson = JSON.stringify({
+    name: 'flag-check',
+    host: 'antigravity',
+    slices: [makeSlice('auth-fix', 'implement', 'src/auth.ts', true)],
+  });
+
+  // 1. Non-integer --number values fail closed without creating or touching board file
+  for (const badNum of ['1abc', '01x', '-1', '+1', '1.5', 'NaN', '9007199254740993']) {
+    assert.throws(
+      () =>
+        runCli([
+          'board', 'post',
+          '--file', boardPath,
+          '--flashmob', 'flag-check',
+          '--number', badNum,
+          '--from', 'coordinator',
+          '--to', 'all',
+          '--body', 'Hello',
+        ]),
+      /Invalid --number/
+    );
+  }
+  assert.throws(
+    () =>
+      runCli([
+        'board', 'post',
+        `--file=${boardPath}`,
+        '--flashmob=flag-check',
+        '--number=1abc',
+        '--from=coordinator',
+        '--to=all',
+        '--body=Hello',
+      ]),
+    /Invalid --number/
+  );
+  assert.equal(fs.existsSync(boardPath), false);
+
+  // 2. Missing flag values (e.g. `board validate --file --json`, trailing `--host` or `--body`, empty `=`)
+  assert.throws(
+    () => runCli(['board', 'validate', '--file', '--json']),
+    /Missing value for --file/
+  );
+  assert.throws(
+    () => runCli(['board', 'validate', '--file=']),
+    /Missing value for --file/
+  );
+  assert.throws(
+    () => runCli(['board', 'validate', '--json']),
+    /Missing required --file/
+  );
+  assert.throws(
+    () => runCli(['plan', '--host'], { readStdin: () => validReqJson }),
+    /Missing value for --host/
+  );
+  assert.throws(
+    () => runCli(['plan', '--host', '--json'], { readStdin: () => validReqJson }),
+    /Missing value for --host/
+  );
+  assert.throws(
+    () => runCli(['plan', '--host='], { readStdin: () => validReqJson }),
+    /Missing value for --host/
+  );
+  assert.throws(
+    () =>
+      runCli([
+        'board', 'post',
+        '--file', boardPath,
+        '--flashmob', 'flag-check',
+        '--number', '1',
+        '--from', 'coordinator',
+        '--to', 'all',
+        '--body',
+      ]),
+    /Missing value for --body/
+  );
+  assert.throws(
+    () =>
+      runCli([
+        'board', 'post',
+        '--file', boardPath,
+        '--flashmob', 'flag-check',
+        '--number', '1',
+        '--from', 'coordinator',
+        '--to', 'all',
+        '--body', '--json',
+      ]),
+    /Missing value for --body/
+  );
+
+  // 3. Unknown flags, boolean flags with `=`, duplicate flags, and unexpected positional args
+  assert.throws(
+    () => runCli(['plan', '--josn'], { readStdin: () => validReqJson }),
+    /Unknown flag for plan: --josn/
+  );
+  assert.throws(
+    () => runCli(['mob', 'plan', '--josn'], { readStdin: () => validReqJson }),
+    /Unknown flag for plan: --josn/
+  );
+  assert.throws(
+    () => runCli(['harness', '--bogus']),
+    /Unknown flag for harness: --bogus/
+  );
+  assert.throws(
+    () => runCli(['status', '--unknown']),
+    /Unknown flag for status: --unknown/
+  );
+  assert.throws(
+    () => runCli(['board', 'validate', '--file', boardPath, '--wat']),
+    /Unknown flag for board validate: --wat/
+  );
+  assert.throws(
+    () => runCli(['plan', '--json=true'], { readStdin: () => validReqJson }),
+    /Flag --json does not take a value/
+  );
+  assert.throws(
+    () => runCli(['board', 'validate', '--file', boardPath, '--file', boardPath]),
+    /Duplicate flag for board validate: --file/
+  );
+  assert.throws(
+    () => runCli(['status', 'extra-arg']),
+    /Unexpected argument for status: extra-arg/
+  );
+  assert.throws(
+    () => runCli(['mob']),
+    /Missing subcommand after mob/
+  );
+
+  // 4. Valid inline `--flag=value` and Markdown bullet `--body "- ..."` still succeed cleanly
+  const postRes = runCli([
+    'board', 'post',
+    `--file=${boardPath}`,
+    '--flashmob=flag-check',
+    '--number=1',
+    '--from=coordinator',
+    '--to=all',
+    '--body', '- Roster initialized\n- Verified strict flags',
+    '--json',
+  ]);
+  assert.equal(postRes.ok, true);
+  assert.equal(postRes.data.number, 1);
+  const valRes = runCli(['board', 'validate', `--file=${boardPath}`, '--json']);
+  assert.deepEqual(valRes.data, { ok: true, flashmob: 'flag-check', postCount: 1 });
+});
+
+test('CLI hardening: oversized board rejection on board post and chunk-bounded readStdinBounded', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-cli-bounded-io-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  // 1. Existing oversized (> 512 KB) board file rejected on BOTH `board validate` and `board post`
+  const oversizedBoard = path.join(tmp, 'oversized-board.md');
+  const oversizedContent = [
+    '<!-- crew-board:v1 flashmob=big-mob -->',
+    '<!-- post 1 from=coordinator to=all -->',
+    'x'.repeat(MAX_BOARD_BYTES),
+    '<!-- /post -->',
+    '<!-- /crew-board -->',
+    '',
+  ].join('\n');
+  fs.writeFileSync(oversizedBoard, oversizedContent, 'utf8');
+  assert.ok(fs.statSync(oversizedBoard).size > MAX_BOARD_BYTES);
+
+  assert.throws(
+    () => runCli(['board', 'validate', '--file', oversizedBoard]),
+    /exceeds 524288 byte limit/
+  );
+  assert.throws(
+    () =>
+      runCli([
+        'board', 'post',
+        '--file', oversizedBoard,
+        '--flashmob', 'big-mob',
+        '--number', '2',
+        '--from', 'worker-a',
+        '--to', 'coordinator',
+        '--body', 'Should fail before parsing or writing',
+      ]),
+    /exceeds 524288 byte limit/
+  );
+  assert.equal(fs.statSync(oversizedBoard).size, Buffer.byteLength(oversizedContent, 'utf8'));
+
+  // Directory at `--file` rejected as non-regular file on `board post`
+  const dirTarget = path.join(tmp, 'board-dir');
+  fs.mkdirSync(dirTarget, { recursive: true });
+  assert.throws(
+    () =>
+      runCli([
+        'board', 'post',
+        '--file', dirTarget,
+        '--flashmob', 'big-mob',
+        '--number', '1',
+        '--from', 'coordinator',
+        '--to', 'all',
+        '--body', 'Cannot write to dir',
+      ]),
+    /must be a regular file/
+  );
+
+  // Near-limit board where new post would push updated content over MAX_BOARD_BYTES fails closed
+  const nearLimitBoard = path.join(tmp, 'near-limit-board.md');
+  const nearLimitContent = appendBoardPost(
+    '',
+    'near-limit',
+    1,
+    'coordinator',
+    'all',
+    'y'.repeat(MAX_BOARD_BYTES - 160)
+  );
+  fs.writeFileSync(nearLimitBoard, nearLimitContent, 'utf8');
+  assert.ok(fs.statSync(nearLimitBoard).size <= MAX_BOARD_BYTES);
+  assert.throws(
+    () =>
+      runCli([
+        'board', 'post',
+        '--file', nearLimitBoard,
+        '--flashmob', 'near-limit',
+        '--number', '2',
+        '--from', 'worker-a',
+        '--to', 'coordinator',
+        '--body', 'z'.repeat(512),
+      ]),
+    /exceeds 524288 byte limit/
+  );
+  assert.equal(fs.readFileSync(nearLimitBoard, 'utf8'), nearLimitContent);
+
+  // 2. readStdinBounded aborts immediately once total bytes > maxBytes without reading entire stream
+  let bytesPulledFromKernel = 0;
+  let readCalls = 0;
+  const simulatedStreamSize = 10 * 1024 * 1024; // 10 MB stream
+  assert.throws(
+    () =>
+      readStdinBounded(1024, 0, (_fd, buf, offset, length) => {
+        readCalls += 1;
+        const remaining = simulatedStreamSize - bytesPulledFromKernel;
+        if (remaining <= 0) return 0;
+        const n = Math.min(length, remaining);
+        buf.fill(0x61, offset, offset + n);
+        bytesPulledFromKernel += n;
+        return n;
+      }),
+    /Input exceeds 1024 byte limit/
+  );
+  assert.equal(bytesPulledFromKernel, 1025, 'must stop immediately at maxBytes + 1 bytes');
+  assert.equal(readCalls, 1);
+
+  let defaultPulled = 0;
+  let defaultCalls = 0;
+  assert.throws(
+    () =>
+      readStdinBounded(MAX_STDIN_BYTES, 0, (_fd, buf, offset, length) => {
+        defaultCalls += 1;
+        const n = Math.min(length, simulatedStreamSize - defaultPulled);
+        buf.fill(0x62, offset, offset + n);
+        defaultPulled += n;
+        return n;
+      }),
+    /Input exceeds 262144 byte limit/
+  );
+  assert.equal(defaultPulled, MAX_STDIN_BYTES + 1);
+  assert.equal(defaultCalls, 17);
+
+  // Handles transient EINTR / EAGAIN and multi-byte UTF-8 split across chunk boundaries
+  const utf8Payload = Buffer.from('{"note":"1× quota 🚀 — safe across chunks"}', 'utf8');
+  let cursor = 0;
+  let transientStep = 0;
+  const decoded = readStdinBounded(1024, 0, (_fd, buf, offset, length) => {
+    transientStep += 1;
+    if (transientStep === 1) {
+      const eintr = new Error('interrupted');
+      eintr.code = 'EINTR';
+      throw eintr;
+    }
+    if (transientStep === 3) {
+      const eagain = new Error('try again');
+      eagain.code = 'EAGAIN';
+      throw eagain;
+    }
+    if (cursor >= utf8Payload.length) return 0;
+    // Deliberately return 5 bytes at a time to split multi-byte UTF-8 sequences (`×`, `🚀`, `—`)
+    const n = Math.min(5, length, utf8Payload.length - cursor);
+    utf8Payload.copy(buf, offset, cursor, cursor + n);
+    cursor += n;
+    return n;
+  });
+  assert.equal(decoded, utf8Payload.toString('utf8'));
+
+  // 3. End-to-end subprocess check: piping > MAX_STDIN_BYTES (256 KB) to `bin/crew-flashmob.js` fails closed
+  const cliScript = path.resolve(__dirname, '..', 'bin', 'crew-flashmob.js');
+  const proc = spawnSync(process.execPath, [cliScript, 'plan', '--host', 'antigravity'], {
+    input: Buffer.alloc(MAX_STDIN_BYTES + 2048, 0x61),
+    encoding: 'utf8',
+  });
+  assert.equal(proc.status, 1);
+  assert.match(proc.stderr, /Input exceeds 262144 byte limit/);
+});
+
+test('symdir/.. kernel-vs-lexical bypass fails closed and multi-word --body accepts flag-like prose', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-symdir-dotdot-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const outsideDir = path.join(tmp, 'outside');
+  const outsideSub = path.join(outsideDir, 'sub');
+  fs.mkdirSync(outsideSub, { recursive: true });
+  fs.symlinkSync(outsideSub, path.join(tmp, 'symdir'), 'dir');
+
+  const lexicalBoard = path.join(tmp, 'board.md');
+  const lexicalSentinel = appendBoardPost('', 'safe-mob', 1, 'coordinator', 'all', 'Lexical board untouched');
+  fs.writeFileSync(lexicalBoard, lexicalSentinel, 'utf8');
+
+  const kernelBoard = path.join(outsideDir, 'board.md');
+  const kernelSentinel = appendBoardPost('', 'safe-mob', 1, 'coordinator', 'all', 'Kernel board untouched');
+  fs.writeFileSync(kernelBoard, kernelSentinel, 'utf8');
+
+  const dotdotViaSym = `${tmp}${path.sep}symdir${path.sep}..${path.sep}board.md`;
+
+  assert.throws(
+    () => assertNoAncestorSymlinks(dotdotViaSym, 'board file'),
+    /Refusing symlink at board file/
+  );
+  assert.throws(
+    () => readRegularFileBounded(dotdotViaSym, MAX_BOARD_BYTES, 'board file'),
+    /Refusing symlink at board file/
+  );
+  assert.throws(
+    () => writeAtomicNoFollow(dotdotViaSym, 'overwrite attempt', 'board file'),
+    /Refusing symlink at board file/
+  );
+  assert.throws(
+    () => runCli(['board', 'validate', '--file', dotdotViaSym]),
+    /Refusing symlink at board file/
+  );
+  assert.throws(
+    () =>
+      runCli([
+        'board', 'post',
+        '--file', dotdotViaSym,
+        '--flashmob', 'safe-mob',
+        '--number', '2',
+        '--from', 'worker-a',
+        '--to', 'coordinator',
+        '--body', 'Should fail closed',
+      ]),
+    /Refusing symlink at board file/
+  );
+  assert.equal(fs.readFileSync(lexicalBoard, 'utf8'), lexicalSentinel);
+  assert.equal(fs.readFileSync(kernelBoard, 'utf8'), kernelSentinel);
+
+  const multiWordBody = '--number 1abc and --file --json fail closed';
+  const postRes = runCli([
+    'board', 'post',
+    '--file', lexicalBoard,
+    '--flashmob', 'safe-mob',
+    '--number', '2',
+    '--from', 'neckbeard-reviewer',
+    '--to', 'coordinator',
+    '--body', multiWordBody,
+  ]);
+  assert.equal(postRes.ok, true);
+  const parsed = parseBoard(fs.readFileSync(lexicalBoard, 'utf8'));
+  assert.equal(parsed.posts.length, 2);
+  assert.equal(parsed.posts[1].body, multiWordBody);
+
+  assert.throws(
+    () =>
+      runCli([
+        'board', 'post',
+        '--file', lexicalBoard,
+        '--flashmob', 'safe-mob',
+        '--number', '3',
+        '--from', 'neckbeard-reviewer',
+        '--to', 'coordinator',
+        '--body', '--json',
+      ]),
+    /Missing value for --body/
+  );
 });

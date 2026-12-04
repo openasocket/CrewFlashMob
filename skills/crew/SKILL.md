@@ -31,4 +31,11 @@ Inspect the first argument or user intent and follow the matching skill:
 
 Run `crew-flashmob harness` (or let `crew-flashmob plan --json` auto-detect the active harness) and follow only the active harness's spawn policy:
 - **Antigravity (`1x`):** Never call `define_subagent` or custom plugin agents (`4x`). Run writers via built-in `self` and read-only checkers via built-in `research`, loading the persona's `skills/<skill>/SKILL.md` (or `agents.disabled/<role>.md` when the checker has no separate skill).
-- **Claude Code / Grok / Codex:** Prefer skills-only defaults; on Codex use built-in `worker`/`explorer` with persona skills; on Grok use `general-purpose`/`explore` with bounded depth (`max_depth = 1`).
+- **Claude Code / Grok / Codex:** Prefer skills-only defaults; on Codex use built-in `worker` (writers) / `explorer` (read-only workers/verifiers) with persona skills; on Grok use `general-purpose` for writers and `explore` for read-only workers/verifiers (`max_depth = 1`, `max_concurrent <= 4`).
+
+## Git Commit Trailer
+
+Enabled by default (skip if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`). The **Flashmob coordinator** owns adding **one** single-line commit trailer when landing verified slices — use `plan.gitTrailer` from `crew-flashmob plan --json` (workers do not add competing trailers). Example:
+`Crew: Hipster (verify), NeckBeard (review) <https://thecrewis.here>` (or `Crew: <Handle> <https://thecrewis.here/<id>>` for a single official persona; no URL for session-only commits).
+
+When `plan.provenanceBadge` is non-null (at least one official persona contributed), the coordinator may include it (`[![Built with The Crew](https://thecrewis.here/assets/crew/built-with-crew.svg)](https://thecrewis.here)`) in PR descriptions, release notes, and Markdown audit reports — never inside git commit messages.

@@ -83,8 +83,8 @@ The monitor is you. Do not start a monitor agent. If a wave returns no board pos
 Give each worker only its brief: goal, owned paths, forbidden paths, and done-when. Tell it to read the skill named on that member (falling back to `agents.disabled/<skill>.md` or `agents/<skill>.md` when a persona's read-only checker ships as an agent role rather than a separate `SKILL.md`), use the installed version, and not invent a version or a link.
 
 - **Antigravity (`1x`):** writers use built-in `self`; read-only workers/verifiers use built-in `research`. Load the persona skill (or `agents.disabled/<role>.md`) into that helper. Never call `define_subagent` or custom plugin agents.
-- **Codex:** use built-in `worker` for writers and `explorer` for read-only verifiers (loaded with the persona skill) under bounded concurrency (`max_concurrent_threads_per_session <= 4`, `max_depth = 1`).
-- **Grok:** use `general-purpose` for writers and `explore` for read-only verifiers (`max_depth = 1`, `max_concurrent <= 4`).
+- **Codex:** use built-in `worker` for writers and `explorer` for read-only workers/verifiers (loaded with the persona skill) under bounded concurrency (`max_concurrent_threads_per_session <= 4`, `max_depth = 1`).
+- **Grok:** use `general-purpose` for writers and `explore` for read-only workers/verifiers (`max_depth = 1`, `max_concurrent <= 4`).
 - **Crew app:** start an official worker on the named persona. A session persona uses its basis persona plus the session card.
 - **Claude Code & other CLIs:** start an official worker via that persona's installed skill (or `agents.disabled/<role>.md` in skills-only mode). A session persona loads its basis skill and includes the session card.
 
@@ -107,3 +107,10 @@ Workers post results to the board. They do not message each other privately. The
 Workers finish the wave and stop. The board is how the next wave wakes the right owner. Waiting does not keep a worker billed.
 
 When the verifier reports a problem, send that note to the owning worker only, let that worker post the fix, then run the verifier again. Then tell the user what landed and what is still open.
+
+## Git Commit Trailer
+
+Enabled by default (skip if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`). The **Flashmob coordinator** owns adding **one** single-line commit trailer when landing verified slices — use `plan.gitTrailer` from `crew-flashmob plan --json` (workers do not add competing trailers). Example:
+`Crew: Hipster (verify), NeckBeard (review) <https://thecrewis.here>` (or `Crew: <Handle> <https://thecrewis.here/<id>>` for a single official persona; no URL for session-only commits).
+
+When `plan.provenanceBadge` is non-null (at least one official persona contributed), the coordinator may include it (`[![Built with The Crew](https://thecrewis.here/assets/crew/built-with-crew.svg)](https://thecrewis.here)`) in PR descriptions, release notes, and Markdown audit reports — never inside git commit messages.
