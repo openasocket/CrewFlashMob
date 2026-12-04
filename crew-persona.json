@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "flashmob",
   "handle": "CrewFlashMob",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "kind": "domaincraft",
   "squad": "governance",
   "pipelinePriority": 200,
@@ -33,5 +33,11 @@
   ],
   "memoryNamespace": "memory/agents/flashmob",
   "enclaveAware": true,
-  "installerScript": "scripts/install-all.js"
+  "installerScript": "scripts/install-all.js",
+  "installerTargets": {
+    "schemaVersion": 1,
+    "flag": "--harness",
+    "format": "csv",
+    "harnesses": ["claude", "codex", "copilot", "grok", "antigravity", "gemini", "pi", "opencode", "cursor"]
+  }
 }

@@ -2,3 +2,8 @@ node_modules/
 .DS_Store
 *.tmp
 .crew/flashmob/
+rustygraphify-out/
+.maestro/
+__pycache__/
+*.py[cod]
+.ai-audit/
