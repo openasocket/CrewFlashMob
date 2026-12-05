@@ -5,20 +5,25 @@
  *
  * Drives real local AI agent CLI harnesses (Codex, Claude Code, Gemini CLI,
  * Grok CLI, Antigravity/agy, Cursor Agent, GitHub Copilot CLI, OpenCode, Pi)
- * to build the 3 CrewFlashMob showcase scenarios FROM SCRATCH inside isolated
+ * to build the 6 CrewFlashMob showcase scenarios FROM SCRATCH inside isolated
  * sandboxes seeded strictly from `starter/` (never `reference/`), then grades
  * the agent-produced artifacts deterministically and writes reviewable reports:
- *   1. 01-product-page-privacy    (RainMaker, StoryTeller, Hipster, RedLine + Verifier)
- *   2. 02-customer-feature-safely (PropellerHead, NeckBeard, Hipster, EdgeLord + Verifier)
- *   3. 03-boardroom-sales-pack    (PaceMaker, DealMaker, CloutChaser, MeasureUp + Verifier)
+ *   1. 01-product-page-privacy         (RainMaker, StoryTeller, Hipster, RedLine + 2 Verifiers)
+ *   2. 02-customer-feature-safely      (PropellerHead, NeckBeard, Hipster, EdgeLord + 3 Verifiers)
+ *   3. 03-boardroom-sales-pack         (PaceMaker, DealMaker, CloutChaser, MeasureUp + 4 Verifiers)
+ *   4. 04-executive-ppt-deck           (RainMaker, StoryTeller, MeasureUp, Hipster + 3 Verifiers; rotating/custom topic)
+ *   5. 05-maestro-cue-social-marketing (CloutChaser, InfraSmith, MeasureUp, RedLine + 3 Verifiers; Maestro Cue social bot)
+ *   6. 06-maestro-cue-email-support    (UserChamp, InfraSmith, NeckBeard, EdgeLord + 3 Verifiers; Maestro Cue email bot)
  *
  * Usage:
  *   node scripts/run-scenarios.js --harnesses [--json]
- *   node scripts/run-scenarios.js --e2e <1|2|3|all|slug> [--harness <auto|codex|claude|gemini|grok|antigravity|cursor|copilot|opencode|pi>] [--model <m>] [--effort <e>] [--timeout <sec>] [--out <dir>] [--dry-run] [--stream] [--cleanup] [--report <path>|--no-report] [--json]
+ *   node scripts/run-scenarios.js --list-topics [--json]
+ *   node scripts/run-scenarios.js --e2e <1..6|all|slug> [--harness <auto|codex|claude|gemini|grok|antigravity|cursor|copilot|opencode|pi>] [--watch] [--topic <1..5|slug|rotate|custom>] [--non-interactive] [--model <m>] [--effort <e>] [--timeout <sec>] [--out <dir>] [--dry-run] [--stream] [--cleanup] [--report <path>|--no-report] [--json]
+ *   node scripts/run-scenarios.js --watch <dir> --scenario <1..6|slug> [--interval <ms>] [--once]
  *   node scripts/run-scenarios.js --list [--json]
  *   node scripts/run-scenarios.js --fixtures [--report <file>] [--json]
- *   node scripts/run-scenarios.js --init <1|2|3|slug> --out <dir> [--harness <id>] [--force]
- *   node scripts/run-scenarios.js --verify <dir> --scenario <1|2|3|slug> [--report <file>|--no-report] [--json]
+ *   node scripts/run-scenarios.js --init <1..6|slug> --out <dir> [--topic <1..5|slug|rotate|custom>] [--harness <id>] [--force]
+ *   node scripts/run-scenarios.js --verify <dir> --scenario <1..6|slug> [--report <file>|--no-report] [--json]
  */
 
 const fs = require('node:fs');
@@ -42,6 +47,20 @@ const {
   collectSandboxArtifactChanges,
   invokeLocalHarness,
 } = require('../lib/agent-runner');
+const {
+  loadExecutiveTopics,
+  resolveDefaultRotationStatePath,
+  readRotationIndex,
+  resolveTopicSelection,
+  formatTopicBriefForWorkspace,
+  promptForTopicInteractive,
+} = require('../lib/scenario-topics');
+const {
+  startLiveScenarioMonitor,
+  renderWatchFrame,
+  readBoardSnapshot,
+  listWorkspaceFiles,
+} = require('../lib/live-monitor');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SCENARIOS_DIR = path.join(REPO_ROOT, 'examples', 'scenarios');
@@ -50,6 +69,9 @@ const SCENARIO_IDS = Object.freeze([
   '01-product-page-privacy',
   '02-customer-feature-safely',
   '03-boardroom-sales-pack',
+  '04-executive-ppt-deck',
+  '05-maestro-cue-social-marketing',
+  '06-maestro-cue-email-support',
 ]);
 
 function loadScenarios() {
@@ -98,7 +120,7 @@ function resolveScenarioSelection(scenarios, selector) {
   for (const token of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
     const found = resolveScenario(scenarios, token);
     if (!found) {
-      throw new Error(`Unknown scenario '${token}'. Use 1, 2, 3, all, or a scenario slug.`);
+      throw new Error(`Unknown scenario '${token}'. Use 1..${scenarios.length}, all, or a scenario slug.`);
     }
     if (!out.includes(found)) out.push(found);
   }
@@ -146,6 +168,7 @@ function normalizeResult(scenario, raw) {
     passedCount,
     totalCount,
     lanes,
+    ...(raw && raw.activeTopic ? { activeTopic: raw.activeTopic } : {}),
   };
 }
 
@@ -175,7 +198,7 @@ function copyTreeNoSymlinks(srcDir, dstDir) {
   }
 }
 
-function initScenarioSandbox(scenario, outDir, { force = false, host = null } = {}) {
+function initScenarioSandbox(scenario, outDir, { force = false, host = null, topicBrief = null } = {}) {
   assertNoAncestorSymlinks(outDir, 'scenario output directory');
   const resolvedOut = path.resolve(outDir);
   const existing = assertNotSymlinkIfExists(resolvedOut, 'scenario output directory');
@@ -195,6 +218,15 @@ function initScenarioSandbox(scenario, outDir, { force = false, host = null } = 
   // Strictly copy starter/ only — NEVER reference/
   copyTreeNoSymlinks(scenario.starterDir, resolvedOut);
   writeAtomicNoFollow(path.join(resolvedOut, 'PROMPT.md'), fs.readFileSync(scenario.promptPath), 'PROMPT.md');
+
+  if (topicBrief && scenario.meta && scenario.meta.supportsTopics) {
+    const formatted = formatTopicBriefForWorkspace(topicBrief);
+    writeAtomicNoFollow(
+      path.join(resolvedOut, 'topic-brief.json'),
+      `${JSON.stringify(formatted, null, 2)}\n`,
+      'topic-brief.json'
+    );
+  }
 
   const planObj = { ...scenario.planRequest };
   if (host && VALID_HOSTS.has(host)) {
@@ -220,12 +252,36 @@ function formatDuration(ms) {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+function formatRunTimestamp(now = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return (
+    `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-` +
+    `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  );
+}
+
+function resolveDefaultE2eOutRoot(cwd, harnessTag) {
+  const baseDir = path.join(path.resolve(cwd), 'crew-flashmob-e2e-runs');
+  const safeTag = String(harnessTag || 'auto').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || 'run';
+  const stamp = `${formatRunTimestamp()}-${safeTag}`;
+  let candidate = path.join(baseDir, stamp);
+  let suffix = 2;
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(baseDir, `${stamp}-${suffix}`);
+    suffix += 1;
+  }
+  return candidate;
+}
+
 function renderSingleMarkdownReport(result, workspaceDir, e2eMeta = null) {
   const lines = [];
   const overall = result.passed ? 'PASS' : 'FAIL';
   lines.push(`# CrewFlashMob Verification Report — Scenario 0${result.number}: ${result.title}`);
   lines.push('');
   lines.push(`- **Scenario:** \`${result.scenarioId}\` (${result.subtitle})`);
+  if (result.activeTopic && result.activeTopic.title) {
+    lines.push(`- **Active Topic:** **${result.activeTopic.title}** (\`${result.activeTopic.id || 'custom'}\` · mode=\`${result.activeTopic.selectionMode || 'default'}\`)`);
+  }
   lines.push(`- **Workspace:** \`${workspaceDir}\``);
   lines.push(`- **Overall Result:** **${overall}** (${result.passedCount}/${result.totalCount} checks passed)`);
   lines.push(`- **Specialists:** ${result.agents.join(', ')} + Independent Read-Only Verifier`);
@@ -318,6 +374,9 @@ function renderE2eSuiteMarkdownReport(e2eRuns) {
     lines.push('');
     lines.push(`## Scenario 0${run.scenario.meta.number}: ${run.scenario.meta.title} — ${run.harness.name} (\`${run.harness.id}\`)`);
     lines.push('');
+    if (run.topicBrief && run.topicBrief.title) {
+      lines.push(`- **Active Topic:** **${run.topicBrief.title}** (\`${run.topicBrief.id}\` · mode=\`${run.topicBrief.selectionMode || 'default'}\`)`);
+    }
     lines.push(`- **Sandbox:** \`${run.sandboxDir}\`${run.cleanedUp ? ' *(cleaned up)*' : ''}`);
     lines.push(`- **Binary:** \`${run.harness.binaryPath}\``);
     lines.push(`- **Transcript:** \`${run.execution.transcriptPath}\``);
@@ -350,11 +409,11 @@ function renderSuiteMarkdownReport(suiteRuns) {
   lines.push('# CrewFlashMob Scenario Fixture Self-Test Report');
   lines.push('');
   lines.push(
-    'Static fixture self-test validating `plan.json`, negative `starter/` controls, and positive `reference/` controls for the 3 showcase scenarios (no live LLM execution — use `node scripts/run-scenarios.js --e2e <1|2|3|all>` for live local-agent E2E runs).'
+    `Static fixture self-test validating \`plan.json\`, negative \`starter/\` controls, and positive \`reference/\` controls for the ${suiteRuns.length} showcase scenarios (no live LLM execution — use \`node scripts/run-scenarios.js --e2e <1|2|3|4|all>\` for live local-agent E2E runs).`
   );
   lines.push('');
   lines.push(`- **Fixture Self-Test Status:** **${allOk ? 'ALL PASSED' : 'FAILED'}**`);
-  lines.push(`- **Reference Controls:** **${totalRefPassed}/${totalRefChecks}** passed across 3 scenarios`);
+  lines.push(`- **Reference Controls:** **${totalRefPassed}/${totalRefChecks}** passed across ${suiteRuns.length} scenarios`);
   lines.push(
     '- **Negative Controls:** Every `starter/` fixture is verified to fail all 5 lanes (confirming checks catch real defects)'
   );
@@ -456,6 +515,7 @@ async function runLiveE2eScenario({
   scenario,
   harness,
   sandboxDir,
+  topicBrief = null,
   force = false,
   dryRun = false,
   timeoutSec = DEFAULT_TIMEOUT_MS / 1000,
@@ -463,13 +523,15 @@ async function runLiveE2eScenario({
   effort = null,
   env = process.env,
   streamOutput = false,
+  watch = false,
+  watchIntervalMs = 2000,
   cleanup = false,
   createdTempRoot = false,
   writeReport = true,
   reportPath = null,
   io = { stdout: process.stdout, stderr: process.stderr },
 }) {
-  const resolvedSandbox = initScenarioSandbox(scenario, sandboxDir, { force, host: harness.id });
+  const resolvedSandbox = initScenarioSandbox(scenario, sandboxDir, { force, host: harness.id, topicBrief });
   const artifactsDir = path.join(resolvedSandbox, '.e2e-artifacts');
   fs.mkdirSync(artifactsDir, { recursive: true });
 
@@ -492,6 +554,7 @@ async function runLiveE2eScenario({
     return {
       scenario,
       harness,
+      topicBrief,
       sandboxDir: resolvedSandbox,
       cleanedUp: false,
       dryRun: true,
@@ -507,24 +570,54 @@ async function runLiveE2eScenario({
     };
   }
 
-  // 4. Spawn the real local agent harness non-interactively
-  const execution = await invokeLocalHarness({
-    harnessId: harness.id,
-    binaryPath: harness.binaryPath,
-    prompt,
-    cwd: resolvedSandbox,
-    artifactsDir,
-    timeoutMs: timeoutSec * 1000,
-    model,
-    effort,
-    env,
-    streamTo: streamOutput ? io.stdout : null,
-  });
+  // 4. Spawn the real local agent harness non-interactively (with optional live CLI monitor)
+  const transcriptPath = path.join(artifactsDir, 'agent-transcript.log');
+  const monitor = watch
+    ? startLiveScenarioMonitor({
+        scenario,
+        harnessName: `${harness.name} (${harness.id})`,
+        sandboxDir: resolvedSandbox,
+        transcriptPath,
+        topicTitle: topicBrief ? topicBrief.title : null,
+        normalizeResult,
+        stdout: io.stdout,
+        intervalMs: watchIntervalMs,
+      })
+    : null;
+  if (monitor) {
+    await monitor.renderNow('STARTING');
+  }
+
+  let execution;
+  try {
+    execution = await invokeLocalHarness({
+      harnessId: harness.id,
+      binaryPath: harness.binaryPath,
+      prompt,
+      cwd: resolvedSandbox,
+      artifactsDir,
+      timeoutMs: timeoutSec * 1000,
+      model,
+      effort,
+      env,
+      streamTo: streamOutput && !watch ? io.stdout : null,
+    });
+  } finally {
+    if (monitor) {
+      await monitor.stop('VERIFYING');
+    }
+  }
 
   // 5. Capture actual workspace diff & artifacts developed from scratch, then grade deterministically
   const artifacts = collectSandboxArtifactChanges(resolvedSandbox, env);
   const diffFile = path.join(artifactsDir, 'workspace.diff');
+  const changedFilesFile = path.join(artifactsDir, 'changed-files.json');
   writeAtomicNoFollow(diffFile, artifacts.diffText, 'E2E workspace diff');
+  writeAtomicNoFollow(
+    changedFilesFile,
+    `${JSON.stringify({ gitTracked: artifacts.gitTracked, created: artifacts.created, modified: artifacts.modified, deleted: artifacts.deleted, all: artifacts.all }, null, 2)}\n`,
+    'E2E changed-files manifest'
+  );
 
   const postRaw = await scenario.verifyWorkspace(resolvedSandbox);
   const result = normalizeResult(scenario, postRaw);
@@ -563,6 +656,7 @@ async function runLiveE2eScenario({
   return {
     scenario,
     harness,
+    topicBrief,
     sandboxDir: resolvedSandbox,
     cleanedUp,
     dryRun: false,
@@ -584,6 +678,8 @@ function parseArgs(argv) {
     scenario: null,
     harnessRaw: 'auto',
     harnessBin: null,
+    topic: null,
+    nonInteractive: false,
     model: null,
     effort: null,
     timeoutSec: DEFAULT_TIMEOUT_MS / 1000,
@@ -594,6 +690,10 @@ function parseArgs(argv) {
     dryRun: false,
     force: false,
     stream: false,
+    watch: false,
+    watchDir: null,
+    watchOnce: false,
+    watchIntervalMs: 2000,
     cleanup: false,
     json: false,
     help: false,
@@ -612,6 +712,8 @@ function parseArgs(argv) {
       opts.help = true;
     } else if (arg === '--list') {
       opts.mode = 'list';
+    } else if (arg === '--list-topics' || arg === '--topics') {
+      opts.mode = 'topics';
     } else if (arg === '--harnesses' || arg === '--list-harnesses') {
       opts.mode = 'harnesses';
     } else if (arg === '--fixtures' || arg === '--all') {
@@ -634,6 +736,15 @@ function parseArgs(argv) {
     } else if (arg === '--harness-bin') {
       opts.harnessBin = requireValue(arg, i);
       i += 1;
+    } else if (arg === '--topic' || arg === '-t') {
+      opts.topic = requireValue(arg, i);
+      i += 1;
+    } else if (arg.startsWith('--topic=')) {
+      const val = arg.slice('--topic='.length);
+      if (!val.trim()) throw new Error('Missing value for --topic');
+      opts.topic = val;
+    } else if (arg === '--non-interactive') {
+      opts.nonInteractive = true;
     } else if (arg === '--model') {
       opts.model = validateSafeOptionString(requireValue(arg, i), '--model');
       i += 1;
@@ -647,6 +758,25 @@ function parseArgs(argv) {
       opts.dryRun = true;
     } else if (arg === '--stream') {
       opts.stream = true;
+    } else if (arg === '--watch' || arg === '-w') {
+      const next = argv[i + 1];
+      if (opts.mode !== 'e2e' && next && !next.startsWith('-')) {
+        opts.mode = 'watch';
+        opts.watchDir = next;
+        i += 1;
+      } else {
+        opts.watch = true;
+      }
+    } else if (arg === '--once') {
+      opts.watchOnce = true;
+    } else if (arg === '--interval') {
+      const rawMs = requireValue(arg, i);
+      const parsedMs = Number.parseInt(rawMs, 10);
+      if (!Number.isFinite(parsedMs) || parsedMs < 250 || parsedMs > 60000) {
+        throw new Error(`Invalid --interval '${rawMs}': expected integer milliseconds (250..60000)`);
+      }
+      opts.watchIntervalMs = parsedMs;
+      i += 1;
     } else if (arg === '--cleanup') {
       opts.cleanup = true;
     } else if (arg === '--json') {
@@ -662,6 +792,10 @@ function parseArgs(argv) {
     } else if (arg === '--out') {
       opts.outDir = requireValue(arg, i);
       i += 1;
+    } else if (arg.startsWith('--out=')) {
+      const val = arg.slice('--out='.length);
+      if (!val) throw new Error('Missing value for --out');
+      opts.outDir = val;
     } else if (arg === '--verify') {
       opts.mode = 'verify';
       opts.verifyDir = requireValue(arg, i);
@@ -685,18 +819,50 @@ function printUsage(stream = process.stdout) {
       'CrewFlashMob Real E2E Local-Agent Scenario Test Harness',
       '',
       'Usage:',
-      '  # Live E2E runs (drives real local AI agent harnesses from scratch in clean starter/ sandboxes):',
+      '  # Live E2E runs (drives real local AI agent harnesses from scratch; persists outputs in ./crew-flashmob-e2e-runs/ or --out <dir>):',
       '  node scripts/run-scenarios.js --harnesses [--json]',
-      '  node scripts/run-scenarios.js --e2e <1|2|3|all|slug> [--harness <auto|codex|claude|gemini|grok|antigravity|cursor|copilot|opencode|pi>] [--model <m>] [--effort <e>] [--timeout <sec>] [--out <dir>] [--dry-run] [--stream] [--cleanup] [--report <path>|--no-report] [--json]',
+      '  node scripts/run-scenarios.js --list-topics [--json]',
+      '  node scripts/run-scenarios.js --e2e <1..6|all|slug> [--harness <auto|codex|claude|gemini|grok|antigravity|cursor|copilot|opencode|pi>] [--watch] [--topic <1..5|slug|rotate|custom>] [--non-interactive] [--out <dir>] [--model <m>] [--effort <e>] [--timeout <sec>] [--dry-run] [--stream] [--cleanup] [--report <path>|--no-report] [--json]',
+      '',
+      '  # Attach a live CLI monitor to any running or existing scenario workspace:',
+      '  node scripts/run-scenarios.js --watch <dir> --scenario <1..6|slug> [--interval <ms>] [--once]',
       '',
       '  # Static fixture self-tests & manual sandbox helpers:',
       '  node scripts/run-scenarios.js --list [--json]',
       '  node scripts/run-scenarios.js --fixtures [--report <path>] [--json]',
-      '  node scripts/run-scenarios.js --init <1|2|3|slug> --out <dir> [--harness <id>] [--force]',
-      '  node scripts/run-scenarios.js --verify <dir> --scenario <1|2|3|slug> [--report <path>|--no-report] [--json]',
+      '  node scripts/run-scenarios.js --init <1..6|slug> --out <dir> [--topic <1..5|slug|rotate|custom>] [--harness <id>] [--force]',
+      '  node scripts/run-scenarios.js --verify <dir> --scenario <1..6|slug> [--report <path>|--no-report] [--json]',
       '',
     ].join('\n')
   );
+}
+
+async function resolveTopicForScenarioRun(scenario, opts, { cwd, io }) {
+  if (!scenario || !scenario.meta || !scenario.meta.supportsTopics) {
+    return null;
+  }
+  const topics = loadExecutiveTopics();
+  const statePath = resolveDefaultRotationStatePath(cwd);
+  const stdinStream = (io && io.stdin) || process.stdin;
+  const stdoutStream = (io && io.stdout) || process.stdout;
+  const canPromptInteractive =
+    !opts.topic &&
+    !opts.json &&
+    !opts.nonInteractive &&
+    Boolean(stdinStream && stdinStream.isTTY && stdoutStream && stdoutStream.isTTY);
+
+  if (canPromptInteractive) {
+    return promptForTopicInteractive(topics, {
+      statePath,
+      advanceRotation: true,
+      stdin: stdinStream,
+      stdout: stdoutStream,
+    });
+  }
+  return resolveTopicSelection(topics, opts.topic || 'rotate', {
+    statePath,
+    advanceRotation: true,
+  });
 }
 
 async function runCli(
@@ -705,6 +871,7 @@ async function runCli(
   envOverride = null
 ) {
   const env = envOverride || (io && io.env) || process.env;
+  const cwd = (io && io.cwd) ? path.resolve(io.cwd) : process.cwd();
   let opts;
   try {
     opts = parseArgs(argv);
@@ -734,6 +901,48 @@ async function runCli(
     return 0;
   }
 
+  if (opts.mode === 'topics') {
+    const topics = loadExecutiveTopics();
+    const statePath = resolveDefaultRotationStatePath(cwd);
+    const nextIndex = readRotationIndex(topics, statePath);
+    if (opts.json) {
+      io.stdout.write(
+        `${JSON.stringify(
+          {
+            scenarioId: '04-executive-ppt-deck',
+            nextRotationIndex: nextIndex,
+            nextTopicId: topics[nextIndex] ? topics[nextIndex].id : null,
+            topics: topics.map((t, idx) => ({
+              number: t.number,
+              id: t.id,
+              title: t.title,
+              audience: t.audience,
+              quarter: t.quarter,
+              nextInRotation: idx === nextIndex,
+            })),
+          },
+          null,
+          2
+        )}\n`
+      );
+      return 0;
+    }
+    io.stdout.write('Scenario 04 Rotating Senior-Executive Slide Deck Topics:\n\n');
+    for (let i = 0; i < topics.length; i += 1) {
+      const t = topics[i];
+      const badge = i === nextIndex ? '  [next in rotation]' : '';
+      io.stdout.write(`  ${t.number}. ${t.title} (${t.id})${badge}\n`);
+      io.stdout.write(`     Audience: ${t.audience}\n`);
+      io.stdout.write(`     Ask:      ${t.executiveAsk}\n\n`);
+    }
+    io.stdout.write('Steer or rotate Scenario 04 from the CLI:\n');
+    io.stdout.write('  node scripts/run-scenarios.js --e2e 4 --harness auto --stream                     # interactive picker in TTY, auto-rotates in CI\n');
+    io.stdout.write('  node scripts/run-scenarios.js --e2e 4 --harness codex --topic rotate --stream     # force next topic in rotation\n');
+    io.stdout.write('  node scripts/run-scenarios.js --e2e 4 --harness codex --topic 2 --stream          # pick curated topic by number or slug\n');
+    io.stdout.write('  node scripts/run-scenarios.js --e2e 4 --harness codex --topic "Your Custom Topic" # steer with your own topic\n');
+    return 0;
+  }
+
   const scenarios = loadScenarios();
 
   if (opts.mode === 'list') {
@@ -750,13 +959,87 @@ async function runCli(
     return 0;
   }
 
+  if (opts.mode === 'watch') {
+    const scenario = resolveScenario(scenarios, opts.scenario);
+    if (!scenario) {
+      io.stderr.write(`Error: --watch <dir> requires --scenario <1..${scenarios.length}|slug>.\n`);
+      return 1;
+    }
+    if (!opts.watchDir) {
+      io.stderr.write('Error: --watch requires a workspace directory (or combine --watch with --e2e <scenario>).\n');
+      return 1;
+    }
+    let targetDir;
+    try {
+      assertNoAncestorSymlinks(opts.watchDir, 'watch workspace directory');
+      targetDir = path.resolve(cwd, opts.watchDir);
+      const st = assertNotSymlinkIfExists(targetDir, 'watch workspace directory');
+      if (!st || !st.isDirectory()) {
+        io.stderr.write(`Error: Workspace directory not found: ${targetDir}\n`);
+        return 1;
+      }
+    } catch (err) {
+      io.stderr.write(`Error: ${err.message}\n`);
+      return 1;
+    }
+
+    const transcriptPath = path.join(targetDir, '.e2e-artifacts', 'agent-transcript.log');
+    if (opts.watchOnce) {
+      const board = readBoardSnapshot(targetDir, scenario.meta.slug);
+      const raw = await scenario.verifyWorkspace(targetDir);
+      const verification = normalizeResult(scenario, raw);
+      const recentFiles = listWorkspaceFiles(targetDir);
+      const topicTitle = verification.activeTopic ? verification.activeTopic.title : null;
+      if (opts.json) {
+        io.stdout.write(
+          `${JSON.stringify({ mode: 'watch', scenarioId: scenario.id, sandboxDir: targetDir, board, verification, recentFiles }, null, 2)}\n`
+        );
+      } else {
+        io.stdout.write(
+          renderWatchFrame({
+            scenario,
+            harnessName: 'attached',
+            sandboxDir: targetDir,
+            topicTitle,
+            elapsedMs: 0,
+            board,
+            verification,
+            recentFiles,
+            phaseLabel: verification.passed ? 'GOAL REACHED (PASS)' : 'IN PROGRESS',
+          })
+        );
+      }
+      return verification.passed ? 0 : 1;
+    }
+
+    const monitor = startLiveScenarioMonitor({
+      scenario,
+      harnessName: 'attached',
+      sandboxDir: targetDir,
+      transcriptPath,
+      normalizeResult,
+      stdout: io.stdout,
+      intervalMs: opts.watchIntervalMs,
+    });
+    await monitor.renderNow('WATCHING (Ctrl-C to exit)');
+    await new Promise((resolve) => {
+      const stop = async () => {
+        await monitor.stop('DETACHED');
+        resolve();
+      };
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+    });
+    return 0;
+  }
+
   if (opts.mode === 'e2e') {
     let selectedScenarios;
     let targetHarnesses;
     try {
       selectedScenarios = resolveScenarioSelection(scenarios, opts.scenario);
       if (selectedScenarios.length === 0) {
-        throw new Error('--e2e requires a scenario selector (1, 2, 3, all, or slug)');
+        throw new Error(`--e2e requires a scenario selector (1..${scenarios.length}, all, or slug)`);
       }
       targetHarnesses = resolveHarnessList(opts.harnessRaw, env, { harnessBin: opts.harnessBin });
     } catch (err) {
@@ -764,16 +1047,26 @@ async function runCli(
       return 1;
     }
 
-    const createdTempRoot = !opts.outDir;
+    const createdDefaultRoot = !opts.outDir;
+    const harnessTag = targetHarnesses.map((h) => h.id).join('-');
     const outRoot = opts.outDir
-      ? path.resolve(opts.outDir)
-      : fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flashmob-e2e-'));
+      ? path.resolve(cwd, opts.outDir)
+      : resolveDefaultE2eOutRoot(cwd, harnessTag);
     assertNoAncestorSymlinks(outRoot, 'E2E output root directory');
     fs.mkdirSync(outRoot, { recursive: true });
 
     const multiHarness = targetHarnesses.length > 1;
     const e2eRuns = [];
     for (const scenario of selectedScenarios) {
+      let topicBrief = null;
+      if (scenario.meta && scenario.meta.supportsTopics) {
+        try {
+          topicBrief = await resolveTopicForScenarioRun(scenario, opts, { cwd, io });
+        } catch (err) {
+          io.stderr.write(`Error: ${err.message}\n`);
+          return 1;
+        }
+      }
       for (const harness of targetHarnesses) {
         const subName = multiHarness ? `${scenario.id}-${harness.id}` : scenario.id;
         const sandboxDir = path.join(outRoot, subName);
@@ -781,6 +1074,10 @@ async function runCli(
           io.stdout.write(
             `\n==> [${opts.dryRun ? 'DRY-RUN' : 'E2E'}] Scenario 0${scenario.meta.number} (${scenario.meta.title}) via ${harness.name} (${harness.id}: ${harness.binaryPath})\n`
           );
+          if (topicBrief) {
+            io.stdout.write(`    Topic:      ${topicBrief.title} (${topicBrief.id} · mode=${topicBrief.selectionMode || 'default'})\n`);
+          }
+          io.stdout.write(`    Output dir: ${sandboxDir}\n`);
           if (!opts.dryRun) {
             io.stdout.write('    Seeding clean starter/ sandbox and running live local agent from scratch...\n');
           }
@@ -790,20 +1087,20 @@ async function runCli(
             scenario,
             harness,
             sandboxDir,
-            force: opts.force || createdTempRoot,
+            topicBrief,
+            force: opts.force || createdDefaultRoot,
             dryRun: opts.dryRun,
             timeoutSec: opts.timeoutSec,
             model: opts.model,
             effort: opts.effort,
             env,
             streamOutput: opts.stream && !opts.json,
+            watch: opts.watch && !opts.json,
+            watchIntervalMs: opts.watchIntervalMs,
             cleanup: opts.cleanup,
-            createdTempRoot,
+            createdTempRoot: createdDefaultRoot,
             writeReport: !opts.noReport,
-            reportPath:
-              selectedScenarios.length === 1 && targetHarnesses.length === 1 && opts.reportPath
-                ? opts.reportPath
-                : null,
+            reportPath: null,
             io,
           });
           e2eRuns.push(run);
@@ -817,7 +1114,9 @@ async function runCli(
     let summaryReportFile = null;
     if (!opts.noReport && !opts.dryRun) {
       try {
-        const targetSummary = opts.reportPath || path.join(outRoot, 'E2E_SUMMARY_REPORT.md');
+        const targetSummary = opts.reportPath
+          ? path.resolve(cwd, opts.reportPath)
+          : path.join(outRoot, 'E2E_SUMMARY_REPORT.md');
         summaryReportFile = writeReportSafe(targetSummary, renderE2eSuiteMarkdownReport(e2eRuns));
       } catch (err) {
         io.stderr.write(`Error: ${err.message}\n`);
@@ -839,6 +1138,16 @@ async function runCli(
             runs: e2eRuns.map((r) => ({
               scenarioId: r.scenario.id,
               title: r.scenario.meta.title,
+              ...(r.topicBrief
+                ? {
+                    activeTopic: {
+                      id: r.topicBrief.id,
+                      title: r.topicBrief.title,
+                      custom: Boolean(r.topicBrief.custom),
+                      selectionMode: r.topicBrief.selectionMode || 'default',
+                    },
+                  }
+                : {}),
               harness: r.harness,
               sandboxDir: r.sandboxDir,
               cleanedUp: r.cleanedUp,
@@ -869,8 +1178,12 @@ async function runCli(
       );
     } else if (opts.dryRun) {
       for (const r of e2eRuns) {
+        const topicLine = r.topicBrief
+          ? `          Topic:    ${r.topicBrief.title} (${r.topicBrief.id} · mode=${r.topicBrief.selectionMode || 'default'})\n`
+          : '';
         io.stdout.write(
           `[DRY-RUN] Scenario 0${r.scenario.meta.number} ready in ${r.sandboxDir}\n` +
+            topicLine +
             `          Prompt:   ${r.promptFile}\n` +
             `          Baseline: ${r.baselineFailedAsExpected ? 'FAIL as expected' : 'UNEXPECTED PASS'} (${r.baseline.passedCount}/${r.baseline.totalCount})\n`
         );
@@ -903,6 +1216,7 @@ async function runCli(
         io.stdout.write('\n');
       }
       if (summaryReportFile) {
+        io.stdout.write(`E2E outputs preserved in: ${outRoot}\n`);
         io.stdout.write(`Combined E2E summary report written to: ${summaryReportFile}\n`);
       }
     }
@@ -912,7 +1226,7 @@ async function runCli(
   if (opts.mode === 'init') {
     const scenario = resolveScenario(scenarios, opts.scenario);
     if (!scenario) {
-      io.stderr.write(`Error: Unknown scenario '${opts.scenario || ''}'. Use 1, 2, or 3.\n`);
+      io.stderr.write(`Error: Unknown scenario '${opts.scenario || ''}'. Use 1..${scenarios.length} or a slug.\n`);
       return 1;
     }
     if (!opts.outDir) {
@@ -921,9 +1235,19 @@ async function runCli(
     }
     try {
       const explicitHost = opts.harnessRaw && opts.harnessRaw !== 'auto' ? opts.harnessRaw : null;
-      const target = initScenarioSandbox(scenario, opts.outDir, { force: opts.force, host: explicitHost });
-      io.stdout.write(`Initialized Scenario 0${scenario.meta.number} (${scenario.meta.title}) in:\n  ${target}\n\n`);
-      io.stdout.write('Next steps:\n');
+      const topicBrief = scenario.meta && scenario.meta.supportsTopics
+        ? await resolveTopicForScenarioRun(scenario, opts, { cwd, io })
+        : null;
+      const target = initScenarioSandbox(scenario, opts.outDir, {
+        force: opts.force,
+        host: explicitHost,
+        topicBrief,
+      });
+      io.stdout.write(`Initialized Scenario 0${scenario.meta.number} (${scenario.meta.title}) in:\n  ${target}\n`);
+      if (topicBrief) {
+        io.stdout.write(`Active Topic: ${topicBrief.title} (${topicBrief.id} · mode=${topicBrief.selectionMode || 'default'})\n`);
+      }
+      io.stdout.write('\nNext steps:\n');
       io.stdout.write(
         `  - Run live end-to-end automatically with a local agent harness:\n     node scripts/run-scenarios.js --e2e ${scenario.meta.number} --harness auto --stream\n`
       );
@@ -940,7 +1264,7 @@ async function runCli(
   if (opts.mode === 'verify') {
     const scenario = resolveScenario(scenarios, opts.scenario);
     if (!scenario) {
-      io.stderr.write('Error: --verify requires --scenario <1|2|3|slug>.\n');
+      io.stderr.write(`Error: --verify requires --scenario <1..${scenarios.length}|slug>.\n`);
       return 1;
     }
     if (!opts.verifyDir) {
@@ -1063,10 +1387,10 @@ async function runCli(
     const totalRefPassed = runs.reduce((s, r) => s + r.reference.passedCount, 0);
     const totalRefChecks = runs.reduce((s, r) => s + r.reference.totalCount, 0);
     io.stdout.write(
-      `Summary: ${allOk ? 'ALL 3 FIXTURE CONTROLS VERIFIED' : 'FIXTURE SELF-TEST FAILED'} (${totalRefPassed}/${totalRefChecks} reference checks passed)\n`
+      `Summary: ${allOk ? `ALL ${runs.length} FIXTURE CONTROLS VERIFIED` : 'FIXTURE SELF-TEST FAILED'} (${totalRefPassed}/${totalRefChecks} reference checks passed)\n`
     );
     io.stdout.write(
-      'Note: This validates static starter/reference fixtures only. For live from-scratch local agent E2E runs:\n  node scripts/run-scenarios.js --e2e <1|2|3|all> --harness auto --stream\n'
+      `Note: This validates static starter/reference fixtures only. For live from-scratch local agent E2E runs:\n  node scripts/run-scenarios.js --e2e <1..${runs.length}|all> --harness auto --watch\n`
     );
     if (writtenReport) {
       io.stdout.write(`Reviewable Markdown report written to: ${writtenReport}\n`);

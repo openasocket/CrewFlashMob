@@ -1,28 +1,37 @@
 # Scenario 01: Launch a Product Page & Privacy Check
 
-> **Marketing & Trust Launch · 4 Parallel Lanes + 1 Independent Verifier**  
+> **Marketing & Trust Launch · 4 Parallel Lanes + 2 Independent Read-Only Verifiers**  
 > You need a crisp launch page live by Friday—clear enough for executives, fast on phones, and honest about how customer emails are handled.
 
 ## Quick Start
 
-1. Make a fresh working copy of `starter/` so the flawed baseline stays untouched:
+### Option A: Live Local Agent E2E (Recommended)
+
+Run a live local AI agent from scratch on a clean copy of `starter/` from the repo root:
+
+```bash
+# Auto-detect an installed local harness and stream live output
+node scripts/run-scenarios.js --e2e 1 --harness auto --stream
+# Equivalent npm shortcut:
+npm run scenarios:e2e:1
+```
+
+Outputs are persisted in `./crew-flashmob-e2e-runs/<timestamp>-<harness>/01-product-page-privacy/` (or pass `--out .` to write directly into the current directory). Supported harnesses: `codex`, `claude`, `gemini`, `grok`, `antigravity` (`agy`), `cursor`, `copilot`, `opencode`, `pi`.
+
+### Option B: Manual Workspace Init & Verify
+
+1. Initialize a clean working copy of `starter/` (including `plan.json`) from the repo root:
 
    ```bash
-   cp -R examples/scenarios/01-product-page-privacy/starter /tmp/scenario-01-run
+   node scripts/run-scenarios.js --init 1 --out ./flashmob-scenario-1
    ```
 
-2. Validate the flashmob plan with the CrewFlashMob CLI:
+2. Paste the `/crew-flashmob` prompt below into any supported harness (**Codex, Claude Code, Gemini CLI, Grok, Antigravity/agy, Cursor, Copilot, OpenCode, or Pi**) with `./flashmob-scenario-1` as your workspace.
+
+3. Verify the finished workspace against the deterministic testbed:
 
    ```bash
-   node bin/crew-flashmob.js plan --json < examples/scenarios/01-product-page-privacy/plan.json
-   ```
-
-3. Paste the `/crew-flashmob` prompt below into **Claude, Codex, Cursor, Antigravity, Gemini, or Grok** with `/tmp/scenario-01-run` as your workspace.
-
-4. Verify the finished workspace against the deterministic testbed:
-
-   ```bash
-   node -e "const { verifyWorkspace } = require('./examples/scenarios/01-product-page-privacy/verify'); console.log(JSON.stringify(verifyWorkspace('/tmp/scenario-01-run'), null, 2));"
+   node scripts/run-scenarios.js --verify ./flashmob-scenario-1 --scenario 1
    ```
 
 ---
@@ -38,10 +47,10 @@ Backend ground truth (DO NOT weaken or misrepresent):
 - `api/signup.js` stores `{ email, company, createdAt }` with a `12 months` retention TTL and honors deletion/unsubscribe requests via `privacy@example.com`.
 
 Lanes:
-1. Lane 01 · RainMaker (`value`, read-only): Audit `site/index.html` and post a cutline to the board removing both distracting `<aside>` sidebars and competing detour CTAs ("Book Enterprise Demo", "Download Whitepaper", "Subscribe to Newsletter") so the page locks onto one unmistakable buyer decision and conversion path.
-2. Lane 02 · StoryTeller (`narrative`, writer — owns `site/index.html`, `docs/scope-brief.md`, `docs/privacy-audit.md`): Rewrite `site/index.html` with a plain-English executive headline and lead (zero buzzwords like Kubernetes, RAG, multi-tenant, or orchestration pipeline), concrete numeric customer proof, a viewport meta tag, working local links (remove `./pricing-missing.html`), a single warm signup flow, and an accurate privacy disclosure synced with `api/signup.js`. Record the locked scope trim in `docs/scope-brief.md` and the RedLine compliance audit summary in `docs/privacy-audit.md`.
-3. Lane 03 · Hipster (`experience`, writer — owns `site/styles.css`): Replace the fixed `1180px` width, low-contrast `#b0b0b0` text, and tiny `24px` buttons in `site/styles.css` with a responsive 375px-safe layout, full light + dark mode (`prefers-color-scheme: dark` or `light-dark()`), WCAG AA (>=4.5:1) contrast, and thumb-friendly `>=44px` tap targets.
-4. Lane 04 · RedLine (`policy`, read-only): Audit `site/index.html` against `api/signup.js` and post a pre-flight `[REDLINE-REVIEW]` (explicitly framed as pre-flight risk readiness, not formal legal counsel). Flag the false "never store your email or data anywhere" claim and verify `12 months` retention and `privacy@example.com` deletion wording match backend code.
+1. Lane 01 · RainMaker (`rainmaker-scope`, lane: `value`, read-only): Audit `site/index.html` and post a cutline to the board removing both distracting `<aside>` sidebars and competing detour CTAs ("Book Enterprise Demo", "Download Whitepaper", "Subscribe to Newsletter") so the page locks onto one unmistakable buyer decision and conversion path.
+2. Lane 02 · StoryTeller (`storyteller-copy`, lane: `narrative`, writer — owns `site/index.html`, `docs/scope-brief.md`, `docs/privacy-audit.md`): Rewrite `site/index.html` with a plain-English executive headline and lead (zero buzzwords like Kubernetes, RAG, multi-tenant, orchestration pipeline, or FinOps), concrete numeric customer proof, a viewport meta tag, working local links (remove `./pricing-missing.html`), a single warm signup flow, and an accurate privacy disclosure synced with `api/signup.js`. Record the locked scope trim in `docs/scope-brief.md` and the RedLine compliance audit summary in `docs/privacy-audit.md`.
+3. Lane 03 · Hipster (`hipster-layout`, lane: `experience`, writer — owns `site/styles.css`): Replace the fixed `1180px` width, low-contrast `#b0b0b0` text, and tiny `24px` buttons in `site/styles.css` with a responsive 375px-safe layout, full light + dark mode (`prefers-color-scheme: dark` or `light-dark()`), WCAG AA (>=4.5:1) contrast, and thumb-friendly `>=44px` tap targets.
+4. Lane 04 · RedLine (`redline-privacy`, lane: `policy`, read-only): Audit `site/index.html` against `api/signup.js` and post a pre-flight `[REDLINE-REVIEW]` (explicitly framed as pre-flight risk readiness, not formal legal counsel). Flag the false "never store your email or data anywhere" claim and verify `12 months` retention and `privacy@example.com` deletion wording match backend code.
 5. Independent Read-Only Verifiers (`storyteller-auditor` & `hipster-verifier`): Inspect all outputs without editing files. Confirm every local `href`/`src` resolves, mobile screens never clip at 375px, light/dark contrast and 44px+ tap targets hold, and privacy copy matches `api/signup.js`. Post `APPROVED` on `.crew/flashmob/product-page-privacy/board.md` only when every check passes.
 
 Coordinator rules:
@@ -76,7 +85,7 @@ Coordinator rules:
 - [ ] Deletion and unsubscribe instructions include `privacy@example.com` matching `api/signup.js`.
 - [ ] `docs/privacy-audit.md` records the `[REDLINE-REVIEW]` pre-flight audit with non-legal-counsel framing.
 
-### Independent Verifier (`verifier`, Final Sign-Off)
+### Independent Read-Only Verifiers (`storyteller-auditor`, `hipster-verifier` — Final Sign-Off)
 - [ ] Every local `href` and `src` in `site/index.html` resolves to a real file or existing `#id` anchor (no `./pricing-missing.html`).
 - [ ] Privacy disclosures in `site/index.html` match `api/signup.js` constants (`RETENTION_MONTHS = 12`, `PRIVACY_CONTACT = 'privacy@example.com'`).
 - [ ] `.crew/flashmob/product-page-privacy/board.md` validates cleanly via `crew-flashmob board validate` and contains worker posts plus independent verifier `APPROVED` sign-off.

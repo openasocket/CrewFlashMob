@@ -1,22 +1,37 @@
 # Scenario 03 — Build a Boardroom & Sales Launch Pack (`/crew-flashmob`)
 
-> **Leadership & Revenue · 4 Parallel Lanes + 1 Read-Only Verifier**  
+> **Leadership & Revenue · 4 Parallel Lanes + 4 Independent Read-Only Verifiers**  
 > Quarterly board review and customer launch land in the same week—every slide, proposal, and founder announcement needs to tell one verified story.
 
 ## Quick Start
 
-1. Copy `starter/` to a fresh working folder so you can keep `starter/` clean for re-runs:
+### Option A: Live Local Agent E2E (Recommended)
+
+Run a live local AI agent from scratch on an isolated copy of `starter/` from the repo root:
+
+```bash
+# Auto-detect an installed local harness and stream live output
+node scripts/run-scenarios.js --e2e 3 --harness auto --stream
+# Equivalent npm shortcut:
+npm run scenarios:e2e:3
+```
+
+Outputs are persisted in `./crew-flashmob-e2e-runs/<timestamp>-<harness>/03-boardroom-sales-pack/` (or pass `--out .`). Supported harnesses: `codex`, `claude`, `gemini`, `grok`, `antigravity` (`agy`), `cursor`, `copilot`, `opencode`, `pi`.
+
+### Option B: Manual Workspace Init & Verify
+
+1. Initialize a clean working folder from `starter/` (including `plan.json`) from the repo root:
    ```bash
-   cp -R examples/scenarios/03-boardroom-sales-pack/starter /tmp/boardroom-run
+   node scripts/run-scenarios.js --init 3 --out ./flashmob-scenario-3
    ```
 2. Check the baseline (every lane should fail before the flashmob runs):
    ```bash
-   node examples/scenarios/03-boardroom-sales-pack/verify.js /tmp/boardroom-run
+   node scripts/run-scenarios.js --verify ./flashmob-scenario-3 --scenario 3
    ```
-3. Paste the `/crew-flashmob` prompt below into **Claude Code, Codex, Cursor, Antigravity, Gemini, or Grok** while opened in `/tmp/boardroom-run`.
+3. Paste the `/crew-flashmob` prompt below into any supported harness (**Codex, Claude Code, Gemini CLI, Grok, Antigravity/agy, Cursor, Copilot, OpenCode, or Pi**) while opened in `./flashmob-scenario-3`.
 4. After the flashmob finishes, run the verifier again:
    ```bash
-   node examples/scenarios/03-boardroom-sales-pack/verify.js /tmp/boardroom-run
+   node scripts/run-scenarios.js --verify ./flashmob-scenario-3 --scenario 3
    ```
 
 ---
@@ -69,7 +84,7 @@ read-only verification on `.crew/flashmob/boardroom-sales-pack/board.md`:
      sensitivity table (churn shock, CAC inflation, margin compression) and remove
      all fabricated starter figures ($500,000 ARR, 2.0 months payback, 15.0x LTV:CAC).
 
-5. Independent Verifier (Read-Only)
+5. Independent Read-Only Verifiers (`pacemaker-auditor`, `dealmaker-reviewer`, `cloutchaser-reviewer`, `measureup-auditor`)
    - Cross-check all 4 deliverables against `receipts/project-history.json` and
      `receipts/unit-economics.json` before sign-off.
    - Verify ZERO private client blocklist leaks across all 4 files, ZERO fabricated
@@ -116,7 +131,7 @@ the final board with `crew-flashmob board validate`.
 - [ ] Includes boardroom **Q&A stress-test sensitivity** modeling (churn, CAC, and margin downside cases).
 - [ ] Zero fabricated starter numbers (`$500,000` ARR, `2.0 months` payback, `15.0x` LTV:CAC).
 
-### Independent Verifier (Read-Only · `.crew/flashmob/boardroom-sales-pack/board.md`)
+### Independent Read-Only Verifiers (`pacemaker-auditor`, `dealmaker-reviewer`, `cloutchaser-reviewer`, `measureup-auditor` · `.crew/flashmob/boardroom-sales-pack/board.md`)
 - [ ] Zero private client blocklist leaks across **all 4 deliverables**.
 - [ ] Zero fabricated `$500,000` / `10x` / `100x` / `15.0x` / `2.0 months` claims anywhere in `deliverables/`.
 - [ ] Consistent `$201,600` ARR, `$400/mo` pricing, and Q2 milestone facts across every file.

@@ -2,8 +2,10 @@ node_modules/
 .DS_Store
 *.tmp
 .crew/flashmob/
+.crew/scenario-04-rotation.json
 rustygraphify-out/
 .maestro/
 __pycache__/
 *.py[cod]
 .ai-audit/
+crew-flashmob-e2e-runs/

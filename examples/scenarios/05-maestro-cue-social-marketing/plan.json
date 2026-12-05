@@ -1,0 +1,56 @@
+{
+  "name": "maestro-cue-social-marketing",
+  "host": "antigravity",
+  "slices": [
+    {
+      "id": "social-strategy",
+      "lane": "growth",
+      "writes": true,
+      "summary": "Author STRATEGY.md with immutable Hard Rules and (auto-tunable) voice sections, plus grounded social marketing drafts in drafts/pending/launch-post.md and drafts/approved/launch-post.md.",
+      "owns": [
+        "STRATEGY.md",
+        "drafts/pending/launch-post.md",
+        "drafts/approved/launch-post.md"
+      ],
+      "doneWhen": "STRATEGY.md separates immutable Hard Rules from (auto-tunable) sections, and drafts/approved/launch-post.md is <= 280 chars grounded in brand/campaign-brief.json with zero banned claims."
+    },
+    {
+      "id": "cue-pipeline",
+      "lane": "infra",
+      "writes": true,
+      "summary": "Configure a schema-valid long-running Maestro .maestro/cue.yaml social marketing pipeline (discover, draft, human-gated publish on drafts/approved/*.md, and daily measure) with all prompt_file markdown files.",
+      "owns": [
+        ".maestro/cue.yaml",
+        ".maestro/prompts/discover.md",
+        ".maestro/prompts/draft.md",
+        ".maestro/prompts/publish.md",
+        ".maestro/prompts/measure.md"
+      ],
+      "doneWhen": ".maestro/cue.yaml validates against Maestro Cue schema, watches drafts/approved/*.md (never auto-posting drafts/pending/), references existing prompt_file paths, and removes hardcoded tokens."
+    },
+    {
+      "id": "social-publisher",
+      "lane": "metrics",
+      "writes": true,
+      "summary": "Build the executable zero-dependency social post publisher scripts/publish-post.js (approval-dir gate, 280-char limit, banned-claim filter, idempotent logs/posted_log.jsonl), metrics/engagement-metrics.md, and deliverables/marketing-dashboard.html.",
+      "owns": [
+        "scripts/publish-post.js",
+        "metrics/engagement-metrics.md",
+        "deliverables/marketing-dashboard.html"
+      ],
+      "doneWhen": "scripts/publish-post.js publishes approved posts idempotently to logs/posted_log.jsonl, rejects drafts/pending/ and banned/overlength posts fail-closed, and pairs with metrics/engagement-metrics.md and deliverables/marketing-dashboard.html."
+    },
+    {
+      "id": "social-compliance",
+      "lane": "policy",
+      "writes": false,
+      "summary": "Audit .maestro/cue.yaml, STRATEGY.md, drafts, and scripts/publish-post.js read-only for unapproved auto-posting, hardcoded secrets/tokens, and banned hype claims.",
+      "owns": [
+        ".maestro/cue.yaml",
+        "STRATEGY.md",
+        "scripts/publish-post.js"
+      ],
+      "doneWhen": "Board post verifies zero unapproved auto-posting triggers, zero hardcoded credentials, and zero banned claims."
+    }
+  ]
+}

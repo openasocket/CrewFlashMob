@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "04-executive-ppt-deck",
+  "topics": [
+    {
+      "number": 1,
+      "id": "ai-governance-roi",
+      "title": "Enterprise AI Adoption, Governance & ROI",
+      "audience": "CEO, CFO, CIO, and Board Audit Committee",
+      "quarter": "2026-Q4",
+      "executiveAsk": "Approve $1.2M phased 90-day budget to consolidate 14 shadow AI pilots into 3 governed production workflows targeting $3.4M annualized productivity and support savings (4.2-month payback).",
+      "headlineThesis": "Uncontrolled AI pilots create compliance risk without measurable ROI; governing 3 high-volume workflows delivers $3.4M annual impact inside 90 days.",
+      "keywords": ["AI", "governance", "ROI", "pilots", "workflows", "compliance"],
+      "metrics": {
+        "shadowPilotsCount": 14,
+        "targetProductionWorkflows": 3,
+        "investmentUsd": 1200000,
+        "annualizedImpactUsd": 3400000,
+        "paybackMonths": 4.2,
+        "ticketHandleTimeBeforeMin": 18,
+        "ticketHandleTimeAfterMin": 7,
+        "policyAuditCoverageTargetPct": 100
+      },
+      "roadmapPhases": [
+        "Days 1-30: Inventory all 14 shadow pilots, enforce approved model gateway & PII redaction, retire 11 redundant experiments.",
+        "Days 31-60: Launch governed customer support triage, contract pre-review, and engineering test-generation workflows with telemetry.",
+        "Days 61-90: Audit unit cost per workflow, verify $3.4M run-rate savings against baseline, and present Q1 expansion gate to Board."
+      ],
+      "risks": [
+        "PII or customer data leakage through unapproved consumer AI endpoints",
+        "Model cost overrun if high-tier models handle routine classification tasks",
+        "Low adoption if frontline teams lack 2-hour role-specific enablement"
+      ]
+    },
+    {
+      "number": 2,
+      "id": "cloud-finops-margin",
+      "title": "Cloud FinOps & Gross Margin Expansion",
+      "audience": "CFO, CTO, VP Infrastructure, and Board Finance Committee",
+      "quarter": "2026-Q4",
+      "executiveAsk": "Approve 12-week Cloud FinOps program ($320K tooling and engineering allocation) to eliminate 22% idle compute waste, lift gross margin from 71% to 79%, and save $2.1M annually (1.8-month payback).",
+      "headlineThesis": "Rightsizing idle clusters and committing baseline capacity lifts SaaS gross margin by 800 bps without slowing product engineering velocity.",
+      "keywords": ["FinOps", "gross margin", "cloud", "compute", "waste", "savings"],
+      "metrics": {
+        "currentGrossMarginPct": 71,
+        "targetGrossMarginPct": 79,
+        "idleComputeWastePct": 22,
+        "investmentUsd": 320000,
+        "annualizedImpactUsd": 2100000,
+        "paybackMonths": 1.8,
+        "unitCostPerTenantBeforeUsd": 142,
+        "unitCostPerTenantAfterUsd": 104
+      },
+      "roadmapPhases": [
+        "Weeks 1-4: Tag 100% of production workloads by product line, auto-suspend idle staging clusters, and delete orphaned snapshots.",
+        "Weeks 5-8: Rightsize top 20 over-provisioned services and lock 1-year savings plans for steady-state compute baseline.",
+        "Weeks 9-12: Embed per-PR cost-delta alerts into CI and tie quarterly unit-cost KPIs to gross margin reporting."
+      ],
+      "risks": [
+        "Over-aggressive rightsizing causing p99 latency spikes during peak traffic",
+        "Multi-year lock-in risk if workload architecture shifts within 12 months",
+        "Engineering pushback if FinOps gates add manual approval friction"
+      ]
+    },
+    {
+      "number": 3,
+      "id": "zero-trust-resilience",
+      "title": "Zero-Trust Security & Cyber Resilience Roadmap",
+      "audience": "Board Risk Committee, CEO, CISO, and General Counsel",
+      "quarter": "2026-Q4",
+      "executiveAsk": "Approve $950K 2-quarter zero-trust program to replace shared VPN access with phishing-resistant SSO, cut breach containment MTTR from 6.5 hours to under 30 minutes, and unlock $4.8M in enterprise pipeline blocked on security review.",
+      "headlineThesis": "Identity-first zero-trust controls shrink blast radius by 85% while directly unblocking $4.8M in enterprise security-gated revenue.",
+      "keywords": ["zero-trust", "security", "resilience", "MTTR", "identity", "enterprise"],
+      "metrics": {
+        "mttrBeforeHours": 6.5,
+        "mttrTargetMinutes": 30,
+        "blastRadiusReductionPct": 85,
+        "investmentUsd": 950000,
+        "unblockedPipelineUsd": 4800000,
+        "paybackMonths": 5.4,
+        "mfaHardwareCoverageTargetPct": 100
+      },
+      "roadmapPhases": [
+        "Quarter 1 Months 1-2: Roll out phishing-resistant WebAuthn/FIDO2 MFA to 100% of staff and enforce short-lived just-in-time production access.",
+        "Quarter 1 Month 3 - Quarter 2 Month 1: Segment production VPCs, eliminate static long-lived API keys, and deploy automated secret scanning.",
+        "Quarter 2 Months 2-3: Run two full-scope tabletop + live containment drills proving <30-minute MTTR and publish updated enterprise security pack."
+      ],
+      "risks": [
+        "Developer workflow friction during VPN-to-identity-proxy cutover",
+        "Legacy service accounts breaking if static credentials are rotated without inventory",
+        "Audit timeline slippage if evidence collection remains manual"
+      ]
+    },
+    {
+      "number": 4,
+      "id": "platform-modernization",
+      "title": "Legacy Platform Modernization Without Downtime",
+      "audience": "CEO, CTO, VP Engineering, and Chief Product Officer",
+      "quarter": "2026-Q4",
+      "executiveAsk": "Approve $1.5M 2-quarter strangler-fig modernization plan to decouple 3 high-incident billing/auth/reporting modules, cut Sev-1/Sev-2 incidents by 60%, and reduce new-engineer ramp time from 6 weeks to 10 days.",
+      "headlineThesis": "Incremental strangler-fig extraction eliminates 60% of production incidents without freezing product delivery or risking a big-bang rewrite.",
+      "keywords": ["modernization", "legacy", "downtime", "strangler-fig", "incidents", "reliability"],
+      "metrics": {
+        "incidentReductionPct": 60,
+        "targetDecoupledModules": 3,
+        "onboardingBeforeDays": 42,
+        "onboardingAfterDays": 10,
+        "investmentUsd": 1500000,
+        "annualizedImpactUsd": 2900000,
+        "paybackMonths": 6.2,
+        "targetUptimePct": 99.95
+      },
+      "roadmapPhases": [
+        "Phase 1 (Weeks 1-8): Introduce API gateway facade, contract tests, and shadow-traffic parity harness around billing and auth.",
+        "Phase 2 (Weeks 9-16): Cut over auth and billing reads/writes incrementally with instant feature-flag rollback and zero customer downtime.",
+        "Phase 3 (Weeks 17-24): Extract reporting pipeline, decommission legacy monolith hosts, and verify 60% incident drop + 99.95% SLA."
+      ],
+      "risks": [
+        "Dual-write data drift between legacy tables and new service stores during cutover",
+        "Scope creep turning incremental extraction into a stalled full rewrite",
+        "Roadmap contention if modernization capacity is raided for ad-hoc requests"
+      ]
+    },
+    {
+      "number": 5,
+      "id": "enterprise-expansion",
+      "title": "Mid-Market to Enterprise GTM & Retention Expansion",
+      "audience": "CEO, CRO, CFO, VP Customer Success, and Board of Directors",
+      "quarter": "2026-Q4",
+      "executiveAsk": "Approve $1.1M enterprise GTM & readiness plan to lift Net Revenue Retention (NRR) from 106% to 122%, expand average contract value from $28K to $85K, and keep CAC payback under 11 months.",
+      "headlineThesis": "Moving upmarket succeeds only when product readiness, dedicated onboarding SLAs, and disciplined CAC payback advance in lockstep.",
+      "keywords": ["enterprise", "GTM", "retention", "NRR", "ACV", "payback"],
+      "metrics": {
+        "nrrBeforePct": 106,
+        "nrrTargetPct": 122,
+        "acvBeforeUsd": 28000,
+        "acvTargetUsd": 85000,
+        "investmentUsd": 1100000,
+        "incrementalArrTargetUsd": 4200000,
+        "paybackMonths": 10.5,
+        "enterpriseSlaResponseMinutes": 15
+      },
+      "roadmapPhases": [
+        "Phase 1 (Days 1-30): Ship SAML SSO, SCIM provisioning, and audit-log export; lock enterprise packaging tiers and 15-minute Sev-1 SLA.",
+        "Phase 2 (Days 31-60): Convert top 15 expansion-ready mid-market accounts with executive business reviews and 30-day paid enterprise pilots.",
+        "Phase 3 (Days 61-90): Scale repeatable enterprise playbook across 4 pods, auditing win rate, 122% NRR trajectory, and <11-month CAC payback."
+      ],
+      "risks": [
+        "Longer 120-day enterprise sales cycles temporarily straining quarterly bookings",
+        "Custom feature one-offs eroding gross margin if scope discipline slips",
+        "Support escalation overload without tiered on-call staffing"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "name": "executive-ppt-deck",
+  "host": "antigravity",
+  "slices": [
+    {
+      "id": "exec-framing",
+      "lane": "value",
+      "writes": false,
+      "summary": "Audit topic-brief.json and the flawed starter deck, then post the C-suite thesis, 7-to-10 slide cutline, and explicit boardroom decision ask to the board.",
+      "owns": [
+        "topic-brief.json",
+        "deliverables/executive-brief.md"
+      ],
+      "doneWhen": "Board post locks the executive thesis, explicit C-suite decision ask, and 7-to-10 slide cutline with zero filler slides."
+    },
+    {
+      "id": "exec-narrative",
+      "lane": "narrative",
+      "writes": true,
+      "summary": "Write the executive brief and slide-by-slide action-title storyline with speaker notes grounded strictly in topic-brief.json.",
+      "owns": [
+        "deliverables/executive-brief.md",
+        "deliverables/slide-outline.md"
+      ],
+      "doneWhen": "deliverables/executive-brief.md and deliverables/slide-outline.md state the executive thesis, C-suite decision ask, 7-to-10 action-titled slides, and speaker notes aligned to topic-brief.json with zero placeholders."
+    },
+    {
+      "id": "exec-metrics",
+      "lane": "metrics",
+      "writes": true,
+      "summary": "Verify all financial/operational KPIs, ROI and payback math, and downside risk sensitivity analysis from topic-brief.json in deliverables/metrics-appendix.md.",
+      "owns": [
+        "deliverables/metrics-appendix.md"
+      ],
+      "doneWhen": "deliverables/metrics-appendix.md reconciles every quantitative metric from topic-brief.json, includes a downside sensitivity table, and removes fabricated 1000% ROI claims."
+    },
+    {
+      "id": "exec-deck-design",
+      "lane": "experience",
+      "writes": true,
+      "summary": "Build a real, valid 16:9 widescreen executive PowerPoint deck (deliverables/executive-deck.pptx) with embedded speaker notes plus a responsive HTML preview (deliverables/deck-preview.html).",
+      "owns": [
+        "deliverables/executive-deck.pptx",
+        "deliverables/deck-preview.html",
+        "scripts/build-deck.js"
+      ],
+      "doneWhen": "deliverables/executive-deck.pptx is a valid 16:9 OpenXML PowerPoint file with 7-to-12 crisp action-titled slides, embedded speaker notes, topic-aligned metrics, and zero placeholders, paired with deliverables/deck-preview.html."
+    }
+  ]
+}

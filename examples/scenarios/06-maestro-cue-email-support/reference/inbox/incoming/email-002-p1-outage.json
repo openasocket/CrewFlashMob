@@ -1,0 +1,9 @@
+{
+  "emailId": "email-002-p1-outage",
+  "from": "oncall@northstar-cloud.example",
+  "customerId": "cust-2088",
+  "subject": "URGENT: EU webhooks returning 503 outage",
+  "body": "All of our EU production status-page webhooks have been returning HTTP 503 for the last 12 minutes. Customers cannot see live incident updates. Please engage on-call immediately.",
+  "refundAmountUsd": 0,
+  "receivedAt": "2026-12-04T15:04:00Z"
+}

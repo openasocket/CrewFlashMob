@@ -36,7 +36,7 @@ Run the deterministic planner and follow its output — do not invent a differen
 }
 ```
 
-`host` is one of `antigravity`, `claude`, `codex`, `cursor`, `grok`, `gemini`, `copilot`, `pi`, `opencode`, `crew`. Use 1 to 8 slices. Each slice has exactly one of `lane` or `persona`. Paths are relative, with no `..`. Two writers conflict when their paths are equal or one contains the other, ignoring ASCII case.
+`host` is one of `antigravity`, `claude`, `codex`, `cursor`, `grok`, `gemini`, `copilot`, `pi`, `opencode`, `crew` (or omit `host` / set `"auto"` so `crew-flashmob plan` auto-detects the active harness from the environment or `--host`). Use 1 to 8 slices. Each slice has exactly one of `lane` or `persona`. Paths are relative, with no `..`. Two writers conflict when their paths are equal or one contains the other, ignoring ASCII case.
 
 ## Lanes
 
@@ -76,7 +76,7 @@ The persona `id` matches the slice `id`. `basis` is one of the fourteen worker p
 
 ## Who checks
 
-A producing slice is checked by that persona's own read-only skill, one checker per four slices of the same skill. Load the skill named on the plan. Do not send a marketing, sales, support, code, or metrics slice to Hipster. Verifiers do not change files.
+A producing slice is checked by that persona's own read-only skill, one checker per four slices of the same checker handle. Load the skill named on the plan. Do not send a marketing, sales, support, code, or metrics slice to Hipster. Verifiers do not change files.
 
 The monitor is you. Do not start a monitor agent. If a wave returns no board post, ask that owner once for a smaller slice, then stop. Cap review rounds at 3.
 
