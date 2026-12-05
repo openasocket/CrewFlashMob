@@ -4,8 +4,11 @@
  * Standalone Crew Flashmob CLI (`crew-flashmob` / `crew-mob`).
  *
  * Commands:
- *   crew-flashmob plan [--json] [--host <id>]           Read JSON FlashmobRequest on stdin, emit validated plan.
- *   crew-flashmob mob plan [--json] [--host <id>]       Alias for `plan`.
+ *   crew-flashmob plan [--json] [--host <id>] [--semantic-check] [--graph <p>] [--cwd <d>] [--out <p>]
+ *                                                       Read JSON FlashmobRequest on stdin, emit validated plan.
+ *   crew-flashmob mob plan [options]                    Alias for `plan`.
+ *   crew-flashmob semantic-check [--cwd <d>] [--graph <p>] [--out <p>] [--json]
+ *                                                       Check cross-slice coupling for a plan or request on stdin.
  *   crew-flashmob harness [--json]                      Detect active runtime harness & provider policy.
  *   crew-flashmob board validate --file <path>          Validate a `.crew/flashmob/<name>/board.md` file.
  *   crew-flashmob board post --file <path> --flashmob <slug> --number <n> --from <h> --to <h> [--body <text>]
@@ -19,9 +22,14 @@ const {
   planFlashmob,
   parseBoard,
   appendBoardPost,
+  normalizePath,
   slugOk,
 } = require('../lib/flashmob');
 const { detectRuntimeHarness } = require('../lib/harness');
+const {
+  MAX_SEMANTIC_OUTPUT_BYTES,
+  checkSemanticOverlap,
+} = require('../lib/semantic-overlap');
 const {
   assertNotSymlinkIfExists,
   assertNoAncestorSymlinks,
@@ -208,6 +216,90 @@ function discoverActiveBoards(cwd = process.cwd()) {
   return boards;
 }
 
+function formatSemanticReportHuman(report) {
+  const warnings = Array.isArray(report.warnings) ? report.warnings : [];
+  if (report.warningCount === 0 && warnings.length === 0) {
+    return `Semantic Warnings: none (source=${report.source}, slices=${report.writerSlicesChecked})`;
+  }
+  const headerParts = [
+    `source=${report.source}`,
+    `slices=${report.writerSlicesChecked}`,
+    `count=${report.warningCount}`,
+  ];
+  if (report.truncated) {
+    headerParts.push(`shown=${warnings.length}`);
+    headerParts.push(`omitted=${report.omittedCount}`);
+  }
+  const lines = [`Semantic Warnings: (${headerParts.join(', ')})`];
+  for (const w of warnings) {
+    const arrow = w.kind === 'direct-edge' ? '->' : '<->';
+    const left = w.leftPath ? `@${w.leftSlice} (${w.leftPath})` : `@${w.leftSlice}`;
+    const right = w.rightPath ? `@${w.rightSlice} (${w.rightPath})` : `@${w.rightSlice}`;
+    const meta = [];
+    if (w.relation) meta.push(`rel=${w.relation}`);
+    if (Array.isArray(w.symbols) && w.symbols.length > 0) meta.push(`symbols=[${w.symbols.join(', ')}]`);
+    if (w.community !== null && w.community !== undefined) meta.push(`community=${w.community}`);
+    const suffix = meta.length > 0 ? ` ${meta.join(' ')}` : '';
+    lines.push(`  - [${w.severity}] ${w.kind}: ${left} ${arrow} ${right}${suffix}`);
+  }
+  if (report.truncated && report.omittedCount > 0) {
+    lines.push(`  ... (+${report.omittedCount} omitted; pass --out <path> for full report)`);
+  }
+  return lines.join('\n');
+}
+
+function resolvePlanFromSemanticInput(parsed, env) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid input on stdin: expected a validated flashmob plan or FlashmobRequest object');
+  }
+  const hasMembers = parsed.members !== undefined;
+  const hasSlices = parsed.slices !== undefined;
+  if (hasMembers && hasSlices) {
+    throw new Error('Invalid input on stdin: provide either a validated plan (members) or a FlashmobRequest (slices), not both');
+  }
+  if (hasSlices) {
+    let req = parsed;
+    if (req.host === undefined || req.host === null || req.host === '' || req.host === 'auto') {
+      const detected = detectRuntimeHarness(env, null);
+      req = { ...req, host: detected.host || 'crew' };
+    }
+    return planFlashmob(req);
+  }
+  if (hasMembers) {
+    if (!Array.isArray(parsed.members) || parsed.members.length === 0) {
+      throw new Error('Invalid flashmob plan: members must be a non-empty array');
+    }
+    if (parsed.name !== undefined && !slugOk(parsed.name)) {
+      throw new Error('Invalid flashmob plan: name must be a lowercase slug');
+    }
+    const seenHandles = new Set();
+    for (const member of parsed.members) {
+      if (!member || typeof member !== 'object' || Array.isArray(member)) {
+        throw new Error('Invalid flashmob plan: each member must be an object');
+      }
+      if (typeof member.handle !== 'string' || !slugOk(member.handle)) {
+        throw new Error(`Invalid flashmob plan: member handle '${String(member.handle ?? '')}' is not a lowercase slug`);
+      }
+      if (seenHandles.has(member.handle)) {
+        throw new Error(`Invalid flashmob plan: duplicate member handle '${member.handle}'`);
+      }
+      seenHandles.add(member.handle);
+      if (member.owns !== undefined) {
+        if (!Array.isArray(member.owns)) {
+          throw new Error(`Invalid flashmob plan: member '${member.handle}' owns must be an array`);
+        }
+        for (const rawPath of member.owns) {
+          if (!normalizePath(rawPath)) {
+            throw new Error(`Invalid flashmob plan: member '${member.handle}' path '${String(rawPath)}' is not a relative repo path`);
+          }
+        }
+      }
+    }
+    return parsed;
+  }
+  throw new Error('Invalid input on stdin: expected a validated flashmob plan (members) or FlashmobRequest (slices)');
+}
+
 function formatPlanHuman(plan) {
   const lines = [
     `Flashmob Plan: ${plan.name} (host=${plan.host}, separateWorkingCopies=${plan.separateWorkingCopies})`,
@@ -223,6 +315,9 @@ function formatPlanHuman(plan) {
     const checks = m.checks.length > 0 ? ` checks=[${m.checks.join(', ')}]` : '';
     lines.push(`  - @${m.handle} [${m.kind}] persona=${m.personaId} skill=${m.skill} spawn=${m.spawn} (${mode})${scope}${checks}`);
   }
+  if (plan.semanticWarnings) {
+    lines.push(formatSemanticReportHuman(plan.semanticWarnings));
+  }
   return lines.join('\n');
 }
 
@@ -231,8 +326,11 @@ function formatUsage() {
     'Usage: crew-flashmob <command> [options]',
     '',
     'Commands:',
-    '  plan [--json] [--host <id>]  Validate a JSON FlashmobRequest on stdin (auto-detects host if omitted)',
-    '  mob plan [--json]            Alias for `plan`',
+    '  plan [--json] [--host <id>] [--semantic-check] [--graph <p>] [--cwd <d>] [--out <p>]',
+    '                               Validate a JSON FlashmobRequest on stdin (optional semantic check)',
+    '  mob plan [options]           Alias for `plan`',
+    '  semantic-check [--cwd <d>] [--graph <p>] [--out <p>] [--json]',
+    '                               Check cross-slice coupling for a plan or request on stdin (<= 8 KiB)',
     '  harness [--json]             Detect active runtime harness and provider optimization policy',
     '  board validate --file <p>    Validate a closed-marker Crew flashmob board file',
     '  board post --file <p> --flashmob <slug> --number <n> --from <h> --to <h> [--body <text>]',
@@ -362,15 +460,25 @@ function runCli(argv, io = {}) {
   if (cmd === 'plan') {
     const flags = parseCommandFlags(args, {
       commandName: 'plan',
-      booleans: ['--json'],
-      values: ['--host'],
+      booleans: ['--json', '--semantic-check'],
+      values: ['--host', '--graph', '--cwd', '--out'],
     });
     const asJson = flags.has('--json');
     const cliHost = flags.get('--host') ?? null;
+    const graphPath = flags.get('--graph');
+    const cwd = flags.get('--cwd') || process.cwd();
+    const outPath = flags.get('--out');
+    const shouldRunSemanticCheck = flags.has('--semantic-check') || graphPath !== undefined;
+    if (outPath !== undefined && !shouldRunSemanticCheck) {
+      throw new Error('Flag --out for plan requires --semantic-check or --graph');
+    }
     if (cliHost !== null) {
       detectRuntimeHarness(env, cliHost);
     }
     const raw = readStdin();
+    if (Buffer.byteLength(raw, 'utf8') > MAX_STDIN_BYTES) {
+      throw new Error(`Input exceeds ${MAX_STDIN_BYTES} byte limit`);
+    }
     let req;
     try {
       req = JSON.parse(raw);
@@ -385,10 +493,55 @@ function runCli(argv, io = {}) {
       req = { ...req, host: detected.host };
     }
     const plan = planFlashmob(req);
+    const outputPlan = shouldRunSemanticCheck
+      ? {
+          ...plan,
+          semanticWarnings: checkSemanticOverlap(plan, {
+            cwd,
+            graphPath,
+            outPath,
+            maxBytes: MAX_SEMANTIC_OUTPUT_BYTES,
+          }),
+        }
+      : plan;
     return {
       ok: true,
-      stdout: asJson ? `${JSON.stringify(plan, null, 2)}\n` : `${formatPlanHuman(plan)}\n`,
-      data: plan,
+      stdout: asJson ? `${JSON.stringify(outputPlan, null, 2)}\n` : `${formatPlanHuman(outputPlan)}\n`,
+      data: outputPlan,
+    };
+  }
+
+  if (cmd === 'semantic-check') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'semantic-check',
+      booleans: ['--json'],
+      values: ['--cwd', '--graph', '--out'],
+    });
+    const asJson = flags.has('--json');
+    const cwd = flags.get('--cwd') || process.cwd();
+    const graphPath = flags.get('--graph');
+    const outPath = flags.get('--out');
+    const raw = readStdin();
+    if (Buffer.byteLength(raw, 'utf8') > MAX_STDIN_BYTES) {
+      throw new Error(`Input exceeds ${MAX_STDIN_BYTES} byte limit`);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      throw new Error(`Invalid JSON on stdin: ${err.message}`);
+    }
+    const plan = resolvePlanFromSemanticInput(parsed, env);
+    const report = checkSemanticOverlap(plan, {
+      cwd,
+      graphPath,
+      outPath,
+      maxBytes: asJson ? MAX_SEMANTIC_OUTPUT_BYTES - 1 : MAX_SEMANTIC_OUTPUT_BYTES,
+    });
+    return {
+      ok: true,
+      stdout: asJson ? `${JSON.stringify(report)}\n` : `${formatSemanticReportHuman(report)}\n`,
+      data: report,
     };
   }
 
