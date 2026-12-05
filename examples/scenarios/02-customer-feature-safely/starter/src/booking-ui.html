@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Change Booking</title>
+  <link rel="stylesheet" href="booking-ui.css">
+</head>
+<body>
+  <div class="page">
+    <h1>Change Booking</h1>
+    <form id="reschedule-form">
+      <input type="text" name="bookingId" placeholder="Booking ID">
+      <select name="newSlotId">
+        <option value="slot-0900">09:00 AM</option>
+        <option value="slot-1100">11:00 AM</option>
+        <option value="slot-1400">02:00 PM</option>
+      </select>
+      <button type="submit">Save</button>
+    </form>
+    <div id="output"></div>
+  </div>
+  <script>
+    document.getElementById('reschedule-form').addEventListener('submit', function (event) {
+      event.preventDefault();
+      var slot = event.target.newSlotId.value;
+      document.getElementById('output').innerHTML = 'Saved ' + slot;
+    });
+  </script>
+</body>
+</html>

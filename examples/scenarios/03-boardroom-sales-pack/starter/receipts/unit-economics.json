@@ -1,0 +1,23 @@
+{
+  "company": "RelayGrid",
+  "period": "2026-Q2",
+  "currency": "USD",
+  "arpaMonthlyUsd": 400,
+  "grossMarginPct": 80,
+  "cacUsd": 2400,
+  "monthlyChurnPct": 2.5,
+  "activeCustomers": 42,
+  "arrUsd": 201600,
+  "cogsBreakdownMonthlyUsd": {
+    "cloudComputeAndStorage": 48,
+    "observabilityAndSupport": 20,
+    "paymentProcessing": 12
+  },
+  "pilotTerms": {
+    "durationDays": 30,
+    "pilotFeeUsd": 400,
+    "creditsTowardAnnual": true,
+    "annualPlanMonthlyUsd": 400,
+    "annualContractUsd": 4800
+  }
+}

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LedgerPulse — Weekly Cash-Flow &amp; Invoice Alerts for Finance Teams</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="page-shell">
+    <header class="site-header">
+      <a class="brand" href="#top" id="top">LedgerPulse</a>
+      <nav class="top-nav" aria-label="Primary navigation">
+        <a href="#how-it-works">How It Works</a>
+        <a href="#customer-proof">Customer Proof</a>
+        <a href="#privacy-notice">Privacy</a>
+      </nav>
+    </header>
+
+    <main class="main-content">
+      <section class="hero" aria-labelledby="hero-heading">
+        <p class="eyebrow">Built for Controllers &amp; Operations Leaders</p>
+        <h1 id="hero-heading">Spot overdue invoices before Friday payroll—in five minutes a week.</h1>
+        <p class="lead">
+          Replace Monday-morning spreadsheet chases with one plain-English cash-flow briefing.
+          LedgerPulse flags late client payments early so your finance team can follow up before cash gets tight.
+        </p>
+        <div class="primary-action">
+          <a class="cta-btn" href="#signup-form">Start Your 14-Day Free Trial</a>
+          <p class="action-hint">No credit card required. Set up with your accounting export in 10 minutes.</p>
+        </div>
+      </section>
+
+      <section id="how-it-works" class="section-card" aria-labelledby="how-heading">
+        <h2 id="how-heading">One clear weekly check-in instead of three messy spreadsheets</h2>
+        <ul class="outcome-list">
+          <li><strong>Monday 8:00 AM summary:</strong> See every invoice past due by 7, 15, or 30 days in a single readable list.</li>
+          <li><strong>Ready-to-send reminders:</strong> Draft polite client follow-ups with exact invoice numbers and due dates.</li>
+          <li><strong>Two-week cash outlook:</strong> Compare incoming receivables against upcoming payroll and vendor bills.</li>
+        </ul>
+      </section>
+
+      <section id="customer-proof" class="section-card proof-card" aria-labelledby="proof-heading">
+        <h2 id="proof-heading">Concrete results from real finance teams</h2>
+        <div class="metrics-row">
+          <div class="metric">
+            <span class="metric-value">$42,000</span>
+            <span class="metric-label">overdue invoices recovered in the first 30 days</span>
+          </div>
+          <div class="metric">
+            <span class="metric-value">4 hrs &rarr; 12 min</span>
+            <span class="metric-label">weekly cash-flow review time</span>
+          </div>
+        </div>
+        <figure class="customer-quote">
+          <blockquote>
+            &ldquo;We cut our weekly receivables review from 4 hours to 12 minutes and recovered $42,000 in overdue invoices in our first 30 days without adding headcount.&rdquo;
+          </blockquote>
+          <figcaption>
+            &mdash; <strong>Elena Alvarez</strong>, VP of Finance at Northwind Regional Logistics (140 employees)
+          </figcaption>
+        </figure>
+      </section>
+
+      <section class="section-card signup-section" aria-labelledby="signup-heading">
+        <h2 id="signup-heading">Start your 14-day free trial</h2>
+        <p class="section-intro">
+          Enter your work email and company name. We will send your trial invite within one business day so your team can test LedgerPulse on this week&rsquo;s receivables.
+        </p>
+        <form id="signup-form" class="signup-form" action="/api/signup" method="post">
+          <div class="field">
+            <label for="work-email">Work email</label>
+            <input id="work-email" type="email" name="email" autocomplete="email" placeholder="elena@northwind.example" required>
+          </div>
+          <div class="field">
+            <label for="company-name">Company name</label>
+            <input id="company-name" type="text" name="company" autocomplete="organization" placeholder="Northwind Regional Logistics" required>
+          </div>
+          <button type="submit" class="cta-btn">Start Your 14-Day Free Trial</button>
+        </form>
+
+        <div id="privacy-notice" class="privacy-notice" role="region" aria-labelledby="privacy-heading">
+          <h3 id="privacy-heading">How we handle your signup details</h3>
+          <p>
+            When you request a trial, we store your <strong>work email</strong>, <strong>company name</strong>, and
+            <strong>signup timestamp</strong> to send onboarding details and follow up on your trial. We retain signup
+            records for up to <strong>12 months</strong>, after which they expire automatically.
+          </p>
+          <p>
+            You can unsubscribe or request immediate export or deletion of your record at any time by emailing
+            <a href="mailto:privacy@example.com">privacy@example.com</a>.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p>&copy; LedgerPulse &middot; Questions about your data? Email <a href="mailto:privacy@example.com">privacy@example.com</a>.</p>
+    </footer>
+  </div>
+</body>
+</html>

@@ -1,0 +1,36 @@
+{
+  "company": "RelayGrid",
+  "product": "RelayGrid Core",
+  "period": "2026-Q2",
+  "comparisonPeriod": "2026-Q1",
+  "privacyPosture": "strict",
+  "sourceDigestSha256": "8f3c9b12a7e40d5c6f89b1a2d4e7f0c3a5b6d8e9f1a2c3d4e5f6a7b8c9d0e1f2",
+  "q1": {
+    "releasesShipped": 4,
+    "medianCycleDays": 9.0,
+    "testPassRatePct": 91,
+    "sev1Outages": 1,
+    "setupTimeMinutes": 45
+  },
+  "q2": {
+    "releasesShipped": 7,
+    "medianCycleDays": 4.5,
+    "testPassRatePct": 99,
+    "sev1Outages": 0,
+    "setupTimeMinutes": 8
+  },
+  "privateClientBlocklist": [
+    "Northstar Health",
+    "Apex Defense",
+    "client-northstar-private"
+  ],
+  "verifiedMilestones": [
+    "Self-serve onboarding cut setup time from 45m to 8m",
+    "SOC 2 Type I controls documented",
+    "Zero Sev-1 outages across 90 days"
+  ],
+  "riskRegister": [
+    "Legacy webhook retry worker still runs single-threaded above 500 events/sec; slated for Q3 decomposition",
+    "SOC 2 Type I controls are documented (Control Readiness & Pre-Assessment Evidence), not yet an audited Type II report"
+  ]
+}

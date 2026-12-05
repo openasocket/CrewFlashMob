@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Change Your Booking — Self-Serve Portal</title>
+  <link rel="stylesheet" href="booking-ui.css">
+</head>
+<body>
+  <header class="portal-header">
+    <div class="portal-shell">
+      <p class="portal-kicker">Self-Serve Appointments</p>
+      <h1 class="portal-title">Change your booking time</h1>
+      <p class="portal-subtitle">Pick an open time below. Your current slot stays held until the new time is confirmed.</p>
+    </div>
+  </header>
+
+  <main class="portal-main">
+    <div class="portal-shell">
+      <section class="booking-card" aria-labelledby="reschedule-heading" data-state="ready" id="reschedule-panel">
+        <div class="card-header">
+          <h2 id="reschedule-heading" class="card-title">Select a new time slot</h2>
+          <p class="card-meta" id="current-slot-note">Current booking: <strong>bk-101</strong> · 09:00 AM</p>
+        </div>
+
+        <form id="reschedule-form" class="booking-form" novalidate>
+          <input type="hidden" id="idempotency-key" name="idempotencyKey" value="idem-session-101">
+
+          <div class="field-group">
+            <label for="booking-select" class="field-label">Your booking</label>
+            <select id="booking-select" name="bookingId" class="field-control" aria-describedby="booking-help" required>
+              <option value="bk-101">bk-101 — Consultation (09:00 AM)</option>
+            </select>
+            <p id="booking-help" class="field-help">Only bookings linked to your signed-in account appear here.</p>
+          </div>
+
+          <div class="field-group">
+            <label for="slot-select" class="field-label">New available time</label>
+            <select id="slot-select" name="newSlotId" class="field-control" aria-describedby="slot-help" required>
+              <option value="slot-1100">11:00 AM (1 spot left)</option>
+              <option value="slot-1400">02:00 PM (1 spot left)</option>
+            </select>
+            <p id="slot-help" class="field-help">Availability updates immediately when you confirm.</p>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" id="submit-btn" class="btn btn-primary">Confirm new time</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- State 1: Empty state (no eligible bookings) -->
+      <section class="state-panel" data-state="empty" aria-labelledby="empty-heading" hidden>
+        <h2 id="empty-heading" class="state-title">No upcoming bookings to change</h2>
+        <p class="state-copy">You do not have any active appointments scheduled right now. Book a fresh time whenever you are ready.</p>
+        <div class="state-actions">
+          <a class="btn btn-primary" href="#book-new">Book a new appointment</a>
+        </div>
+      </section>
+
+      <!-- State 2: Loading state (double-tap & slow-network safe) -->
+      <section class="state-panel" data-state="loading" role="status" aria-live="polite" aria-busy="true" hidden>
+        <div class="spinner" aria-hidden="true"></div>
+        <h2 class="state-title">Checking live availability…</h2>
+        <p class="state-copy">Holding your chosen time slot safely. Even if your connection flickers, you will not be double-booked.</p>
+      </section>
+
+      <!-- State 3: Confirmation state -->
+      <section class="state-panel state-confirmed" data-state="confirmed" role="status" aria-live="polite" hidden>
+        <p class="state-badge">Confirmed</p>
+        <h2 class="state-title">Your booking time is updated</h2>
+        <p class="state-copy" id="confirmed-summary">Your appointment is now scheduled for 02:00 PM.</p>
+        <dl class="receipt-grid">
+          <div>
+            <dt>Confirmation ID</dt>
+            <dd id="confirmed-id">conf-1-bk-101</dd>
+          </div>
+          <div>
+            <dt>New time</dt>
+            <dd id="confirmed-slot">02:00 PM</dd>
+          </div>
+        </dl>
+        <div class="state-actions">
+          <button type="button" class="btn btn-secondary" data-action="back">Make another change</button>
+        </div>
+      </section>
+
+      <!-- State 4: Error & recovery state -->
+      <section class="state-panel state-error" data-state="error" role="alert" aria-live="assertive" hidden>
+        <p class="state-badge state-badge-error">Action needed</p>
+        <h2 class="state-title">We could not confirm that time</h2>
+        <p class="state-copy" id="error-summary">Your connection dropped or another customer just took the last spot. Your original 09:00 AM booking is still safe.</p>
+        <div class="state-actions">
+          <button type="button" class="btn btn-primary" data-action="retry" id="retry-btn">Retry same request</button>
+          <button type="button" class="btn btn-secondary" data-action="pick-another">Choose another time</button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="portal-footer">
+    <div class="portal-shell">
+      <p class="footer-note">Protected by single-slot locking and customer-scoped session checks.</p>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var form = document.getElementById('reschedule-form');
+      var submitBtn = document.getElementById('submit-btn');
+      var retryBtn = document.getElementById('retry-btn');
+      var panels = {
+        ready: document.querySelector('[data-state="ready"]'),
+        empty: document.querySelector('[data-state="empty"]'),
+        loading: document.querySelector('[data-state="loading"]'),
+        confirmed: document.querySelector('[data-state="confirmed"]'),
+        error: document.querySelector('[data-state="error"]')
+      };
+      var confirmedSummary = document.getElementById('confirmed-summary');
+      var confirmedSlot = document.getElementById('confirmed-slot');
+      var confirmedId = document.getElementById('confirmed-id');
+      var errorSummary = document.getElementById('error-summary');
+      var idempotencyInput = document.getElementById('idempotency-key');
+      var inFlight = false;
+
+      function showState(nextState) {
+        Object.keys(panels).forEach(function (key) {
+          if (panels[key]) {
+            panels[key].hidden = key !== nextState;
+          }
+        });
+        if (panels.loading) {
+          panels.loading.setAttribute('aria-busy', nextState === 'loading' ? 'true' : 'false');
+        }
+        submitBtn.disabled = nextState === 'loading';
+      }
+
+      function executeReschedule() {
+        if (inFlight) return;
+        inFlight = true;
+        showState('loading');
+
+        var slotSelect = document.getElementById('slot-select');
+        var selectedOption = slotSelect.options[slotSelect.selectedIndex];
+        var label = selectedOption ? selectedOption.textContent : 'selected time';
+
+        window.setTimeout(function () {
+          inFlight = false;
+          if (!navigator.onLine) {
+            errorSummary.textContent = 'You appear to be offline. Tap Retry to safely resend with the same request key.';
+            showState('error');
+            return;
+          }
+          confirmedSummary.textContent = 'Your appointment is now scheduled for ' + label + '.';
+          confirmedSlot.textContent = label;
+          confirmedId.textContent = 'conf-' + idempotencyInput.value;
+          showState('confirmed');
+        }, 250);
+      }
+
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        executeReschedule();
+      });
+
+      retryBtn.addEventListener('click', function () {
+        executeReschedule();
+      });
+
+      document.querySelectorAll('[data-action="back"], [data-action="pick-another"]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          idempotencyInput.value = 'idem-' + String(Date.now());
+          showState('ready');
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
