@@ -73,11 +73,24 @@ If the full `crew` Rust CLI is also installed on `PATH`, the skills interoperate
 git clone https://github.com/openasocket/CrewFlashMob.git && cd CrewFlashMob && node scripts/install-personas.js
 ```
 
-Or pick specific personas/harnesses, check status, update everything, or preview first:
+Choose **All 15**, the **Founding 5**, **any custom selection**, or an **interactive picker**:
 
 ```bash
+# All 15 public personas + CrewFlashMob (default)
+node scripts/install-personas.js --all-personas
+
+# Founding 5 build squad only (NeckBeard, RainMaker, EdgeLord, PropellerHead, Hipster)
+node scripts/install-personas.js --founding-5
+
+# Any custom selection (or combine a preset + extra personas)
+node scripts/install-personas.js --persona neckbeard,edgelord,tinfoil
+node scripts/install-personas.js --founding-5 --persona tinfoil,pacemaker --harness claude,codex,antigravity
+
+# Interactive TTY picker (All 15 / Founding 5 / Custom)
+node scripts/install-personas.js --interactive
+
+# Update all installed personas, check status, or preview first
 node scripts/install-personas.js --update --all-harnesses
-node scripts/install-personas.js --persona neckbeard,edgelord,tinfoil --harness claude,codex,antigravity
 node scripts/install-personas.js --status
 node scripts/install-personas.js --dry-run
 ```
@@ -86,8 +99,9 @@ node scripts/install-personas.js --dry-run
 
 ```bash
 node scripts/install-all.js
-# Or include all 15 personas from install-all.js:
+# Or include personas directly from install-all.js:
 node scripts/install-all.js --with-personas
+node scripts/install-all.js --founding-5
 ```
 
 Dry-run first without writing anything:

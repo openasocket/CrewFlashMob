@@ -9,8 +9,12 @@ const { spawnSync } = require('node:child_process');
 
 const {
   PUBLIC_PERSONAS,
+  FOUNDING_FIVE_IDS,
+  PERSONA_PRESETS,
   personaRepoUrl,
+  parsePresetValue,
   parsePersonaValues,
+  parseInteractiveSelection,
   parseCliArgs,
   isExpectedOriginUrl,
   resolveSafeInstallerPath,
@@ -313,7 +317,68 @@ test('installPersonas executes mock persona installers, forwards supported flags
     const helpRes = spawnSync(process.execPath, [INSTALL_PERSONAS_SCRIPT, '--help'], { encoding: 'utf8', timeout: 5000 });
     assert.equal(helpRes.status, 0);
     assert.match(helpRes.stdout, /--persona/);
+    assert.match(helpRes.stdout, /--founding-5/);
+    assert.match(helpRes.stdout, /--interactive/);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Founding 5, presets, custom composition, and interactive selection parsing work and fail closed', () => {
+  assert.deepEqual([...FOUNDING_FIVE_IDS], ['neckbeard', 'rainmaker', 'edgelord', 'propellerhead', 'hipster']);
+  assert.equal(PERSONA_PRESETS.all.length, 15);
+  assert.equal(PERSONA_PRESETS.executive.length, 10);
+
+  // --founding-5 alone and composed with extra personas
+  assert.deepEqual(parseCliArgs(['--founding-5']).personas, [...FOUNDING_FIVE_IDS]);
+  assert.deepEqual(parseCliArgs(['--founding5', '--persona', 'tinfoil,pacemaker']).personas, [
+    ...FOUNDING_FIVE_IDS,
+    'tinfoil',
+    'pacemaker',
+  ]);
+  assert.equal(parseCliArgs(['--all-personas']).personas.length, 15);
+  assert.deepEqual(parseCliArgs(['--preset', 'ops']).personas, ['infrasmith', 'userchamp', 'redline']);
+  assert.deepEqual(parsePersonaValues('founding-5,tinfoil'), [...FOUNDING_FIVE_IDS, 'tinfoil']);
+  assert.throws(() => parsePresetValue('nope'), /Unknown preset/);
+
+  // install-all.js --founding-5 & --preset imply --with-personas
+  const allFounding = parseInstallAllCliArgs(['--founding-5']);
+  assert.equal(allFounding.withPersonas, true);
+  assert.deepEqual(allFounding.personas, [...FOUNDING_FIVE_IDS]);
+
+  const allPreset = parseInstallAllCliArgs(['--preset=growth']);
+  assert.equal(allPreset.withPersonas, true);
+  assert.deepEqual(allPreset.personas, ['storyteller', 'cloutchaser', 'measureup', 'dealmaker']);
+
+  // Interactive selection parser supports 1-based indices, slugs, and presets, and rejects out-of-range
+  assert.deepEqual(parseInteractiveSelection('1, 3, 15'), ['neckbeard', 'edgelord', 'tinfoil']);
+  assert.deepEqual(parseInteractiveSelection('founding-5, tinfoil'), [...FOUNDING_FIVE_IDS, 'tinfoil']);
+  assert.throws(() => parseInteractiveSelection('0'), /out of range/);
+  assert.throws(() => parseInteractiveSelection('99'), /out of range/);
+  assert.throws(() => parseInteractiveSelection('   '), /No personas selected/);
+
+  // Non-TTY --interactive fails closed cleanly without hanging
+  const nonTty = spawnSync(process.execPath, [INSTALL_PERSONAS_SCRIPT, '--interactive', '--dry-run'], {
+    encoding: 'utf8',
+    timeout: 5000,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  assert.equal(nonTty.status, 1);
+  assert.match(nonTty.stderr, /--interactive requires an interactive TTY/);
+
+  // End-to-end --founding-5 dry-run through install-all.js against real sibling repos (or temp home)
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flashmob-f5-home-'));
+  try {
+    const f5Res = spawnSync(
+      process.execPath,
+      [INSTALL_ALL_SCRIPT, '--founding-5', '--dry-run', '--no-pull', '--json'],
+      { env: { ...process.env, HOME: tmpHome, PATH: path.dirname(process.execPath) }, encoding: 'utf8', timeout: 15000 }
+    );
+    assert.equal(f5Res.status, 0, `stderr: ${f5Res.stderr}`);
+    const f5Payload = JSON.parse(f5Res.stdout);
+    assert.equal(f5Payload.ok, true);
+    assert.deepEqual(f5Payload.results.map((r) => r.id), [...FOUNDING_FIVE_IDS]);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });

@@ -76,6 +76,38 @@ const PERSONA_BY_ID = new Map(PUBLIC_PERSONAS.map((p) => [p.id, p]));
 const PERSONA_BY_REPO_LOWER = new Map(PUBLIC_PERSONAS.map((p) => [p.repo.toLowerCase(), p]));
 const SUPPORTED_HARNESS_LIST = Object.freeze([...SUPPORTED_HARNESSES]);
 
+const FOUNDING_FIVE_IDS = Object.freeze([
+  'neckbeard',
+  'rainmaker',
+  'edgelord',
+  'propellerhead',
+  'hipster',
+]);
+
+const PERSONA_PRESETS = Object.freeze({
+  all: Object.freeze(PUBLIC_PERSONAS.map((p) => p.id)),
+  'founding-5': FOUNDING_FIVE_IDS,
+  founding5: FOUNDING_FIVE_IDS,
+  build: FOUNDING_FIVE_IDS,
+  executive: Object.freeze(PUBLIC_PERSONAS.filter((p) => !FOUNDING_FIVE_IDS.includes(p.id)).map((p) => p.id)),
+  ops: Object.freeze(['infrasmith', 'userchamp', 'redline']),
+  growth: Object.freeze(['storyteller', 'cloutchaser', 'measureup', 'dealmaker']),
+});
+
+const CANONICAL_PRESET_NAMES = Object.freeze(['all', 'founding-5', 'executive', 'build', 'ops', 'growth']);
+
+function parsePresetValue(raw, flagName = '--preset') {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    throw new Error(`Missing value for ${flagName}. Valid presets: ${CANONICAL_PRESET_NAMES.join(', ')}`);
+  }
+  const key = raw.trim().toLowerCase();
+  const preset = PERSONA_PRESETS[key];
+  if (!preset) {
+    throw new Error(`Unknown preset "${raw.trim()}" for ${flagName}. Valid presets: ${CANONICAL_PRESET_NAMES.join(', ')}`);
+  }
+  return [...preset];
+}
+
 function personaRepoUrl(persona) {
   return `https://github.com/${GITHUB_OWNER}/${persona.repo}.git`;
 }
@@ -90,22 +122,56 @@ function defaultReposDir(env = process.env, home = os.homedir()) {
 
 function parsePersonaValues(raw, flagName = '--persona') {
   if (typeof raw !== 'string' || raw.trim() === '') {
-    throw new Error(`Missing value for ${flagName}. Expected comma-separated persona slug(s) (e.g. neckbeard,edgelord,tinfoil).`);
+    throw new Error(`Missing value for ${flagName}. Expected comma-separated persona slug(s) or preset (e.g. founding-5, all, neckbeard,edgelord,tinfoil).`);
   }
   const out = [];
   for (const part of raw.split(',')) {
     const key = part.trim().toLowerCase();
     if (!key) continue;
+    if (Object.prototype.hasOwnProperty.call(PERSONA_PRESETS, key)) {
+      for (const id of PERSONA_PRESETS[key]) {
+        if (!out.includes(id)) out.push(id);
+      }
+      continue;
+    }
     const match = PERSONA_BY_ID.get(key) || PERSONA_BY_REPO_LOWER.get(key);
     if (!match) {
       throw new Error(
-        `Unknown persona "${part.trim()}" for ${flagName}. Valid public personas: ${PUBLIC_PERSONAS.map((p) => p.id).join(', ')}`
+        `Unknown persona "${part.trim()}" for ${flagName}. Valid presets: ${CANONICAL_PRESET_NAMES.join(', ')}. Valid personas: ${PUBLIC_PERSONAS.map((p) => p.id).join(', ')}`
       );
     }
     if (!out.includes(match.id)) out.push(match.id);
   }
   if (out.length === 0) {
-    throw new Error(`Missing value for ${flagName}. Valid public personas: ${PUBLIC_PERSONAS.map((p) => p.id).join(', ')}`);
+    throw new Error(`Missing value for ${flagName}. Valid personas: ${PUBLIC_PERSONAS.map((p) => p.id).join(', ')}`);
+  }
+  return out;
+}
+
+function parseInteractiveSelection(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    throw new Error('No personas selected.');
+  }
+  const out = [];
+  for (const part of trimmed.split(/[,\s]+/)) {
+    const token = part.trim().toLowerCase();
+    if (!token) continue;
+    if (/^\d+$/.test(token)) {
+      const idx = Number.parseInt(token, 10);
+      if (idx < 1 || idx > PUBLIC_PERSONAS.length) {
+        throw new Error(`Selection number ${idx} is out of range (1..${PUBLIC_PERSONAS.length}).`);
+      }
+      const id = PUBLIC_PERSONAS[idx - 1].id;
+      if (!out.includes(id)) out.push(id);
+      continue;
+    }
+    for (const id of parsePersonaValues(token, 'selection')) {
+      if (!out.includes(id)) out.push(id);
+    }
+  }
+  if (out.length === 0) {
+    throw new Error('No personas selected.');
   }
   return out;
 }
@@ -119,6 +185,7 @@ function parseCliArgs(argv) {
     linkBin: true,
     mirrorSkills: false,
     includeFlashmob: true,
+    interactive: false,
     help: false,
     antigravityMode: undefined,
     harnesses: [],
@@ -149,6 +216,16 @@ function parseCliArgs(argv) {
       opts.includeFlashmob = false;
     } else if (arg === '--all-harnesses') {
       opts.harnesses = [];
+    } else if (arg === '--all-personas') {
+      for (const id of PERSONA_PRESETS.all) {
+        if (!opts.personas.includes(id)) opts.personas.push(id);
+      }
+    } else if (arg === '--founding-5' || arg === '--founding5') {
+      for (const id of FOUNDING_FIVE_IDS) {
+        if (!opts.personas.includes(id)) opts.personas.push(id);
+      }
+    } else if (arg === '-i' || arg === '--interactive') {
+      opts.interactive = true;
     } else if (arg === '-h' || arg === '--help') {
       opts.help = true;
     } else if (arg === '--antigravity-skills') {
@@ -161,6 +238,12 @@ function parseCliArgs(argv) {
         '--antigravity-mode',
         { requireValue: true }
       );
+    } else if (arg === '--preset' || arg.startsWith('--preset=')) {
+      const hasEq = arg.includes('=');
+      const value = hasEq ? arg.slice('--preset='.length) : argv[++i];
+      for (const id of parsePresetValue(value, '--preset')) {
+        if (!opts.personas.includes(id)) opts.personas.push(id);
+      }
     } else if (arg === '--harness' || arg === '--harnesses' || arg.startsWith('--harness=') || arg.startsWith('--harnesses=')) {
       const hasEq = arg.includes('=');
       const flagName = hasEq ? arg.slice(0, arg.indexOf('=')) : arg;
@@ -196,18 +279,24 @@ function formatUsage() {
     'Usage:',
     '  node scripts/install-personas.js [options]',
     '',
+    'Persona Selection:',
+    '  --all-personas                      Install/sync all 15 public personas (default)',
+    '  --founding-5                        Install/sync the Founding 5 (NeckBeard, RainMaker, EdgeLord, PropellerHead, Hipster)',
+    `  --preset <name>                     Select a preset (${CANONICAL_PRESET_NAMES.join(', ')}); composable with --persona`,
+    '  --persona <slug[,slug...]>          Select any persona(s) or preset (repeatable/CSV; alias: --personas)',
+    `                                      Available: ${PUBLIC_PERSONAS.map((p) => p.id).join(', ')}`,
+    '  -i, --interactive                   Interactively choose All 15, Founding 5, or a custom selection (TTY)',
+    '',
     'Options:',
     '  --install, --update, --pull         Clone/update public persona repos and sync harnesses (default)',
     '  --status, --list                    Inspect local checkouts, versions, and Crew registry status',
-    '  --persona <slug[,slug...]>          Limit to specific persona(s) (repeatable/CSV; alias: --personas)',
-    `                                      Available: ${PUBLIC_PERSONAS.map((p) => p.id).join(', ')}`,
     '  --harness <id[,id...]>              Limit install to selected harness(es) (repeatable/CSV; alias: --harnesses)',
     `                                      Allowed: ${SUPPORTED_HARNESS_LIST.join(', ')}`,
     '  --all-harnesses                     Sync all detected harnesses (default)',
     '  --antigravity-mode=<skills|agents>  Antigravity mode: skills (1x default) or agents (reversible)',
     '  --antigravity-skills                Shorthand for --antigravity-mode=skills',
     '  --antigravity-agents                Shorthand for --antigravity-mode=agents',
-    '  --personas-only                     Skip syncing CrewFlashMob itself; only sync the 15 personas',
+    '  --personas-only                     Skip syncing CrewFlashMob itself; only sync selected personas',
     '  --repos-dir <path>                  Directory for cloned persona repos (default: ~/.local/share/crew-flashmob/repos)',
     '  --mirror-skills                     Also copy CrewFlashMob skills into ~/.<harness>/skills/',
     '  --no-bin-link                       Skip creating ~/.local/bin/crew-flashmob & crew-mob shims',
@@ -728,34 +817,80 @@ function formatInstallReport(report) {
   return sections.join('\n');
 }
 
-if (require.main === module) {
-  try {
-    const opts = parseCliArgs(process.argv.slice(2));
-    if (opts.help) {
-      process.stdout.write(`${formatUsage()}\n`);
-      process.exit(0);
-    }
-    if (opts.mode === 'status') {
-      const report = getPersonasStatus(opts);
-      process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatStatusReport(report)}\n`);
-      process.exit(0);
-    }
-    const report = installPersonas(opts);
-    process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatInstallReport(report)}\n`);
-    process.exit(report.ok ? 0 : 1);
-  } catch (err) {
-    process.stderr.write(`Error: ${err.message}\n`);
-    process.exit(1);
+async function promptPersonaSelection({ input = process.stdin, output = process.stdout } = {}) {
+  if (!input.isTTY) {
+    throw new Error('--interactive requires an interactive TTY. Pass --all-personas, --founding-5, --preset <name>, or --persona <csv> in non-interactive shells.');
   }
+  const readline = require('node:readline/promises');
+  const rl = readline.createInterface({ input, output });
+  try {
+    output.write('\nChoose which Crew personas to install:\n');
+    output.write('  [1] All 15 public personas (Recommended)\n');
+    output.write('  [2] Founding 5 (NeckBeard, RainMaker, EdgeLord, PropellerHead, Hipster)\n');
+    output.write('  [3] Custom selection (pick any combination)\n\n');
+    const choice = (await rl.question('Selection [1]: ')).trim() || '1';
+    if (choice === '1' || choice.toLowerCase() === 'all') {
+      return [...PERSONA_PRESETS.all];
+    }
+    if (choice === '2' || choice.toLowerCase() === 'founding-5' || choice.toLowerCase() === 'founding5') {
+      return [...FOUNDING_FIVE_IDS];
+    }
+    if (choice === '3' || choice.toLowerCase() === 'custom') {
+      output.write('\nAvailable public Crew personas:\n');
+      PUBLIC_PERSONAS.forEach((p, idx) => {
+        const tag = FOUNDING_FIVE_IDS.includes(p.id) ? 'Founding 5' : p.squad;
+        output.write(`  [${String(idx + 1).padStart(2)}] ${p.handle.padEnd(15)} (${p.id}, ${tag})\n`);
+      });
+      output.write('\n');
+      const custom = await rl.question('Enter numbers or slugs (comma-separated, e.g. 1,3,15 or neckbeard,edgelord,tinfoil): ');
+      return parseInteractiveSelection(custom);
+    }
+    return parseInteractiveSelection(choice);
+  } finally {
+    rl.close();
+  }
+}
+
+async function runCliMain(argv = process.argv.slice(2)) {
+  const opts = parseCliArgs(argv);
+  if (opts.help) {
+    process.stdout.write(`${formatUsage()}\n`);
+    return 0;
+  }
+  if (opts.mode === 'status') {
+    const report = getPersonasStatus(opts);
+    process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatStatusReport(report)}\n`);
+    return 0;
+  }
+  if (opts.interactive) {
+    opts.personas = await promptPersonaSelection();
+  }
+  const report = installPersonas(opts);
+  process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatInstallReport(report)}\n`);
+  return report.ok ? 0 : 1;
+}
+
+if (require.main === module) {
+  runCliMain(process.argv.slice(2))
+    .then((code) => process.exit(code))
+    .catch((err) => {
+      process.stderr.write(`Error: ${err.message}\n`);
+      process.exit(1);
+    });
 }
 
 module.exports = {
   GITHUB_OWNER,
   HARDENED_GIT_FLAGS,
   PUBLIC_PERSONAS,
+  FOUNDING_FIVE_IDS,
+  PERSONA_PRESETS,
+  CANONICAL_PRESET_NAMES,
   personaRepoUrl,
   defaultReposDir,
+  parsePresetValue,
   parsePersonaValues,
+  parseInteractiveSelection,
   parseCliArgs,
   formatUsage,
   isExpectedOriginUrl,
@@ -767,6 +902,7 @@ module.exports = {
   buildPersonaInstallerArgs,
   getPersonasStatus,
   installPersonas,
+  promptPersonaSelection,
   formatStatusReport,
   formatInstallReport,
 };
