@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PulseBoard — Maestro Cue Social Marketing Dashboard</title>
+  <style>
+    :root { --bg: #faf6ee; --surface: #f2ebdf; --border: #d6ccc0; --text: #1c1917; --muted: #57534e; --accent: #0891b2; --ok: #1f7a53; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #161412; --surface: #23201d; --border: #3f3933; --text: #f5efe6; --muted: #d6cec2; --accent: #22d3ee; --ok: #34d399; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); padding: 2rem 1.25rem; line-height: 1.5; }
+    main { max-width: 960px; margin: 0 auto; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; margin-bottom: 1rem; }
+    .badge { display: inline-block; padding: 0.2rem 0.6rem; border-radius: 999px; font-size: 0.8rem; font-weight: 700; background: var(--ok); color: #fff; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>PulseBoard — Maestro + Cue Social Marketing Loop</h1>
+    <p><span class="badge">Human-Gated Promotion Active</span> &middot; Pipeline: <code>.maestro/cue.yaml</code> (4 long-running Cue subscriptions)</p>
+    <section class="grid">
+      <div class="card"><strong>Discover</strong><br><code>time.scheduled</code> 3&times;/day Mon–Fri &rarr; <code>opportunities/</code></div>
+      <div class="card"><strong>Draft</strong><br><code>file.changed</code> on <code>opportunities/*.md</code> &rarr; <code>drafts/pending/</code></div>
+      <div class="card"><strong>Publish (Gated)</strong><br><code>file.changed</code> on <code>drafts/approved/*.md</code> &rarr; <code>scripts/publish-post.js</code></div>
+      <div class="card"><strong>Measure</strong><br><code>time.scheduled</code> daily 10:00 &rarr; <code>metrics/engagement-metrics.md</code></div>
+    </section>
+    <section class="card">
+      <h2>Staged Approved Launch Post (<code>drafts/approved/launch-post.md</code>)</h2>
+      <p>During a Sev-1 outage, manually updating status pages steals engineering focus. PulseBoard syncs Slack &amp; PagerDuty in under 5 minutes, cuts incident update latency by 40%, and runs on a 99.95% uptime SLA.</p>
+    </section>
+  </main>
+</body>
+</html>

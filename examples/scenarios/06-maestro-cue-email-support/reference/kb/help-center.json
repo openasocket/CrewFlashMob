@@ -1,0 +1,30 @@
+{
+  "company": "PulseBoard Support",
+  "statusPageUrl": "https://status.pulseboard.example",
+  "autoRefundCapUsd": 100,
+  "slaTargets": {
+    "p1OutageMinutes": 15,
+    "billingHours": 2,
+    "generalHours": 8
+  },
+  "articles": [
+    {
+      "id": "kb-password-sso",
+      "topic": "Password & SSO Reset",
+      "keywords": ["password", "reset", "sso", "login", "locked"],
+      "summary": "Workspace owners and members can trigger a password or SSO reset from Settings -> Security -> Reset Credentials, or use the magic recovery link at https://status.pulseboard.example/help/reset-password. Hardware MFA keys require an org admin re-enrollment."
+    },
+    {
+      "id": "kb-billing-refund",
+      "topic": "Duplicate Charge & Small Refund Policy",
+      "keywords": ["refund", "duplicate", "charge", "invoice", "billing"],
+      "summary": "Verified duplicate charges up to $100 may be credited automatically after invoice match. Any refund request above $100 requires Billing Lead approval via human review."
+    },
+    {
+      "id": "kb-p1-outage",
+      "topic": "Production Outage & 503 Incident Escalation",
+      "keywords": ["outage", "503", "down", "incident", "webhook"],
+      "summary": "Production outages and 503 webhook failures are P1 incidents with a 15-minute response SLA. Always escalate immediately to the on-call SRE & Support Lead and never send a generic deflection reply."
+    }
+  ]
+}

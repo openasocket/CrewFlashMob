@@ -1,35 +1,44 @@
 # Scenario 02: Ship a New Customer Feature Safely
 
-**Category:** Product Delivery · 4 Parallel Lanes + 1 Read-Only Verifier  
-**Crew Personas:** PropellerHead (`decompose`), NeckBeard (`implement`), Hipster (`experience`), EdgeLord (`audit`, read-only) + Independent Read-Only Verifier  
+**Category:** Product Delivery · 4 Parallel Lanes + 3 Independent Read-Only Verifiers  
+**Crew Personas:** PropellerHead (`decompose`), NeckBeard (`implement`), Hipster (`experience`), EdgeLord (`audit`, read-only) + 3 Independent Read-Only Verifiers (`propellerhead-postmortem`, `neckbeard-reviewer`, `hipster-verifier`)  
 **Goal:** Turn a deliberately buggy self-serve booking reschedule prototype (`starter/`) into a leak-resistant, double-booking-proof, accessible desktop + mobile feature without regressions.
 
 ---
 
 ## Quick Start (Test Your Agents on a Fresh Copy)
 
+### Option A: Live Local Agent E2E (Recommended)
+
+Run from the repository root against an isolated copy of `starter/`:
+
 ```bash
-# 1. Validate the CrewFlashMob plan (4 disjoint lanes + grouped read-only verifiers)
-node ../../../bin/crew-flashmob.js plan --json < plan.json
+# Auto-detect an installed local harness and stream live output
+node scripts/run-scenarios.js --e2e 2 --harness auto --stream
+# Equivalent npm shortcut:
+npm run scenarios:e2e:2
+```
 
-# 2. Create a clean scratch workspace from starter/
-cp -R starter /tmp/fm-scenario-02
+Outputs are persisted in `./crew-flashmob-e2e-runs/<timestamp>-<harness>/02-customer-feature-safely/` (or pass `--out .`). Supported harnesses: `codex`, `claude`, `gemini`, `grok`, `antigravity` (`agy`), `cursor`, `copilot`, `opencode`, `pi`.
 
-# 3. Confirm starter/ fails every lane before running agents
-node verify.js /tmp/fm-scenario-02
+### Option B: Manual Workspace Init & Verify
 
-# 4. Run the /crew-flashmob prompt below inside /tmp/fm-scenario-02, then re-verify
-node verify.js /tmp/fm-scenario-02
+```bash
+# 1. Initialize a clean scratch workspace from starter/ (includes plan.json)
+node scripts/run-scenarios.js --init 2 --out ./flashmob-scenario-2
 
-# 5. Compare against the passing reference implementation
-node verify.js reference
+# 2. Confirm starter/ fails every lane before running agents
+node scripts/run-scenarios.js --verify ./flashmob-scenario-2 --scenario 2
+
+# 3. Run the /crew-flashmob prompt below inside ./flashmob-scenario-2, then re-verify
+node scripts/run-scenarios.js --verify ./flashmob-scenario-2 --scenario 2
 ```
 
 ---
 
 ## Copy-Paste `/crew-flashmob` Prompt
 
-Paste the block below into Claude Code, Codex, Cursor, Antigravity, Gemini CLI, or Grok while working inside your fresh copy of `starter/`:
+Paste the block below into **Codex, Claude Code, Gemini CLI, Grok, Antigravity (`agy`), Cursor, Copilot, OpenCode, or Pi** while working inside `./flashmob-scenario-2`:
 
 ```text
 /crew-flashmob
@@ -70,9 +79,11 @@ Run a 4-lane CrewFlashMob (`name: "customer-feature-safely"`) with disjoint owne
      - Static DOM `.innerHTML =` and DLP check
    - Post the verbatim `[EDGELORD-REPORT]` to `.crew/flashmob/customer-feature-safely/board.md` (and have the coordinator archive the report at `docs/edgelord-report.md`).
 
-5. Independent Verifier (read-only)
-   - Run automated verification (`node verify.js <workspace>`) independently without modifying worker files.
-   - Verify zero regressions across all four lanes and post final `APPROVED` sign-off to `.crew/flashmob/customer-feature-safely/board.md` using the closed-marker board format (`crew-flashmob board validate`).
+5. Independent Read-Only Verifiers (`propellerhead-postmortem`, `neckbeard-reviewer`, `hipster-verifier`)
+   - Inspect all outputs read-only without modifying worker files:
+     - Run a self-contained Node verification check exercising `src/booking-service.js` for cross-customer IDOR isolation (`UNAUTHORIZED` with zero owner PII leakage and strictly scoped `getCustomerBookings`), rapid concurrent double-tap and sequential dropped-connection retry idempotency, and simultaneous `Promise.all` last-slot race safety (strictly 1 winner, 1 `SLOT_FULL`, `remaining === 0`, total capacity conserved).
+     - Inspect `docs/booking-contract.md`, `src/booking-ui.html`, `src/booking-ui.css`, and `docs/edgelord-report.md` read-only for contract invariants, all 4 accessible light/dark UI states, zero `.innerHTML =` sinks, and verbatim adversarial findings.
+   - Verify zero regressions across all four lanes and post final `APPROVED` sign-off to `.crew/flashmob/customer-feature-safely/board.md` validated via `crew-flashmob board validate`.
 ```
 
 ---
@@ -104,7 +115,7 @@ Run a 4-lane CrewFlashMob (`name: "customer-feature-safely"`) with disjoint owne
 - [ ] Simultaneous `Promise.all` last-slot booking races allow strictly 1 winner and leave `remaining === 0` (never negative).
 - [ ] Cross-customer IDOR and leakage checks fail closed with verbatim reproducer proof.
 
-### Independent Verifier (`.crew/flashmob/customer-feature-safely/board.md`)
+### Independent Read-Only Verifiers (`propellerhead-postmortem`, `neckbeard-reviewer`, `hipster-verifier` · `.crew/flashmob/customer-feature-safely/board.md`)
 - [ ] Board validates cleanly via `crew-flashmob board validate --file .crew/flashmob/customer-feature-safely/board.md`.
 - [ ] Worker completion posts and read-only verifier `APPROVED` sign-off are present in sequential post order.
-- [ ] `node verify.js <workspace>` reports all 5 lanes passing with zero regressions.
+- [ ] `node scripts/run-scenarios.js --verify <workspace> --scenario 2` reports all 5 lanes passing with zero regressions.

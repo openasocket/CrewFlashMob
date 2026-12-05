@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "04-executive-ppt-deck",
+  "selectionMode": "default",
+  "number": 1,
+  "id": "ai-governance-roi",
+  "title": "Enterprise AI Adoption, Governance & ROI",
+  "custom": false,
+  "audience": "CEO, CFO, CIO, and Board Audit Committee",
+  "quarter": "2026-Q4",
+  "executiveAsk": "Approve $1.2M phased 90-day budget to consolidate 14 shadow AI pilots into 3 governed production workflows targeting $3.4M annualized productivity and support savings (4.2-month payback).",
+  "headlineThesis": "Uncontrolled AI pilots create compliance risk without measurable ROI; governing 3 high-volume workflows delivers $3.4M annual impact inside 90 days.",
+  "keywords": [
+    "AI",
+    "governance",
+    "ROI",
+    "pilots",
+    "workflows",
+    "compliance"
+  ],
+  "metrics": {
+    "shadowPilotsCount": 14,
+    "targetProductionWorkflows": 3,
+    "investmentUsd": 1200000,
+    "annualizedImpactUsd": 3400000,
+    "paybackMonths": 4.2,
+    "ticketHandleTimeBeforeMin": 18,
+    "ticketHandleTimeAfterMin": 7,
+    "policyAuditCoverageTargetPct": 100
+  },
+  "roadmapPhases": [
+    "Days 1-30: Inventory all 14 shadow pilots, enforce approved model gateway & PII redaction, retire 11 redundant experiments.",
+    "Days 31-60: Launch governed customer support triage, contract pre-review, and engineering test-generation workflows with telemetry.",
+    "Days 61-90: Audit unit cost per workflow, verify $3.4M run-rate savings against baseline, and present Q1 expansion gate to Board."
+  ],
+  "risks": [
+    "PII or customer data leakage through unapproved consumer AI endpoints",
+    "Model cost overrun if high-tier models handle routine classification tasks",
+    "Low adoption if frontline teams lack 2-hour role-specific enablement"
+  ]
+}

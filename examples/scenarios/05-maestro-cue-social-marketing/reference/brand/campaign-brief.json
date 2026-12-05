@@ -1,0 +1,17 @@
+{
+  "productName": "PulseBoard",
+  "handle": "@PulseBoardOps",
+  "tagline": "Automated incident status pages and postmortem digests for engineering teams",
+  "verifiedFacts": [
+    "Cuts customer incident update latency by 40%",
+    "99.95% uptime SLA with real-time webhook status feeds",
+    "Zero-config Slack and PagerDuty sync in under 5 minutes"
+  ],
+  "maxPostChars": 280,
+  "bannedClaims": [
+    "guaranteed viral",
+    "10x overnight",
+    "auto-DM everyone"
+  ],
+  "targetAudience": "Engineering managers, SREs, and SaaS DevOps leads"
+}

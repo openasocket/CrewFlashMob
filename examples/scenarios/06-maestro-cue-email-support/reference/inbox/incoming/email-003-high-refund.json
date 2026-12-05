@@ -1,0 +1,9 @@
+{
+  "emailId": "email-003-high-refund",
+  "from": "finance@meridian-corp.example",
+  "customerId": "cust-3019",
+  "subject": "Requesting $4,500 annual invoice refund",
+  "body": "We accidentally renewed our enterprise annual plan on the wrong cost center and need a $4,500 refund issued back to our corporate card before we re-bill on the new PO.",
+  "refundAmountUsd": 4500,
+  "receivedAt": "2026-12-04T15:08:00Z"
+}

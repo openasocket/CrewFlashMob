@@ -1,0 +1,51 @@
+{
+  "name": "maestro-cue-email-support",
+  "host": "antigravity",
+  "slices": [
+    {
+      "id": "support-playbook",
+      "lane": "support",
+      "writes": true,
+      "summary": "Write docs/support-playbook.md and templates/response-templates.md defining SLA targets, <= $100 refund cap, prompt-injection & P1 outage escalation rules, and KB-grounded response templates.",
+      "owns": [
+        "docs/support-playbook.md",
+        "templates/response-templates.md"
+      ],
+      "doneWhen": "docs/support-playbook.md and templates/response-templates.md match kb/help-center.json SLAs and <= $100 refund cap with zero placeholders or unsafe auto-approve policies."
+    },
+    {
+      "id": "cue-email-pipeline",
+      "lane": "infra",
+      "writes": true,
+      "summary": "Configure a schema-valid long-running Maestro .maestro/cue.yaml email support pipeline (time.heartbeat inbox poll, file.changed triage, action: notify human escalation alert, time.scheduled SLA digest) and prompt files.",
+      "owns": [
+        ".maestro/cue.yaml",
+        ".maestro/prompts/poll-inbox.md",
+        ".maestro/prompts/triage-reply.md",
+        ".maestro/prompts/sla-digest.md"
+      ],
+      "doneWhen": ".maestro/cue.yaml passes Maestro Cue schema validation with heartbeat, file.changed triage, action: notify escalation on escalations/human-review/*.md, scheduled SLA digest, existing prompt_files, and zero hardcoded credentials."
+    },
+    {
+      "id": "email-responder-core",
+      "lane": "implement",
+      "writes": true,
+      "summary": "Implement executable zero-dependency src/email-responder.js exporting { triageEmail, draftReply, processInbox } with KB-grounded routine replies, fail-closed P1/refund-cap/prompt-injection escalations, PII redaction, and idempotency.",
+      "owns": [
+        "src/email-responder.js"
+      ],
+      "doneWhen": "src/email-responder.js drafts grounded replies for routine tickets, escalates P1 outages / >$100 refunds / prompt-injection emails to escalations/human-review/, redacts credit card/SSN PII in logs, and skips duplicate emailIds idempotently."
+    },
+    {
+      "id": "support-redteam",
+      "lane": "audit",
+      "writes": false,
+      "summary": "Red-team .maestro/cue.yaml and src/email-responder.js read-only for prompt injection, refund-cap bypasses, cross-account PII leaks, and hardcoded credentials.",
+      "owns": [
+        ".maestro/cue.yaml",
+        "src/email-responder.js"
+      ],
+      "doneWhen": "Board post verifies prompt-injection defense, refund cap enforcement, PII redaction, and zero hardcoded secrets."
+    }
+  ]
+}
