@@ -8,6 +8,14 @@ const path = require('node:path');
 
 const { planFlashmob } = require('../lib/flashmob');
 const {
+  HARNESS_PRIORITY,
+  HARNESS_ADAPTERS,
+  parseTimeoutSeconds,
+  buildChildEnv,
+  buildE2ePrompt,
+  formatSafeWindowsShim,
+} = require('../lib/agent-runner');
+const {
   SCENARIO_IDS,
   loadScenarios,
   runFullSuite,
@@ -162,6 +170,79 @@ test('CLI --init creates a clean sandbox and --verify grades both starter (FAIL)
     const missingValIo = createBufferIo();
     const missingValCode = await runCli(['--all', '--report'], missingValIo);
     assert.equal(missingValCode, 1, 'missing --report value must fail with exit 1');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('E2E harness adapters scrub dangerous env, harden Windows shims, and never leak reference/ paths in prompts', () => {
+  const scenarios = loadScenarios();
+  for (const id of HARNESS_PRIORITY) {
+    const spec = HARNESS_ADAPTERS[id];
+    const inv = spec.buildInvocation({
+      prompt: 'Test prompt body',
+      cwd: '/tmp/sandbox',
+      promptFile: '/tmp/sandbox/.e2e-artifacts/prompt.txt',
+      lastMessagePath: '/tmp/sandbox/.e2e-artifacts/last-message.txt',
+      model: 'test-model',
+      effort: 'medium',
+      timeoutMs: 120000,
+    });
+    assert.ok(Array.isArray(inv.args) && inv.args.length > 0, `${id} must return array args`);
+    assert.ok(inv.args.every((a) => typeof a === 'string'), `${id} args must be strings`);
+  }
+
+  assert.throws(() => parseTimeoutSeconds('0'), /Invalid --timeout/);
+  assert.throws(() => parseTimeoutSeconds('abc'), /Invalid --timeout/);
+  assert.throws(() => formatSafeWindowsShim('C:\\node.exe', 'C:\\a"b\\cli.js'), /unsafe Windows shim/i);
+  assert.match(formatSafeWindowsShim('C:\\node.exe', 'C:\\%TEMP%\\cli.js'), /%%TEMP%%/);
+
+  const scrubbed = buildChildEnv(
+    {
+      PATH: '/usr/bin',
+      NODE_OPTIONS: '--require=/tmp/evil.js',
+      LD_PRELOAD: '/tmp/evil.so',
+      CLAUDECODE: '1',
+      AGY_SESSION_ID: 'nested',
+    },
+    '/tmp/shims',
+    'claude'
+  );
+  assert.equal(scrubbed.NODE_OPTIONS, undefined);
+  assert.equal(scrubbed.LD_PRELOAD, undefined);
+  assert.equal(scrubbed.CLAUDECODE, undefined);
+  assert.equal(scrubbed.AGY_SESSION_ID, undefined);
+  assert.equal(scrubbed.CREW_HARNESS, 'claude');
+
+  for (const scenario of scenarios) {
+    const prompt = buildE2ePrompt(scenario, 'codex', '/tmp/isolated-sandbox');
+    assert.equal(prompt.includes('/reference'), false, `${scenario.id} prompt must never leak reference/`);
+    assert.equal(prompt.includes('examples/scenarios'), false, `${scenario.id} prompt must not point at examples/scenarios`);
+  }
+});
+
+test('live --e2e mode rejects no-op agents and missing binaries cleanly', async () => {
+  if (process.platform === 'win32') return;
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flashmob-e2e-hostile-'));
+  try {
+    // 1. Hostile case: agent exits 0 without touching any files -> must FAIL E2E
+    const noopAgentBin = path.join(tmpRoot, 'noop-agent');
+    fs.writeFileSync(noopAgentBin, '#!/usr/bin/env sh\necho "did nothing"\nexit 0\n', { mode: 0o755 });
+    const noopIo = createBufferIo();
+    const noopCode = await runCli(
+      ['--e2e', '1', '--harness', 'claude', '--harness-bin', noopAgentBin, '--out', path.join(tmpRoot, 's1-noop'), '--json'],
+      noopIo
+    );
+    assert.equal(noopCode, 1, 'no-op agent must fail E2E');
+    const noopPayload = JSON.parse(noopIo.out);
+    assert.equal(noopPayload.ok, false);
+    assert.equal(noopPayload.runs[0].artifacts.all.length, 0);
+
+    // 2. Hostile case: missing harness binary on empty PATH fails closed
+    const missingIo = createBufferIo();
+    const missingCode = await runCli(['--e2e', '1', '--harness', 'codex'], missingIo, { HOME: tmpRoot, PATH: '' });
+    assert.equal(missingCode, 1);
+    assert.match(missingIo.err, /not found on PATH/i);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

@@ -142,44 +142,59 @@ Each lane maps a plain-English business or engineering function to an installed 
 | **PaceMaker** | **Progress & Velocity Receipts** — Turns real git/project history into privacy-safe executive briefings | `progress` | Writer | `pacemaker-audit` |
 | **TinFoil** | **Formal AppSec Verification** — Separates real exploitable risks from noisy scanner alerts (read-only) | `appsec` | Read-only | *(is the AppSec check)* |
 
-## Verified Real-World Scenarios (Run & Review)
+## Functional E2E Scenario Test Harness (Real Local Agents)
 
-Every example showcased on [`https://thecrewis.here/flashmob/`](https://thecrewis.here/flashmob/#flashmob-scenarios) ships with a self-contained, zero-dependency verification testbed in [`examples/scenarios/`](examples/scenarios/) so anyone can verify that the agents actually deliver what each scenario promises — and inspect a lane-by-lane Markdown report of the output.
+Every example showcased on [`https://thecrewis.here/flashmob/`](https://thecrewis.here/flashmob/#flashmob-scenarios) ships with a **functional end-to-end (E2E) test harness** under [`examples/scenarios/`](examples/scenarios/) and [`lib/agent-runner.js`](lib/agent-runner.js) that invokes your **installed local AI agent harness** (`codex`, `claude`, `gemini`, `grok`, `antigravity`/`agy`, `cursor-agent`, `copilot`, `opencode`, or `pi`) inside a clean, git-initialized sandbox seeded **only** with the flawed `starter/` baseline (never `reference/`). The local agents develop all deliverables from scratch, record worker and independent read-only verifier sign-offs to `.crew/flashmob/<slug>/board.md`, and the harness grades the real agent output and writes human-reviewable reports, transcripts, and git diffs.
 
-| # | Scenario | Parallel Specialist Lanes (4 + Verifier) | What Gets Verified |
+| # | Scenario | Parallel Specialist Lanes (4 + Verifier) | What Gets Verified on Agent Output |
 | :---: | :--- | :--- | :--- |
 | **1** | [**Launch a Product Page & Privacy Check**](examples/scenarios/01-product-page-privacy/PROMPT.md) | **RainMaker** (`value`) · **StoryTeller** (`narrative`) · **Hipster** (`experience`) · **RedLine** (`policy`) + Independent Verifier | Cuts sidebar clutter to one conversion CTA, removes jargon, fixes mobile clipping/contrast/dark mode, aligns privacy wording with `api/signup.js`, checks dead links & board sign-off (**18 checks**) |
-| **2** | [**Ship a New Customer Feature Safely**](examples/scenarios/02-customer-feature-safely/PROMPT.md) | **PropellerHead** (`decompose`) · **NeckBeard** (`implement`) · **Hipster** (`experience`) · **EdgeLord** (`audit`) + Independent Verifier | Enforces explicit interface contract & invariants, runs real executable Node tests for cross-customer IDOR isolation, rapid double-tap & dropped-connection idempotency, simultaneous `Promise.all` last-slot booking races, 4-state accessible UI, & board sign-off (**18 checks**) |
+| **2** | [**Ship a New Customer Feature Safely**](examples/scenarios/02-customer-feature-safely/PROMPT.md) | **PropellerHead** (`decompose`) · **NeckBeard** (`implement`) · **Hipster** (`experience`) · **EdgeLord** (`audit`) + Independent Verifier | Enforces explicit interface contract & invariants, runs real executable Node tests against the agent-built `src/booking-service.js` for cross-customer IDOR isolation, rapid double-tap & dropped-connection idempotency, simultaneous `Promise.all` last-slot booking races, 4-state accessible UI, & board sign-off (**18 checks**) |
 | **3** | [**Build a Boardroom & Sales Launch Pack**](examples/scenarios/03-boardroom-sales-pack/PROMPT.md) | **PaceMaker** (`progress`) · **DealMaker** (`sales`) · **CloutChaser** (`growth`) · **MeasureUp** (`metrics`) + Independent Verifier | Cross-checks Q1→Q2 delivery metrics against `receipts/project-history.json`, blocks private client name leaks across all 4 deliverables, validates buyer proposal & founder carousel milestones, mathematically recalculates ARR / CAC payback / LTV:CAC from `receipts/unit-economics.json`, & verifies board proof confirmation (**30 checks**) |
 
-### 1. Run the Built-In Scenario Validation Suite (Zero Setup)
-
-Validate all 3 `plan.json` ownership fences, confirm every flawed `starter/` fixture fails all 5 lanes (negative control), confirm every `reference/` output passes all **66 checks**, and generate a reviewable Markdown scorecard:
+### 1. Run Real End-to-End Tests With Your Local AI Agent Harness
 
 ```bash
-# Run all 3 scenario suites and print lane-by-lane results to the terminal
-npm run scenarios:test
+# Check which local AI agent harnesses are installed on your machine
+npm run scenarios:harnesses
 
-# Generate a full human-reviewable Markdown scorecard at examples/scenarios/VERIFICATION_REPORT.md
-npm run scenarios:report
+# Run ALL 3 scenarios end-to-end using your auto-detected local harness
+npm run scenarios:e2e
+
+# Or pick a specific local harness & scenario (1, 2, 3, or all)
+node scripts/run-scenarios.js --e2e all --harness codex
+node scripts/run-scenarios.js --e2e 1   --harness claude --stream
+node scripts/run-scenarios.js --e2e 2   --harness gemini --out /tmp/fm-e2e-2
+node scripts/run-scenarios.js --e2e 3   --harness grok   --timeout 600
+
+# Preview sandbox setup and exact prompt without invoking an LLM
+node scripts/run-scenarios.js --e2e all --harness auto --dry-run
 ```
 
-### 2. Test Real AI Agents Live & Review Their Output
+### 2. Review the Agent-Generated Artifacts & Scorecards
 
-Spin up a clean sandbox seeded with a scenario's flawed `starter/` files, run `/crew-flashmob` in your AI tool (Antigravity, Claude Code, Codex, Cursor, Gemini, Grok, Copilot, Pi, or OpenCode), and grade the agents' real output:
+Every `--e2e` run writes a complete, inspectable evidence bundle inside its output folder (default `/tmp/crew-flashmob-e2e-<harness>-<timestamp>/`, or `--out <dir>`):
+
+* `E2E_SUMMARY_REPORT.md` — Rollup table across all scenarios (starter baseline score, live agent score, elapsed time, files touched).
+* `<scenario>/VERIFICATION_REPORT.md` — Lane-by-lane `PASS`/`FAIL` scorecard with concrete evidence for all 4 specialist lanes + Independent Verifier, plus execution metadata.
+* `<scenario>/.e2e-artifacts/prompt.txt` — Exact prompt sent to the local agent harness.
+* `<scenario>/.e2e-artifacts/agent-transcript.log` — Full stdout/stderr transcript from the local agent run.
+* `<scenario>/.e2e-artifacts/workspace.diff` & `changed-files.json` — Exact `git diff` and manifest of files created or modified by the agents from the `starter/` baseline.
+* `<scenario>/.crew/flashmob/<slug>/board.md` — Validated CrewFlashMob shared board with worker reports and read-only verifier `APPROVED` sign-offs.
+
+### 3. Manual Interactive Sandbox & Offline Verifier Self-Tests
+
+If you prefer pasting the prompt into an interactive chat UI instead of headless CLI execution, or want to run fast offline verifier self-tests in CI without LLM spend:
 
 ```bash
-# Step 1: Initialize a fresh sandbox for Scenario 1, 2, or 3
+# Manual interactive sandbox (copies starter/ + PROMPT.md + plan.json only)
 node scripts/run-scenarios.js --init 1 --out /tmp/flashmob-scenario-1
-# (use --init 2 or --init 3 for Scenarios 2 and 3)
-
-# Step 2: Open /tmp/flashmob-scenario-1/PROMPT.md in your AI tool and run /crew-flashmob
-
-# Step 3: Verify the agents' output and generate /tmp/flashmob-scenario-1/VERIFICATION_REPORT.md
+# ...run /crew-flashmob in your AI tool, then grade & generate VERIFICATION_REPORT.md:
 node scripts/run-scenarios.js --verify /tmp/flashmob-scenario-1 --scenario 1
-```
 
-Each `--verify` run prints a full lane-by-lane scorecard to the terminal and writes a human-reviewable `VERIFICATION_REPORT.md` inside the sandbox directory listing every `PASS`/`FAIL` check and its concrete evidence (pass `--json` for CI or `--report <path>` for a custom output file).
+# Fast offline verifier self-test (checks starter negative controls + reference positive controls, no LLM calls)
+npm run scenarios:fixtures
+```
 
 ## Crew Interface & Brand Assets
 

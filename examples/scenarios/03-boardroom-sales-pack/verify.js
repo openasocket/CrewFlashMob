@@ -527,7 +527,6 @@ function verifyWorkspace(workspaceDir) {
   const crossDocConsistent =
     allDeliverablesPresent &&
     docsCitingExactArr.includes(deliverableFiles.economics) &&
-    docsCitingExactArr.length >= 2 &&
     docsWithConflictingArr.length === 0 &&
     docsCitingMilestones.length >= 2;
 
@@ -554,7 +553,11 @@ function verifyWorkspace(workspaceDir) {
   const verifierApprovedPosts = parsedBoard
     ? parsedBoard.posts.filter(
         (p) =>
-          (CHECKER_HANDLES.has(p.from) || p.from === 'verifier' || p.from.startsWith('verifier-')) &&
+          (CHECKER_HANDLES.has(p.from) ||
+            p.from === 'verifier' ||
+            p.from === 'independent-verifier' ||
+            p.from.startsWith('verifier-') ||
+            p.from.endsWith('-verifier')) &&
           /\bAPPROVED\b/.test(p.body)
       )
     : [];

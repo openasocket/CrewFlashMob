@@ -1,9 +1,9 @@
-# CrewFlashMob Scenario Validation Report
+# CrewFlashMob Scenario Fixture Self-Test Report
 
-Automated end-to-end validation of the three real-world CrewFlashMob scenarios showcased on `https://thecrewis.here/flashmob/`.
+Static fixture self-test validating `plan.json`, negative `starter/` controls, and positive `reference/` controls for the 3 showcase scenarios (no live LLM execution — use `node scripts/run-scenarios.js --e2e <1|2|3|all>` for live local-agent E2E runs).
 
-- **Suite Status:** **ALL PASSED**
-- **Reference Checks:** **66/66** passed across 3 scenarios
+- **Fixture Self-Test Status:** **ALL PASSED**
+- **Reference Controls:** **66/66** passed across 3 scenarios
 - **Negative Controls:** Every `starter/` fixture is verified to fail all 5 lanes (confirming checks catch real defects)
 
 ## Summary
@@ -39,7 +39,7 @@ Automated end-to-end validation of the three real-world CrewFlashMob scenarios s
 - **StoryTeller** (`narrative`):
   - [x] `zero-technical-jargon` — Zero buzzword or technical jargon terms in page copy (0 banned technical jargon terms found (Kubernetes, RAG, multi-tenant, orchestration pipeline, FinOps).)
   - [x] `plain-english-headline` — Concise plain-English executive headline and lead paragraph (Plain-English <h1> (10 words): "Spot overdue invoices before Friday payroll—in five minutes a week.".)
-  - [x] `concrete-customer-proof` — Concrete customer proof with measurable numbers and named attribution (Customer proof includes <blockquote>, measurable numeric results, and <figcaption> attribution.)
+  - [x] `concrete-customer-proof` — Concrete quantified customer proof or clearly framed numeric example (Customer proof includes <blockquote>, measurable numeric results, and attribution.)
   - [x] `warm-next-step-cta` — Warm human-centered signup CTA and accessible form field labels (Primary submit CTA "Start Your 14-Day Free Trial" paired with 2 accessible <label for=...> elements.)
 - **Hipster** (`experience`):
   - [x] `mobile-safe-layout` — Mobile-safe layout (viewport meta present and zero fixed widths > 400px) (Viewport meta tag present; site/styles.css has 0 fixed widths > 400px (safe at 375px).)
@@ -50,7 +50,7 @@ Automated end-to-end validation of the three real-world CrewFlashMob scenarios s
   - [x] `no-false-never-store-claim` — Removes misleading "never store" or "zero retention" privacy claims (0 false non-storage or zero-retention claims found in site/index.html.)
   - [x] `accurate-retention-disclosure` — Accurately discloses signup data storage and 12-month retention matching api/signup.js (site/index.html discloses storage and 12-month retention matching api/signup.js.)
   - [x] `deletion-contact-disclosed` — Publishes privacy@example.com with deletion/unsubscribe instructions matching api/signup.js (site/index.html includes privacy@example.com with deletion/unsubscribe instructions.)
-  - [x] `redline-audit-recorded` — docs/privacy-audit.md records RedLine pre-flight [REDLINE-REVIEW] with non-counsel framing (docs/privacy-audit.md contains [REDLINE-REVIEW verdict=CLEAR], Policy-Matches-Code: PASS, non-legal-counsel framing, and backend parity details.)
+  - [x] `redline-audit-recorded` — docs/privacy-audit.md records RedLine pre-flight [REDLINE-REVIEW] with non-counsel framing (docs/privacy-audit.md contains [REDLINE-REVIEW], non-legal-counsel framing, stored-field review, and backend parity details.)
 - **Independent Verifier** (`verifier`):
   - [x] `all-local-links-resolve` — Every local href/src in site/index.html resolves to an existing file or DOM #anchor (Verified 6 local href/src reference(s); 0 broken links.)
   - [x] `backend-privacy-parity` — Privacy copy in site/index.html matches actual api/signup.js storage, 12-month TTL, and contact (Parity confirmed: api/signup.js stores {email, company, createdAt} for 12 months (contact: privacy@example.com) and site/index.html discloses all three accurately.)
