@@ -10,6 +10,33 @@ CrewFlashMob installs directly into every detected local AI coding harness witho
 
 ## One-Command Multi-Harness Install
 
+### Install CrewFlashMob + All 15 Public Crew Personas (Recommended)
+
+```bash
+git clone https://github.com/openasocket/CrewFlashMob.git && cd CrewFlashMob && node scripts/install-personas.js
+```
+
+Equivalent via `install-all.js` or `npm`:
+
+```bash
+node scripts/install-all.js --with-personas
+# or:
+npm run install:personas
+npm run update:personas   # pull latest & re-sync all 15 personas + CrewFlashMob
+npm run personas:status   # check local checkouts, versions, and Crew registry
+```
+
+Filter to specific personas or harnesses, or preview first:
+
+```bash
+node scripts/install-personas.js --persona neckbeard,edgelord,tinfoil --harness claude,codex,antigravity
+node scripts/install-personas.js --dry-run
+```
+
+`scripts/install-personas.js` clones/updates the 15 public persona repositories under `openasocket/` (`NeckBeard`, `RainMaker`, `EdgeLord`, `PropellerHead`, `Hipster`, `HeadHoncho`, `InfraSmith`, `StoryTeller`, `CloutChaser`, `UserChamp`, `RedLine`, `MeasureUp`, `DealMaker`, `PaceMaker`, `TinFoil`) into `~/.local/share/crew-flashmob/repos` (or detects existing sibling checkouts alongside `CrewFlashMob`; override with `--repos-dir <path>` or `CREW_PERSONAS_DIR`) and runs each repo's `scripts/install-all.js`. It is 100% standalone and never requires the private `Crew` desktop repo.
+
+### Install CrewFlashMob Only
+
 ```bash
 node scripts/install-all.js
 ```
@@ -18,7 +45,13 @@ node scripts/install-all.js
 
 ```text
 --dry-run                             Inspect detected harnesses without writing files
+--with-personas                       Also clone/update and sync all 15 public Crew personas (alias: --all-personas)
+--persona <slug[,slug...]>            Sync specific public Crew persona(s) (repeatable/CSV; alias: --personas)
+--personas-only                       (install-personas.js) Skip CrewFlashMob itself; only sync personas
+--repos-dir <path>                    Directory for cloned public persona repos (env: CREW_PERSONAS_DIR)
+--status, --list                      (install-personas.js) Inspect local checkouts, versions, and registry status
 --harness <id[,id...]>                Limit install to specific harness(es) (repeatable/CSV; alias: --harnesses): claude, codex, copilot, grok, antigravity, gemini, pi, opencode, cursor
+--all-harnesses                       (install-personas.js) Sync all detected harnesses (default)
 --antigravity-mode=<skills|agents>    Antigravity billing mode (default: skills for 1x quota; env: CREW_ANTIGRAVITY_MODE=skills|agents)
 --antigravity-skills                  Shorthand for --antigravity-mode=skills (1x default)
 --antigravity-agents                  Shorthand for --antigravity-mode=agents (reversible rollback)
