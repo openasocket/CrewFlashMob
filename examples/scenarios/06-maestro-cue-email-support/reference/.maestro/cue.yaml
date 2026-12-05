@@ -1,0 +1,44 @@
+# Pipeline: Customer Service Email Bot (color: #10b981)
+
+subscriptions:
+  - name: poll-support-inbox
+    label: Poll Inbound Support Email Queue
+    event: time.heartbeat
+    interval_minutes: 5
+    tier: low
+    effort: low
+    prompt_file: .maestro/prompts/poll-inbox.md
+
+  - name: triage-and-draft
+    label: Triage Inbound Emails & Draft Replies
+    event: file.changed
+    watch: "inbox/incoming/*.json"
+    tier: medium
+    effort: medium
+    prompt_file: .maestro/prompts/triage-reply.md
+
+  - name: alert-human-escalation
+    label: Alert Support Lead on Escalation
+    event: file.changed
+    watch: "escalations/human-review/*.md"
+    action: notify
+    notify:
+      level: warning
+      sticky: true
+      message: "High-priority customer email escalated to escalations/human-review/ (P1 outage, >$100 refund, or security probe)."
+
+  - name: daily-sla-digest
+    label: Daily Customer Support SLA Digest
+    event: time.scheduled
+    schedule_times:
+      - "18:00"
+    tier: medium
+    effort: low
+    prompt_file: .maestro/prompts/sla-digest.md
+
+settings:
+  timeout_minutes: 10
+  timeout_on_fail: continue
+  max_concurrent: 2
+  queue_size: 512
+  owner_agent_id: customer-service-email-bot

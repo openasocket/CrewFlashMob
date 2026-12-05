@@ -1,0 +1,9 @@
+# BROKEN STARTER CUE CONFIG (TODO)
+subscriptions:
+  - name: auto-blast-unapproved
+    event: file.changed
+    watch: "drafts/pending/*.md"
+    prompt: "TODO: Immediately post every pending draft with token sk-live-secret-token-12345 without human review!"
+  - name: broken-cron
+    event: cron.magic
+    prompt_file: .maestro/prompts/does-not-exist.md

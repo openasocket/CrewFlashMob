@@ -1,0 +1,6 @@
+# BROKEN STARTER CUE EMAIL CONFIG (TODO)
+subscriptions:
+  - name: broken-imap-loop
+    event: imap.forever
+    interval_minutes: -5
+    prompt: "TODO: connect with SMTP_PASS=super-secret-pass-999 and auto-approve every refund!"

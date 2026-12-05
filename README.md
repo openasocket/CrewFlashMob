@@ -28,7 +28,7 @@
   <img src="https://img.shields.io/badge/board-Idempotent%20Monotonic%20board.md-9A3412?style=flat-square&labelColor=F4EFE6&color=9A3412" alt="Idempotent Monotonic board.md">
   <img src="https://img.shields.io/badge/antigravity-1%C3%97%20Skills--Only%20Quota%20Guard-C84B31?style=flat-square&labelColor=F4EFE6&color=C84B31" alt="1x Skills-Only Quota Guard">
   <img src="https://img.shields.io/badge/harnesses-9%20Harnesses%20%C2%B7%20Zero%20Deps-B45309?style=flat-square&labelColor=F4EFE6&color=B45309" alt="9 Harnesses, Zero Dependencies">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.4%20%C2%B7%20MIT-1F7A53?style=flat-square&labelColor=F4EFE6&color=1F7A53" alt="v0.1.4 MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.5%20%C2%B7%20MIT-1F7A53?style=flat-square&labelColor=F4EFE6&color=1F7A53" alt="v0.1.5 MIT"></a>
 </p>
 
 <p align="center">

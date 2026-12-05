@@ -4,7 +4,7 @@ node_modules/
 .crew/flashmob/
 .crew/scenario-04-rotation.json
 rustygraphify-out/
-.maestro/
+/.maestro/
 __pycache__/
 *.py[cod]
 .ai-audit/
