@@ -12,6 +12,8 @@ const {
   detectAvailableHarnesses,
   resolveHarnessSelection,
   buildE2ePrompt,
+  initSandboxGitRepo,
+  collectSandboxArtifactChanges,
 } = require('../lib/agent-runner');
 const { loadScenarios, runCli } = require('../scripts/run-scenarios');
 
@@ -179,6 +181,32 @@ console.log('[mock-claude] developed deliverables and posted verifier sign-off t
     assert.match(transcriptText, /\[mock-claude\] validated plan: product-page-privacy host: claude/);
     assert.match(diffText, /site\/index\.html/);
     assert.match(summaryText, /ALL PASSED/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('initSandboxGitRepo disables commit/tag signing so global gpgsign=true never hangs or fails baseline commit', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flashmob-git-gpgsign-'));
+  try {
+    const sandboxDir = path.join(tmpDir, 'sandbox');
+    fs.mkdirSync(sandboxDir, { recursive: true });
+    fs.writeFileSync(path.join(sandboxDir, 'starter.txt'), 'hello\n', 'utf8');
+
+    const hostileGitConfig = path.join(tmpDir, 'hostile.gitconfig');
+    fs.writeFileSync(
+      hostileGitConfig,
+      '[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n[gpg]\n\tprogram = /nonexistent/broken-signer\n',
+      'utf8'
+    );
+
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: hostileGitConfig };
+    const init = initSandboxGitRepo(sandboxDir, env);
+    assert.equal(init.initialized, true, `baseline commit must succeed despite global gpgsign: ${init.reason}`);
+
+    const changes = collectSandboxArtifactChanges(sandboxDir, env);
+    assert.equal(changes.gitTracked, true);
+    assert.equal(changes.all.length, 0, 'clean baseline sandbox must report zero uncommitted artifact changes');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
