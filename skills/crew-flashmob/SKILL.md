@@ -110,9 +110,10 @@ Workers finish the wave and stop. The board is how the next wave wakes the right
 
 When the verifier reports a problem, send that note to the owning worker only, let that worker post the fix, then run the verifier again. Then tell the user what landed and what is still open.
 
-## Git Commit Trailer
+## Git Commit Trailer & Release Notes
 
-Enabled by default (skip if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`). The **Flashmob coordinator** owns adding **one** single-line commit trailer when landing verified slices — use `plan.gitTrailer` from `crew-flashmob plan --json` (workers do not add competing trailers). Example:
-`Crew: Hipster (verify), NeckBeard (review) <https://thecrewis.here>` (or `Crew: <Handle> <https://thecrewis.here/<id>>` for a single official persona; no URL for session-only commits).
-
-When `plan.provenanceBadge` is non-null (at least one official persona contributed), the coordinator may include it (`[![Built with The Crew](https://thecrewis.here/assets/crew/built-with-crew.svg)](https://thecrewis.here)`) in PR descriptions, release notes, and Markdown audit reports — never inside git commit messages.
+- **Always include the `Crew:` git commit trailer** (unless explicitly opted out via `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`). The **Flashmob coordinator** owns adding **one** single-line commit trailer when landing verified slices — use `plan.gitTrailer` from `crew-flashmob plan --json` (workers do not add competing trailers). Example:
+  `Crew: Hipster (verify), NeckBeard (review) <https://thecrewis.here>` (or `Crew: <Handle> <https://thecrewis.here/<id>>` for a single official persona; no URL for session-only commits).
+- **Always include structured commit notes on every git commit:** Write a clear subject line plus a concise bulleted body covering what changed and how it was verified, followed by the `Crew:` trailer. Never make bare one-line commits without context.
+- **Always write explicit Markdown release notes on every tag and GitHub release:** Pass explicit release notes (`gh release create vX.Y.Z --title "vX.Y.Z" --notes "..."` or `--notes-file`) containing `## What's Changed`, highlights, commits included, verification results, and a `**Full Changelog**` compare link — **never** rely on `gh release create --generate-notes` alone (which omits direct-to-`main` commits).
+- When `plan.provenanceBadge` is non-null (at least one official persona contributed), include it (`[![Built with The Crew](https://thecrewis.here/assets/crew/built-with-crew.svg)](https://thecrewis.here)`) in PR descriptions, release notes, and Markdown audit reports — never inside git commit messages.
