@@ -1667,6 +1667,9 @@ function parseCliArgs(argv) {
     autoPull: true,
     linkBin: true,
     mirrorSkills: false,
+    withPersonas: false,
+    personas: [],
+    reposDir: null,
     help: false,
     antigravityMode: undefined,
     harnesses: [],
@@ -1678,6 +1681,7 @@ function parseCliArgs(argv) {
     else if (arg === '--no-pull') opts.autoPull = false;
     else if (arg === '--no-bin-link') opts.linkBin = false;
     else if (arg === '--mirror-skills') opts.mirrorSkills = true;
+    else if (arg === '--with-personas' || arg === '--all-personas') opts.withPersonas = true;
     else if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '--antigravity-skills') opts.antigravityMode = 'skills';
     else if (arg === '--antigravity-agents') opts.antigravityMode = 'agents';
@@ -1694,6 +1698,22 @@ function parseCliArgs(argv) {
       for (const h of parseHarnessValues(value, flagName)) {
         if (!opts.harnesses.includes(h)) opts.harnesses.push(h);
       }
+    } else if (arg === '--persona' || arg === '--personas' || arg.startsWith('--persona=') || arg.startsWith('--personas=')) {
+      const hasEq = arg.includes('=');
+      const flagName = hasEq ? arg.slice(0, arg.indexOf('=')) : arg;
+      const value = hasEq ? arg.slice(arg.indexOf('=') + 1) : argv[++i];
+      const { parsePersonaValues } = require('./install-personas');
+      for (const id of parsePersonaValues(value, flagName)) {
+        if (!opts.personas.includes(id)) opts.personas.push(id);
+      }
+      opts.withPersonas = true;
+    } else if (arg === '--repos-dir' || arg.startsWith('--repos-dir=')) {
+      const hasEq = arg.includes('=');
+      const value = hasEq ? arg.slice('--repos-dir='.length) : argv[++i];
+      if (typeof value !== 'string' || value.trim() === '') {
+        throw new Error('Missing value for --repos-dir');
+      }
+      opts.reposDir = path.resolve(value.trim());
     } else {
       throw new Error(`Unknown installer option: ${arg.slice(0, 80)}`);
     }
@@ -1707,6 +1727,9 @@ function formatUsage() {
     '',
     'Options:',
     '  --dry-run                           Preview actions without writing files',
+    '  --with-personas                     Also clone/update and sync all 15 public Crew personas (alias: --all-personas)',
+    '  --persona <slug[,slug...]>          Sync specific public Crew persona(s) alongside CrewFlashMob (implies --with-personas)',
+    '  --repos-dir <path>                  Directory for cloned public persona repos (used with --with-personas)',
     '  --harness <id[,id...]>              Limit install to selected harness(es) (repeatable/CSV; alias: --harnesses)',
     `                                      Allowed: ${SUPPORTED_HARNESS_LIST.join(', ')}`,
     '  --antigravity-mode=<skills|agents>  Antigravity mode: skills (1x default) or agents (reversible)',
@@ -1847,21 +1870,6 @@ function formatSyncReport(report) {
   return lines.join('\n');
 }
 
-if (require.main === module) {
-  try {
-    const cliOpts = parseCliArgs(process.argv.slice(2));
-    if (cliOpts.help) {
-      process.stdout.write(`${formatUsage()}\n`);
-      process.exit(0);
-    }
-    const report = syncAllHarnesses(cliOpts);
-    process.stdout.write(cliOpts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatSyncReport(report)}\n`);
-  } catch (err) {
-    process.stderr.write(`Error: ${err.message}\n`);
-    process.exit(1);
-  }
-}
-
 module.exports = {
   PLUGIN_ID,
   LEGACY_GHOST_ID,
@@ -1904,3 +1912,34 @@ module.exports = {
   loadAndValidatePersonaManifest,
   registerCrewPresence,
 };
+
+if (require.main === module) {
+  try {
+    const cliOpts = parseCliArgs(process.argv.slice(2));
+    if (cliOpts.help) {
+      process.stdout.write(`${formatUsage()}\n`);
+      process.exit(0);
+    }
+    if (cliOpts.withPersonas) {
+      const { installPersonas, formatInstallReport } = require('./install-personas');
+      const report = installPersonas({
+        dryRun: cliOpts.dryRun,
+        autoPull: cliOpts.autoPull,
+        linkBin: cliOpts.linkBin,
+        mirrorSkills: cliOpts.mirrorSkills,
+        antigravityMode: cliOpts.antigravityMode,
+        harnesses: cliOpts.harnesses,
+        personas: cliOpts.personas,
+        reposDir: cliOpts.reposDir,
+        includeFlashmob: true,
+      });
+      process.stdout.write(cliOpts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatInstallReport(report)}\n`);
+      process.exit(report.ok ? 0 : 1);
+    }
+    const report = syncAllHarnesses(cliOpts);
+    process.stdout.write(cliOpts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatSyncReport(report)}\n`);
+  } catch (err) {
+    process.stderr.write(`Error: ${err.message}\n`);
+    process.exit(1);
+  }
+}

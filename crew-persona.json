@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "flashmob",
   "handle": "CrewFlashMob",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "kind": "domaincraft",
   "squad": "governance",
   "pipelinePriority": 200,

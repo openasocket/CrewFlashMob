@@ -28,7 +28,7 @@
   <img src="https://img.shields.io/badge/board-Idempotent%20Monotonic%20board.md-9A3412?style=flat-square&labelColor=F4EFE6&color=9A3412" alt="Idempotent Monotonic board.md">
   <img src="https://img.shields.io/badge/antigravity-1%C3%97%20Skills--Only%20Quota%20Guard-C84B31?style=flat-square&labelColor=F4EFE6&color=C84B31" alt="1x Skills-Only Quota Guard">
   <img src="https://img.shields.io/badge/harnesses-9%20Harnesses%20%C2%B7%20Zero%20Deps-B45309?style=flat-square&labelColor=F4EFE6&color=B45309" alt="9 Harnesses, Zero Dependencies">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.7%20%C2%B7%20MIT-1F7A53?style=flat-square&labelColor=F4EFE6&color=1F7A53" alt="v0.1.7 MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.1.8%20%C2%B7%20MIT-1F7A53?style=flat-square&labelColor=F4EFE6&color=1F7A53" alt="v0.1.8 MIT"></a>
 </p>
 
 <p align="center">
@@ -67,8 +67,27 @@ If the full `crew` Rust CLI is also installed on `PATH`, the skills interoperate
 
 ## Quick Install (All Detected Local Harnesses)
 
+### Install CrewFlashMob + All 15 Public Crew Personas (Recommended)
+
+```bash
+git clone https://github.com/openasocket/CrewFlashMob.git && cd CrewFlashMob && node scripts/install-personas.js
+```
+
+Or pick specific personas/harnesses, check status, update everything, or preview first:
+
+```bash
+node scripts/install-personas.js --update --all-harnesses
+node scripts/install-personas.js --persona neckbeard,edgelord,tinfoil --harness claude,codex,antigravity
+node scripts/install-personas.js --status
+node scripts/install-personas.js --dry-run
+```
+
+### Install CrewFlashMob Only
+
 ```bash
 node scripts/install-all.js
+# Or include all 15 personas from install-all.js:
+node scripts/install-all.js --with-personas
 ```
 
 Dry-run first without writing anything:
