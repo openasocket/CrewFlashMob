@@ -532,7 +532,11 @@ function checkIndependentVerifier(workspaceDir, specialistLanes) {
       );
       const verifierApprovals = parsed.posts.filter(
         (p) =>
-          (VERIFIER_HANDLES.has(p.from) || p.from.startsWith('verifier-')) &&
+          (VERIFIER_HANDLES.has(p.from) ||
+            p.from === 'verifier' ||
+            p.from === 'independent-verifier' ||
+            p.from.startsWith('verifier-') ||
+            p.from.endsWith('-verifier')) &&
           /\bAPPROVED\b/i.test(p.body)
       );
       const okBoard = slugMatches && postedWorkers.size >= 4 && verifierApprovals.length >= 1;

@@ -1,29 +1,47 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * CrewFlashMob Scenario Validation & Live Agent Sandbox Runner.
+ * CrewFlashMob Real E2E Local-Agent Scenario Test Harness & Fixture Verifier.
  *
- * Validates the 3 real-world FlashMob scenarios showcased on https://thecrewis.here/flashmob/:
+ * Drives real local AI agent CLI harnesses (Codex, Claude Code, Gemini CLI,
+ * Grok CLI, Antigravity/agy, Cursor Agent, GitHub Copilot CLI, OpenCode, Pi)
+ * to build the 3 CrewFlashMob showcase scenarios FROM SCRATCH inside isolated
+ * sandboxes seeded strictly from `starter/` (never `reference/`), then grades
+ * the agent-produced artifacts deterministically and writes reviewable reports:
  *   1. 01-product-page-privacy    (RainMaker, StoryTeller, Hipster, RedLine + Verifier)
  *   2. 02-customer-feature-safely (PropellerHead, NeckBeard, Hipster, EdgeLord + Verifier)
  *   3. 03-boardroom-sales-pack    (PaceMaker, DealMaker, CloutChaser, MeasureUp + Verifier)
  *
  * Usage:
- *   node scripts/run-scenarios.js --list
- *   node scripts/run-scenarios.js --all [--report <file>] [--json]
- *   node scripts/run-scenarios.js --init <1|2|3|id|slug> --out <dir> [--force]
- *   node scripts/run-scenarios.js --verify <dir> --scenario <1|2|3|id|slug> [--report <file>|--no-report] [--json]
+ *   node scripts/run-scenarios.js --harnesses [--json]
+ *   node scripts/run-scenarios.js --e2e <1|2|3|all|slug> [--harness <auto|codex|claude|gemini|grok|antigravity|cursor|copilot|opencode|pi>] [--model <m>] [--effort <e>] [--timeout <sec>] [--out <dir>] [--dry-run] [--stream] [--cleanup] [--report <path>|--no-report] [--json]
+ *   node scripts/run-scenarios.js --list [--json]
+ *   node scripts/run-scenarios.js --fixtures [--report <file>] [--json]
+ *   node scripts/run-scenarios.js --init <1|2|3|slug> --out <dir> [--harness <id>] [--force]
+ *   node scripts/run-scenarios.js --verify <dir> --scenario <1|2|3|slug> [--report <file>|--no-report] [--json]
  */
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const { planFlashmob } = require('../lib/flashmob');
+const { planFlashmob, VALID_HOSTS } = require('../lib/flashmob');
 const {
   assertNotSymlinkIfExists,
   assertNoAncestorSymlinks,
   assertNoSymlinksInTree,
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
+const {
+  DEFAULT_TIMEOUT_MS,
+  validateSafeOptionString,
+  parseTimeoutSeconds,
+  detectAvailableHarnesses,
+  resolveHarnessList,
+  buildE2ePrompt,
+  initSandboxGitRepo,
+  collectSandboxArtifactChanges,
+  invokeLocalHarness,
+} = require('../lib/agent-runner');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SCENARIOS_DIR = path.join(REPO_ROOT, 'examples', 'scenarios');
@@ -68,6 +86,23 @@ function resolveScenario(scenarios, selector) {
         String(s.meta.slug || '').toLowerCase() === needle
     ) || null
   );
+}
+
+function resolveScenarioSelection(scenarios, selector) {
+  if (selector === undefined || selector === null || String(selector).trim() === '') {
+    return [];
+  }
+  const raw = String(selector).trim().toLowerCase();
+  if (raw === 'all') return [...scenarios];
+  const out = [];
+  for (const token of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+    const found = resolveScenario(scenarios, token);
+    if (!found) {
+      throw new Error(`Unknown scenario '${token}'. Use 1, 2, 3, all, or a scenario slug.`);
+    }
+    if (!out.includes(found)) out.push(found);
+  }
+  return out;
 }
 
 function normalizeLane(lane) {
@@ -140,7 +175,7 @@ function copyTreeNoSymlinks(srcDir, dstDir) {
   }
 }
 
-function initScenarioSandbox(scenario, outDir, { force = false } = {}) {
+function initScenarioSandbox(scenario, outDir, { force = false, host = null } = {}) {
   assertNoAncestorSymlinks(outDir, 'scenario output directory');
   const resolvedOut = path.resolve(outDir);
   const existing = assertNotSymlinkIfExists(resolvedOut, 'scenario output directory');
@@ -157,9 +192,15 @@ function initScenarioSandbox(scenario, outDir, { force = false } = {}) {
     assertNoSymlinksInTree(resolvedOut, 'scenario output directory');
   }
   fs.mkdirSync(resolvedOut, { recursive: true });
+  // Strictly copy starter/ only — NEVER reference/
   copyTreeNoSymlinks(scenario.starterDir, resolvedOut);
   writeAtomicNoFollow(path.join(resolvedOut, 'PROMPT.md'), fs.readFileSync(scenario.promptPath), 'PROMPT.md');
-  writeAtomicNoFollow(path.join(resolvedOut, 'plan.json'), fs.readFileSync(scenario.planPath), 'plan.json');
+
+  const planObj = { ...scenario.planRequest };
+  if (host && VALID_HOSTS.has(host)) {
+    planObj.host = host;
+  }
+  writeAtomicNoFollow(path.join(resolvedOut, 'plan.json'), `${JSON.stringify(planObj, null, 2)}\n`, 'plan.json');
   return resolvedOut;
 }
 
@@ -174,7 +215,12 @@ function writeReportSafe(rawReportPath, content) {
   return resolved;
 }
 
-function renderSingleMarkdownReport(result, workspaceDir) {
+function formatDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '0.0s';
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function renderSingleMarkdownReport(result, workspaceDir, e2eMeta = null) {
   const lines = [];
   const overall = result.passed ? 'PASS' : 'FAIL';
   lines.push(`# CrewFlashMob Verification Report — Scenario 0${result.number}: ${result.title}`);
@@ -184,6 +230,30 @@ function renderSingleMarkdownReport(result, workspaceDir) {
   lines.push(`- **Overall Result:** **${overall}** (${result.passedCount}/${result.totalCount} checks passed)`);
   lines.push(`- **Specialists:** ${result.agents.join(', ')} + Independent Read-Only Verifier`);
   lines.push('');
+
+  if (e2eMeta) {
+    lines.push('## Live Local Agent E2E Execution Metadata');
+    lines.push('');
+    lines.push(`- **Execution Mode:** Live from-scratch local agent run (seeded strictly from \`starter/\`; zero \`reference/\` access)`);
+    lines.push(`- **Local Agent Harness:** **${e2eMeta.harness.name}** (\`${e2eMeta.harness.id}\` · \`${e2eMeta.harness.binaryPath}\`${e2eMeta.model ? ` · model=\`${e2eMeta.model}\`` : ''})`);
+    lines.push(`- **Agent Exit / Duration:** exit=\`${e2eMeta.execution.exitCode}\`${e2eMeta.execution.timedOut ? ' (**TIMED OUT**)' : ''} · elapsed=\`${formatDuration(e2eMeta.execution.durationMs)}\``);
+    lines.push(`- **Pre-Run Baseline (\`starter/\`):** **${e2eMeta.baselineFailedAsExpected ? 'FAIL as expected' : 'UNEXPECTED PASS'}** (${e2eMeta.baseline.passedCount}/${e2eMeta.baseline.totalCount} checks)`);
+    lines.push(`- **Artifacts Developed From Scratch:** ${e2eMeta.artifacts.all.length} file(s) changed (${e2eMeta.artifacts.created.length} created, ${e2eMeta.artifacts.modified.length} modified)`);
+    lines.push(`- **Transcript:** \`${e2eMeta.execution.transcriptPath}\``);
+    if (e2eMeta.diffFile) {
+      lines.push(`- **Workspace Diff:** \`${e2eMeta.diffFile}\``);
+    }
+    lines.push('');
+    if (e2eMeta.artifacts.all.length > 0) {
+      lines.push('### Artifacts Developed From Scratch (`git status`)');
+      lines.push('');
+      for (const item of e2eMeta.artifacts.all) {
+        lines.push(`- \`${item.status}\` \`${item.path}\``);
+      }
+      lines.push('');
+    }
+  }
+
   lines.push('## Lane Summary');
   lines.push('');
   lines.push('| Specialist | Lane | Status | Checks |');
@@ -213,20 +283,78 @@ function renderSingleMarkdownReport(result, workspaceDir) {
   return `${lines.join('\n').trimEnd()}\n`;
 }
 
+function renderE2eSuiteMarkdownReport(e2eRuns) {
+  const lines = [];
+  const allOk = e2eRuns.every((r) => r.ok);
+  const totalPassed = e2eRuns.reduce((s, r) => s + r.result.passedCount, 0);
+  const totalChecks = e2eRuns.reduce((s, r) => s + r.result.totalCount, 0);
+
+  lines.push('# CrewFlashMob Live E2E Agent Scenario Summary Report');
+  lines.push('');
+  lines.push(
+    'Live end-to-end execution using real local AI agent harnesses developing all deliverables from scratch inside isolated `starter/` sandboxes (no `reference/` fixtures exposed).'
+  );
+  lines.push('');
+  lines.push(`- **Overall E2E Status:** **${allOk ? 'ALL PASSED' : 'FAILED'}** (${e2eRuns.filter((r) => r.ok).length}/${e2eRuns.length} runs passed, ${totalPassed}/${totalChecks} checks)`);
+  lines.push('');
+  lines.push('## Run Matrix');
+  lines.push('');
+  lines.push('| Scenario | Harness | Pre-Run Baseline | Agent Exit / Time | Artifacts Changed | Post-Run Score | Status |');
+  lines.push('| :--- | :--- | :---: | :---: | :---: | :---: | :---: |');
+  for (const run of e2eRuns) {
+    const baseStr = run.baselineFailedAsExpected
+      ? `FAIL (${run.baseline.passedCount}/${run.baseline.totalCount})`
+      : 'UNEXPECTED PASS';
+    const exitStr = `${run.execution.timedOut ? 'TIMEOUT' : `exit ${run.execution.exitCode}`} · ${formatDuration(run.execution.durationMs)}`;
+    const scoreStr = `${run.result.passedCount}/${run.result.totalCount}`;
+    lines.push(
+      `| **0${run.scenario.meta.number}. ${run.scenario.meta.title}** | ${run.harness.name} (\`${run.harness.id}\`) | ${baseStr} | ${exitStr} | ${run.artifacts.all.length} | ${scoreStr} | **${run.ok ? 'PASS' : 'FAIL'}** |`
+    );
+  }
+  lines.push('');
+
+  for (const run of e2eRuns) {
+    lines.push('---');
+    lines.push('');
+    lines.push(`## Scenario 0${run.scenario.meta.number}: ${run.scenario.meta.title} — ${run.harness.name} (\`${run.harness.id}\`)`);
+    lines.push('');
+    lines.push(`- **Sandbox:** \`${run.sandboxDir}\`${run.cleanedUp ? ' *(cleaned up)*' : ''}`);
+    lines.push(`- **Binary:** \`${run.harness.binaryPath}\``);
+    lines.push(`- **Transcript:** \`${run.execution.transcriptPath}\``);
+    if (run.diffFile) {
+      lines.push(`- **Diff:** \`${run.diffFile}\``);
+    }
+    if (run.artifacts.all.length > 0) {
+      lines.push(`- **Files Developed:** ${run.artifacts.all.map((a) => `\`${a.path}\``).join(', ')}`);
+    } else {
+      lines.push('- **Files Developed:** *(none — agent made 0 workspace changes)*');
+    }
+    lines.push('');
+    lines.push('| Specialist | Lane | Status | Checks |');
+    lines.push('| :--- | :--- | :---: | :---: |');
+    for (const lane of run.result.lanes) {
+      lines.push(`| **${lane.agent}** | \`${lane.lane}\` | ${lane.passed ? 'PASS' : 'FAIL'} | ${lane.passedCount}/${lane.totalCount} |`);
+    }
+    lines.push('');
+  }
+
+  return `${lines.join('\n').trimEnd()}\n`;
+}
+
 function renderSuiteMarkdownReport(suiteRuns) {
   const lines = [];
   const allOk = suiteRuns.every((r) => r.ok);
   const totalRefPassed = suiteRuns.reduce((s, r) => s + r.reference.passedCount, 0);
   const totalRefChecks = suiteRuns.reduce((s, r) => s + r.reference.totalCount, 0);
 
-  lines.push('# CrewFlashMob Scenario Validation Report');
+  lines.push('# CrewFlashMob Scenario Fixture Self-Test Report');
   lines.push('');
   lines.push(
-    'Automated end-to-end validation of the three real-world CrewFlashMob scenarios showcased on `https://thecrewis.here/flashmob/`.'
+    'Static fixture self-test validating `plan.json`, negative `starter/` controls, and positive `reference/` controls for the 3 showcase scenarios (no live LLM execution — use `node scripts/run-scenarios.js --e2e <1|2|3|all>` for live local-agent E2E runs).'
   );
   lines.push('');
-  lines.push(`- **Suite Status:** **${allOk ? 'ALL PASSED' : 'FAILED'}**`);
-  lines.push(`- **Reference Checks:** **${totalRefPassed}/${totalRefChecks}** passed across 3 scenarios`);
+  lines.push(`- **Fixture Self-Test Status:** **${allOk ? 'ALL PASSED' : 'FAILED'}**`);
+  lines.push(`- **Reference Controls:** **${totalRefPassed}/${totalRefChecks}** passed across 3 scenarios`);
   lines.push(
     '- **Negative Controls:** Every `starter/` fixture is verified to fail all 5 lanes (confirming checks catch real defects)'
   );
@@ -249,7 +377,7 @@ function renderSuiteMarkdownReport(suiteRuns) {
   lines.push('');
 
   for (const run of suiteRuns) {
-    lines.push(`---`);
+    lines.push('---');
     lines.push('');
     lines.push(`## Scenario 0${run.scenario.meta.number}: ${run.scenario.meta.title}`);
     lines.push('');
@@ -324,15 +452,149 @@ async function runFullSuite(scenarios) {
   return runs;
 }
 
+async function runLiveE2eScenario({
+  scenario,
+  harness,
+  sandboxDir,
+  force = false,
+  dryRun = false,
+  timeoutSec = DEFAULT_TIMEOUT_MS / 1000,
+  model = null,
+  effort = null,
+  env = process.env,
+  streamOutput = false,
+  cleanup = false,
+  createdTempRoot = false,
+  writeReport = true,
+  reportPath = null,
+  io = { stdout: process.stdout, stderr: process.stderr },
+}) {
+  const resolvedSandbox = initScenarioSandbox(scenario, sandboxDir, { force, host: harness.id });
+  const artifactsDir = path.join(resolvedSandbox, '.e2e-artifacts');
+  fs.mkdirSync(artifactsDir, { recursive: true });
+
+  // 1. Validate plan.json for this harness and record clean git baseline
+  const sandboxPlan = JSON.parse(fs.readFileSync(path.join(resolvedSandbox, 'plan.json'), 'utf8'));
+  const planned = planFlashmob(sandboxPlan);
+  const gitInit = initSandboxGitRepo(resolvedSandbox, env);
+
+  // 2. Pre-run negative baseline verification (must fail before agent develops artifacts)
+  const baselineRaw = await scenario.verifyWorkspace(resolvedSandbox);
+  const baseline = normalizeResult(scenario, baselineRaw);
+  const baselineFailedAsExpected = !baseline.passed && baseline.lanes.every((l) => !l.passed);
+
+  // 3. Build zero-leakage E2E prompt and save to .e2e-artifacts/prompt.txt
+  const prompt = buildE2ePrompt(scenario, harness.id, resolvedSandbox);
+  const promptFile = path.join(artifactsDir, 'prompt.txt');
+  writeAtomicNoFollow(promptFile, prompt, 'E2E prompt file');
+
+  if (dryRun) {
+    return {
+      scenario,
+      harness,
+      sandboxDir: resolvedSandbox,
+      cleanedUp: false,
+      dryRun: true,
+      ok: baselineFailedAsExpected,
+      baseline,
+      baselineFailedAsExpected,
+      promptFile,
+      execution: null,
+      artifacts: { gitTracked: gitInit.initialized, created: [], modified: [], deleted: [], all: [], diffText: '' },
+      diffFile: null,
+      result: baseline,
+      reportFile: null,
+    };
+  }
+
+  // 4. Spawn the real local agent harness non-interactively
+  const execution = await invokeLocalHarness({
+    harnessId: harness.id,
+    binaryPath: harness.binaryPath,
+    prompt,
+    cwd: resolvedSandbox,
+    artifactsDir,
+    timeoutMs: timeoutSec * 1000,
+    model,
+    effort,
+    env,
+    streamTo: streamOutput ? io.stdout : null,
+  });
+
+  // 5. Capture actual workspace diff & artifacts developed from scratch, then grade deterministically
+  const artifacts = collectSandboxArtifactChanges(resolvedSandbox, env);
+  const diffFile = path.join(artifactsDir, 'workspace.diff');
+  writeAtomicNoFollow(diffFile, artifacts.diffText, 'E2E workspace diff');
+
+  const postRaw = await scenario.verifyWorkspace(resolvedSandbox);
+  const result = normalizeResult(scenario, postRaw);
+
+  const ok =
+    baselineFailedAsExpected &&
+    !execution.timedOut &&
+    execution.exitCode === 0 &&
+    artifacts.all.length > 0 &&
+    result.passed;
+
+  const e2eMeta = {
+    harness,
+    model,
+    planHost: planned.host,
+    gitInit,
+    baseline,
+    baselineFailedAsExpected,
+    execution,
+    artifacts,
+    diffFile,
+  };
+
+  let writtenReport = null;
+  if (writeReport) {
+    const targetReport = reportPath || path.join(resolvedSandbox, 'VERIFICATION_REPORT.md');
+    writtenReport = writeReportSafe(targetReport, renderSingleMarkdownReport(result, resolvedSandbox, e2eMeta));
+  }
+
+  let cleanedUp = false;
+  if (cleanup && createdTempRoot) {
+    fs.rmSync(resolvedSandbox, { recursive: true, force: true });
+    cleanedUp = true;
+  }
+
+  return {
+    scenario,
+    harness,
+    sandboxDir: resolvedSandbox,
+    cleanedUp,
+    dryRun: false,
+    ok,
+    baseline,
+    baselineFailedAsExpected,
+    promptFile,
+    execution,
+    artifacts,
+    diffFile,
+    result,
+    reportFile: writtenReport,
+  };
+}
+
 function parseArgs(argv) {
   const opts = {
-    mode: 'all',
+    mode: 'fixtures',
     scenario: null,
+    harnessRaw: 'auto',
+    harnessBin: null,
+    model: null,
+    effort: null,
+    timeoutSec: DEFAULT_TIMEOUT_MS / 1000,
     outDir: null,
     verifyDir: null,
     reportPath: null,
     noReport: false,
+    dryRun: false,
     force: false,
+    stream: false,
+    cleanup: false,
     json: false,
     help: false,
   };
@@ -350,8 +612,43 @@ function parseArgs(argv) {
       opts.help = true;
     } else if (arg === '--list') {
       opts.mode = 'list';
-    } else if (arg === '--all') {
-      opts.mode = 'all';
+    } else if (arg === '--harnesses' || arg === '--list-harnesses') {
+      opts.mode = 'harnesses';
+    } else if (arg === '--fixtures' || arg === '--all') {
+      opts.mode = 'fixtures';
+    } else if (arg === '--e2e' || arg === '--run') {
+      opts.mode = 'e2e';
+      opts.scenario = requireValue(arg, i);
+      i += 1;
+    } else if (arg.startsWith('--e2e=')) {
+      opts.mode = 'e2e';
+      opts.scenario = arg.slice('--e2e='.length);
+    } else if (arg.startsWith('--run=')) {
+      opts.mode = 'e2e';
+      opts.scenario = arg.slice('--run='.length);
+    } else if (arg === '--harness') {
+      opts.harnessRaw = requireValue(arg, i);
+      i += 1;
+    } else if (arg.startsWith('--harness=')) {
+      opts.harnessRaw = arg.slice('--harness='.length);
+    } else if (arg === '--harness-bin') {
+      opts.harnessBin = requireValue(arg, i);
+      i += 1;
+    } else if (arg === '--model') {
+      opts.model = validateSafeOptionString(requireValue(arg, i), '--model');
+      i += 1;
+    } else if (arg === '--effort') {
+      opts.effort = validateSafeOptionString(requireValue(arg, i), '--effort', 32);
+      i += 1;
+    } else if (arg === '--timeout') {
+      opts.timeoutSec = parseTimeoutSeconds(requireValue(arg, i));
+      i += 1;
+    } else if (arg === '--dry-run') {
+      opts.dryRun = true;
+    } else if (arg === '--stream') {
+      opts.stream = true;
+    } else if (arg === '--cleanup') {
+      opts.cleanup = true;
     } else if (arg === '--json') {
       opts.json = true;
     } else if (arg === '--force') {
@@ -385,19 +682,29 @@ function parseArgs(argv) {
 function printUsage(stream = process.stdout) {
   stream.write(
     [
-      'CrewFlashMob Scenario Validation & Sandbox Runner',
+      'CrewFlashMob Real E2E Local-Agent Scenario Test Harness',
       '',
       'Usage:',
-      '  node scripts/run-scenarios.js --list',
-      '  node scripts/run-scenarios.js --all [--report <path>] [--json]',
-      '  node scripts/run-scenarios.js --init <1|2|3|slug> --out <dir> [--force]',
+      '  # Live E2E runs (drives real local AI agent harnesses from scratch in clean starter/ sandboxes):',
+      '  node scripts/run-scenarios.js --harnesses [--json]',
+      '  node scripts/run-scenarios.js --e2e <1|2|3|all|slug> [--harness <auto|codex|claude|gemini|grok|antigravity|cursor|copilot|opencode|pi>] [--model <m>] [--effort <e>] [--timeout <sec>] [--out <dir>] [--dry-run] [--stream] [--cleanup] [--report <path>|--no-report] [--json]',
+      '',
+      '  # Static fixture self-tests & manual sandbox helpers:',
+      '  node scripts/run-scenarios.js --list [--json]',
+      '  node scripts/run-scenarios.js --fixtures [--report <path>] [--json]',
+      '  node scripts/run-scenarios.js --init <1|2|3|slug> --out <dir> [--harness <id>] [--force]',
       '  node scripts/run-scenarios.js --verify <dir> --scenario <1|2|3|slug> [--report <path>|--no-report] [--json]',
       '',
     ].join('\n')
   );
 }
 
-async function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout, stderr: process.stderr }) {
+async function runCli(
+  argv = process.argv.slice(2),
+  io = { stdout: process.stdout, stderr: process.stderr },
+  envOverride = null
+) {
+  const env = envOverride || (io && io.env) || process.env;
   let opts;
   try {
     opts = parseArgs(argv);
@@ -409,6 +716,21 @@ async function runCli(argv = process.argv.slice(2), io = { stdout: process.stdou
 
   if (opts.help) {
     printUsage(io.stdout);
+    return 0;
+  }
+
+  if (opts.mode === 'harnesses') {
+    const detected = detectAvailableHarnesses(env);
+    if (opts.json) {
+      io.stdout.write(`${JSON.stringify({ harnesses: detected }, null, 2)}\n`);
+      return 0;
+    }
+    io.stdout.write('Detected Local Agent CLI Harnesses (for --e2e live runs):\n\n');
+    for (const h of detected) {
+      const icon = h.available ? '✓' : '○';
+      io.stdout.write(`  ${icon} ${h.name.padEnd(24)} (${h.id.padEnd(11)}) : ${h.available ? h.binaryPath : `not found (${h.binary})`}\n`);
+    }
+    io.stdout.write('\nRun a real from-scratch E2E scenario:\n  node scripts/run-scenarios.js --e2e 1 --harness auto --stream\n');
     return 0;
   }
 
@@ -428,6 +750,165 @@ async function runCli(argv = process.argv.slice(2), io = { stdout: process.stdou
     return 0;
   }
 
+  if (opts.mode === 'e2e') {
+    let selectedScenarios;
+    let targetHarnesses;
+    try {
+      selectedScenarios = resolveScenarioSelection(scenarios, opts.scenario);
+      if (selectedScenarios.length === 0) {
+        throw new Error('--e2e requires a scenario selector (1, 2, 3, all, or slug)');
+      }
+      targetHarnesses = resolveHarnessList(opts.harnessRaw, env, { harnessBin: opts.harnessBin });
+    } catch (err) {
+      io.stderr.write(`Error: ${err.message}\n`);
+      return 1;
+    }
+
+    const createdTempRoot = !opts.outDir;
+    const outRoot = opts.outDir
+      ? path.resolve(opts.outDir)
+      : fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flashmob-e2e-'));
+    assertNoAncestorSymlinks(outRoot, 'E2E output root directory');
+    fs.mkdirSync(outRoot, { recursive: true });
+
+    const multiHarness = targetHarnesses.length > 1;
+    const e2eRuns = [];
+    for (const scenario of selectedScenarios) {
+      for (const harness of targetHarnesses) {
+        const subName = multiHarness ? `${scenario.id}-${harness.id}` : scenario.id;
+        const sandboxDir = path.join(outRoot, subName);
+        if (!opts.json) {
+          io.stdout.write(
+            `\n==> [${opts.dryRun ? 'DRY-RUN' : 'E2E'}] Scenario 0${scenario.meta.number} (${scenario.meta.title}) via ${harness.name} (${harness.id}: ${harness.binaryPath})\n`
+          );
+          if (!opts.dryRun) {
+            io.stdout.write('    Seeding clean starter/ sandbox and running live local agent from scratch...\n');
+          }
+        }
+        try {
+          const run = await runLiveE2eScenario({
+            scenario,
+            harness,
+            sandboxDir,
+            force: opts.force || createdTempRoot,
+            dryRun: opts.dryRun,
+            timeoutSec: opts.timeoutSec,
+            model: opts.model,
+            effort: opts.effort,
+            env,
+            streamOutput: opts.stream && !opts.json,
+            cleanup: opts.cleanup,
+            createdTempRoot,
+            writeReport: !opts.noReport,
+            reportPath:
+              selectedScenarios.length === 1 && targetHarnesses.length === 1 && opts.reportPath
+                ? opts.reportPath
+                : null,
+            io,
+          });
+          e2eRuns.push(run);
+        } catch (err) {
+          io.stderr.write(`Error running E2E (${scenario.id} / ${harness.id}): ${err.message}\n`);
+          return 1;
+        }
+      }
+    }
+
+    let summaryReportFile = null;
+    if (!opts.noReport && !opts.dryRun) {
+      try {
+        const targetSummary = opts.reportPath || path.join(outRoot, 'E2E_SUMMARY_REPORT.md');
+        summaryReportFile = writeReportSafe(targetSummary, renderE2eSuiteMarkdownReport(e2eRuns));
+      } catch (err) {
+        io.stderr.write(`Error: ${err.message}\n`);
+        return 1;
+      }
+    }
+
+    const allOk = e2eRuns.every((r) => r.ok);
+
+    if (opts.json) {
+      io.stdout.write(
+        `${JSON.stringify(
+          {
+            mode: 'e2e',
+            dryRun: opts.dryRun,
+            ok: allOk,
+            outRoot,
+            summaryReportFile,
+            runs: e2eRuns.map((r) => ({
+              scenarioId: r.scenario.id,
+              title: r.scenario.meta.title,
+              harness: r.harness,
+              sandboxDir: r.sandboxDir,
+              cleanedUp: r.cleanedUp,
+              dryRun: r.dryRun,
+              ok: r.ok,
+              baselineFailedAsExpected: r.baselineFailedAsExpected,
+              baseline: {
+                passed: r.baseline.passed,
+                passedCount: r.baseline.passedCount,
+                totalCount: r.baseline.totalCount,
+              },
+              execution: r.execution,
+              artifacts: {
+                gitTracked: r.artifacts.gitTracked,
+                created: r.artifacts.created,
+                modified: r.artifacts.modified,
+                deleted: r.artifacts.deleted,
+                all: r.artifacts.all,
+              },
+              diffFile: r.diffFile,
+              result: r.result,
+              reportFile: r.reportFile,
+            })),
+          },
+          null,
+          2
+        )}\n`
+      );
+    } else if (opts.dryRun) {
+      for (const r of e2eRuns) {
+        io.stdout.write(
+          `[DRY-RUN] Scenario 0${r.scenario.meta.number} ready in ${r.sandboxDir}\n` +
+            `          Prompt:   ${r.promptFile}\n` +
+            `          Baseline: ${r.baselineFailedAsExpected ? 'FAIL as expected' : 'UNEXPECTED PASS'} (${r.baseline.passedCount}/${r.baseline.totalCount})\n`
+        );
+      }
+    } else {
+      io.stdout.write('\nCrewFlashMob Live E2E Scenario Results\n');
+      io.stdout.write('======================================\n\n');
+      for (const r of e2eRuns) {
+        io.stdout.write(
+          `[${r.ok ? 'PASS' : 'FAIL'}] ${r.result.passedCount}/${r.result.totalCount} checks — Scenario 0${r.scenario.meta.number}: ${r.scenario.meta.title} (${r.harness.name})\n`
+        );
+        io.stdout.write(`       Sandbox:   ${r.sandboxDir}${r.cleanedUp ? ' (cleaned up)' : ''}\n`);
+        io.stdout.write(
+          `       Baseline:  ${r.baselineFailedAsExpected ? 'FAIL as expected' : 'UNEXPECTED PASS'} (${r.baseline.passedCount}/${r.baseline.totalCount})\n`
+        );
+        io.stdout.write(
+          `       Agent:     exit=${r.execution.exitCode}${r.execution.timedOut ? ' TIMED OUT' : ''} · ${formatDuration(r.execution.durationMs)} · ${r.artifacts.all.length} file(s) developed from scratch\n`
+        );
+        for (const lane of r.result.lanes) {
+          io.stdout.write(`         - ${lane.agent} (${lane.lane}): ${lane.passed ? 'PASS' : 'FAIL'} ${lane.passedCount}/${lane.totalCount}\n`);
+          if (!lane.passed) {
+            for (const c of lane.checks.filter((x) => !x.passed)) {
+              io.stdout.write(`             ✗ ${c.label}${c.evidence ? ` (${c.evidence})` : ''}\n`);
+            }
+          }
+        }
+        io.stdout.write(`       Transcript:${r.execution.transcriptPath}\n`);
+        if (r.diffFile) io.stdout.write(`       Diff:      ${r.diffFile}\n`);
+        if (r.reportFile) io.stdout.write(`       Report:    ${r.reportFile}\n`);
+        io.stdout.write('\n');
+      }
+      if (summaryReportFile) {
+        io.stdout.write(`Combined E2E summary report written to: ${summaryReportFile}\n`);
+      }
+    }
+    return allOk ? 0 : 1;
+  }
+
   if (opts.mode === 'init') {
     const scenario = resolveScenario(scenarios, opts.scenario);
     if (!scenario) {
@@ -439,12 +920,15 @@ async function runCli(argv = process.argv.slice(2), io = { stdout: process.stdou
       return 1;
     }
     try {
-      const target = initScenarioSandbox(scenario, opts.outDir, { force: opts.force });
+      const explicitHost = opts.harnessRaw && opts.harnessRaw !== 'auto' ? opts.harnessRaw : null;
+      const target = initScenarioSandbox(scenario, opts.outDir, { force: opts.force, host: explicitHost });
       io.stdout.write(`Initialized Scenario 0${scenario.meta.number} (${scenario.meta.title}) in:\n  ${target}\n\n`);
       io.stdout.write('Next steps:\n');
-      io.stdout.write(`  1. Open ${path.join(target, 'PROMPT.md')} and paste the /crew-flashmob prompt into your AI tool.\n`);
       io.stdout.write(
-        `  2. After the agents finish, verify and review their output with:\n     node scripts/run-scenarios.js --verify "${target}" --scenario ${scenario.meta.number}\n`
+        `  - Run live end-to-end automatically with a local agent harness:\n     node scripts/run-scenarios.js --e2e ${scenario.meta.number} --harness auto --stream\n`
+      );
+      io.stdout.write(
+        `  - Or run manually inside ${target} using PROMPT.md and verify with:\n     node scripts/run-scenarios.js --verify "${target}" --scenario ${scenario.meta.number}\n`
       );
       return 0;
     } catch (err) {
@@ -456,7 +940,7 @@ async function runCli(argv = process.argv.slice(2), io = { stdout: process.stdou
   if (opts.mode === 'verify') {
     const scenario = resolveScenario(scenarios, opts.scenario);
     if (!scenario) {
-      io.stderr.write(`Error: --verify requires --scenario <1|2|3|slug>.\n`);
+      io.stderr.write('Error: --verify requires --scenario <1|2|3|slug>.\n');
       return 1;
     }
     if (!opts.verifyDir) {
@@ -516,7 +1000,7 @@ async function runCli(argv = process.argv.slice(2), io = { stdout: process.stdou
     return result.passed ? 0 : 1;
   }
 
-  // Default: --all
+  // Static fixture self-test (--fixtures / --all)
   const runs = await runFullSuite(scenarios);
   const allOk = runs.every((r) => r.ok);
 
@@ -534,6 +1018,7 @@ async function runCli(argv = process.argv.slice(2), io = { stdout: process.stdou
     io.stdout.write(
       `${JSON.stringify(
         {
+          mode: 'fixtures',
           ok: allOk,
           reportFile: writtenReport,
           scenarios: runs.map((r) => ({
@@ -555,8 +1040,8 @@ async function runCli(argv = process.argv.slice(2), io = { stdout: process.stdou
       )}\n`
     );
   } else {
-    io.stdout.write('\nCrewFlashMob Scenario Validation Suite\n');
-    io.stdout.write('======================================\n\n');
+    io.stdout.write('\nCrewFlashMob Scenario Fixture Self-Test (Static Starter/Reference Controls)\n');
+    io.stdout.write('=========================================================================\n\n');
     for (const run of runs) {
       io.stdout.write(
         `[${run.ok ? 'PASS' : 'FAIL'}] Scenario 0${run.scenario.meta.number}: ${run.scenario.meta.title} (${run.scenario.id})\n`
@@ -578,7 +1063,10 @@ async function runCli(argv = process.argv.slice(2), io = { stdout: process.stdou
     const totalRefPassed = runs.reduce((s, r) => s + r.reference.passedCount, 0);
     const totalRefChecks = runs.reduce((s, r) => s + r.reference.totalCount, 0);
     io.stdout.write(
-      `Summary: ${allOk ? 'ALL 3 SCENARIOS VERIFIED' : 'SCENARIO VALIDATION FAILED'} (${totalRefPassed}/${totalRefChecks} reference checks passed)\n`
+      `Summary: ${allOk ? 'ALL 3 FIXTURE CONTROLS VERIFIED' : 'FIXTURE SELF-TEST FAILED'} (${totalRefPassed}/${totalRefChecks} reference checks passed)\n`
+    );
+    io.stdout.write(
+      'Note: This validates static starter/reference fixtures only. For live from-scratch local agent E2E runs:\n  node scripts/run-scenarios.js --e2e <1|2|3|all> --harness auto --stream\n'
     );
     if (writtenReport) {
       io.stdout.write(`Reviewable Markdown report written to: ${writtenReport}\n`);
@@ -601,9 +1089,13 @@ module.exports = {
   SCENARIO_IDS,
   loadScenarios,
   resolveScenario,
+  resolveScenarioSelection,
   initScenarioSandbox,
   runFullSuite,
+  runLiveE2eScenario,
   renderSingleMarkdownReport,
+  renderE2eSuiteMarkdownReport,
   renderSuiteMarkdownReport,
+  parseArgs,
   runCli,
 };

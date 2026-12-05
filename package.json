@@ -37,8 +37,14 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "scenarios:list": "node scripts/run-scenarios.js --list",
-    "scenarios:test": "node scripts/run-scenarios.js --all",
-    "scenarios:report": "node scripts/run-scenarios.js --all --report examples/scenarios/VERIFICATION_REPORT.md",
+    "scenarios:harnesses": "node scripts/run-scenarios.js --harnesses",
+    "scenarios:e2e": "node scripts/run-scenarios.js --e2e all --harness auto --stream",
+    "scenarios:e2e:1": "node scripts/run-scenarios.js --e2e 1 --harness auto --stream",
+    "scenarios:e2e:2": "node scripts/run-scenarios.js --e2e 2 --harness auto --stream",
+    "scenarios:e2e:3": "node scripts/run-scenarios.js --e2e 3 --harness auto --stream",
+    "scenarios:fixtures": "node scripts/run-scenarios.js --fixtures",
+    "scenarios:test": "node scripts/run-scenarios.js --fixtures",
+    "scenarios:report": "node scripts/run-scenarios.js --fixtures --report examples/scenarios/VERIFICATION_REPORT.md",
     "install:all": "node scripts/install-all.js",
     "install:dry-run": "node scripts/install-all.js --dry-run",
     "assets:build": "python3 scripts/build-assets.py"
