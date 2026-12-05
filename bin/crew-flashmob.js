@@ -9,6 +9,8 @@
  *   crew-flashmob mob plan [options]                    Alias for `plan`.
  *   crew-flashmob semantic-check [--cwd <d>] [--graph <p>] [--out <p>] [--json]
  *                                                       Check cross-slice coupling for a plan or request on stdin.
+ *   crew-flashmob verify-diff --handle <m|all> [--base <ref>] [--cwd <d>] [--plan <p>] [--json]
+ *                                                       Audit git diff ownership & read-only verifier guarantee.
  *   crew-flashmob harness [--json]                      Detect active runtime harness & provider policy.
  *   crew-flashmob board validate --file <path>          Validate a `.crew/flashmob/<name>/board.md` file.
  *   crew-flashmob board post --file <path> --flashmob <slug> --number <n> --from <h> --to <h> [--body <text>]
@@ -31,6 +33,10 @@ const {
   checkSemanticOverlap,
 } = require('../lib/semantic-overlap');
 const {
+  MAX_SLICE_AUDIT_OUTPUT_BYTES,
+  auditSliceChanges,
+} = require('../lib/slice-audit');
+const {
   assertNotSymlinkIfExists,
   assertNoAncestorSymlinks,
   readRegularFileBounded,
@@ -41,6 +47,7 @@ const {
 
 const MAX_STDIN_BYTES = 256 * 1024;
 const MAX_BOARD_BYTES = 512 * 1024;
+const MAX_PLAN_BYTES = 512 * 1024;
 const MAX_DESCRIPTOR_BYTES = 32 * 1024;
 const STDIN_CHUNK_BYTES = 16 * 1024;
 const STDIN_EAGAIN_WAIT_MS = 10;
@@ -248,14 +255,39 @@ function formatSemanticReportHuman(report) {
   return lines.join('\n');
 }
 
-function resolvePlanFromSemanticInput(parsed, env) {
+function formatSliceAuditHuman(verdict) {
+  const status = verdict.ok ? 'PASS' : 'FAIL';
+  const mode = verdict.writesAllowed ? 'write' : 'read-only';
+  const headerParts = [
+    `handle=${verdict.handle}`,
+    `mode=${mode}`,
+    `checked=${verdict.checkedCount}`,
+    `violations=${verdict.violationCount}`,
+  ];
+  if (verdict.truncated) {
+    headerParts.push(`shown=${Array.isArray(verdict.violations) ? verdict.violations.length : 0}`);
+    headerParts.push(`omitted=${verdict.omittedCount}`);
+  }
+  const lines = [`Slice Audit ${status}: (${headerParts.join(', ')})`];
+  const violations = Array.isArray(verdict.violations) ? verdict.violations : [];
+  for (const v of violations) {
+    const owner = v.ownerHandle ? ` owner=@${v.ownerHandle}` : '';
+    lines.push(`  - [${v.kind}] ${v.path}${owner}: ${v.reason}`);
+  }
+  if (verdict.truncated && verdict.omittedCount > 0) {
+    lines.push(`  ... (+${verdict.omittedCount} omitted to stay within 8 KiB cap)`);
+  }
+  return lines.join('\n');
+}
+
+function resolvePlanInput(parsed, env, sourceLabel = 'stdin') {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Invalid input on stdin: expected a validated flashmob plan or FlashmobRequest object');
+    throw new Error(`Invalid input on ${sourceLabel}: expected a validated flashmob plan or FlashmobRequest object`);
   }
   const hasMembers = parsed.members !== undefined;
   const hasSlices = parsed.slices !== undefined;
   if (hasMembers && hasSlices) {
-    throw new Error('Invalid input on stdin: provide either a validated plan (members) or a FlashmobRequest (slices), not both');
+    throw new Error(`Invalid input on ${sourceLabel}: provide either a validated plan (members) or a FlashmobRequest (slices), not both`);
   }
   if (hasSlices) {
     let req = parsed;
@@ -284,6 +316,9 @@ function resolvePlanFromSemanticInput(parsed, env) {
         throw new Error(`Invalid flashmob plan: duplicate member handle '${member.handle}'`);
       }
       seenHandles.add(member.handle);
+      if (member.writes !== undefined && typeof member.writes !== 'boolean') {
+        throw new Error(`Invalid flashmob plan: member '${member.handle}' writes must be a boolean`);
+      }
       if (member.owns !== undefined) {
         if (!Array.isArray(member.owns)) {
           throw new Error(`Invalid flashmob plan: member '${member.handle}' owns must be an array`);
@@ -297,7 +332,7 @@ function resolvePlanFromSemanticInput(parsed, env) {
     }
     return parsed;
   }
-  throw new Error('Invalid input on stdin: expected a validated flashmob plan (members) or FlashmobRequest (slices)');
+  throw new Error(`Invalid input on ${sourceLabel}: expected a validated flashmob plan (members) or FlashmobRequest (slices)`);
 }
 
 function formatPlanHuman(plan) {
@@ -331,6 +366,8 @@ function formatUsage() {
     '  mob plan [options]           Alias for `plan`',
     '  semantic-check [--cwd <d>] [--graph <p>] [--out <p>] [--json]',
     '                               Check cross-slice coupling for a plan or request on stdin (<= 8 KiB)',
+    '  verify-diff --handle <m|all> [--base <ref>] [--cwd <d>] [--plan <p>] [--json]',
+    '                               Audit git diff ownership & read-only verifier guarantee (<= 8 KiB)',
     '  harness [--json]             Detect active runtime harness and provider optimization policy',
     '  board validate --file <p>    Validate a closed-marker Crew flashmob board file',
     '  board post --file <p> --flashmob <slug> --number <n> --from <h> --to <h> [--body <text>]',
@@ -531,7 +568,7 @@ function runCli(argv, io = {}) {
     } catch (err) {
       throw new Error(`Invalid JSON on stdin: ${err.message}`);
     }
-    const plan = resolvePlanFromSemanticInput(parsed, env);
+    const plan = resolvePlanInput(parsed, env, 'stdin');
     const report = checkSemanticOverlap(plan, {
       cwd,
       graphPath,
@@ -542,6 +579,63 @@ function runCli(argv, io = {}) {
       ok: true,
       stdout: asJson ? `${JSON.stringify(report)}\n` : `${formatSemanticReportHuman(report)}\n`,
       data: report,
+    };
+  }
+
+  if (cmd === 'verify-diff') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'verify-diff',
+      booleans: ['--json'],
+      values: ['--handle', '--base', '--cwd', '--plan'],
+    });
+    const asJson = flags.has('--json');
+    const handle = flags.get('--handle');
+    if (!handle) {
+      throw new Error('Missing required --handle <member|all>');
+    }
+    const baseRef = flags.get('--base');
+    const cwd = flags.get('--cwd') || process.cwd();
+    const planPath = flags.get('--plan');
+
+    let raw;
+    const sourceLabel = planPath !== undefined ? '--plan' : 'stdin';
+    if (planPath !== undefined) {
+      if (typeof planPath !== 'string' || !planPath.trim() || planPath.includes('\0')) {
+        throw new Error('Invalid --plan path');
+      }
+      const rawPlanTarget = path.isAbsolute(planPath)
+        ? planPath
+        : `${path.resolve(cwd)}${path.sep}${planPath}`;
+      assertNoAncestorSymlinks(rawPlanTarget, 'plan file');
+      const resolvedPlanPath = path.resolve(rawPlanTarget);
+      raw = readRegularFileBounded(resolvedPlanPath, MAX_PLAN_BYTES, 'plan file');
+    } else {
+      raw = readStdin();
+      if (Buffer.byteLength(raw, 'utf8') > MAX_STDIN_BYTES) {
+        throw new Error(`Input exceeds ${MAX_STDIN_BYTES} byte limit`);
+      }
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      throw new Error(`Invalid JSON on ${sourceLabel}: ${err.message}`);
+    }
+    const plan = resolvePlanInput(parsed, env, sourceLabel);
+    const verdict = auditSliceChanges({
+      plan,
+      handle,
+      repoRoot: cwd,
+      baseRef,
+      maxBytes: asJson ? MAX_SLICE_AUDIT_OUTPUT_BYTES - 1 : MAX_SLICE_AUDIT_OUTPUT_BYTES,
+      env,
+    });
+    return {
+      ok: verdict.ok,
+      exitCode: verdict.ok ? 0 : 1,
+      stdout: asJson ? `${JSON.stringify(verdict)}\n` : `${formatSliceAuditHuman(verdict)}\n`,
+      data: verdict,
     };
   }
 
@@ -656,7 +750,12 @@ function runCli(argv, io = {}) {
 if (require.main === module) {
   try {
     const res = runCli(process.argv.slice(2));
-    process.stdout.write(res.stdout);
+    if (res && res.stdout) {
+      process.stdout.write(res.stdout);
+    }
+    if (res && (res.ok === false || (typeof res.exitCode === 'number' && res.exitCode !== 0))) {
+      process.exit(typeof res.exitCode === 'number' && res.exitCode !== 0 ? res.exitCode : 1);
+    }
   } catch (err) {
     process.stderr.write(`Error: ${err.message}\n`);
     process.exit(1);
