@@ -1668,6 +1668,7 @@ function parseCliArgs(argv) {
     linkBin: true,
     mirrorSkills: false,
     withPersonas: false,
+    interactive: false,
     personas: [],
     reposDir: null,
     help: false,
@@ -1682,7 +1683,24 @@ function parseCliArgs(argv) {
     else if (arg === '--no-bin-link') opts.linkBin = false;
     else if (arg === '--mirror-skills') opts.mirrorSkills = true;
     else if (arg === '--with-personas' || arg === '--all-personas') opts.withPersonas = true;
-    else if (arg === '-h' || arg === '--help') opts.help = true;
+    else if (arg === '--founding-5' || arg === '--founding5') {
+      const { FOUNDING_FIVE_IDS } = require('./install-personas');
+      for (const id of FOUNDING_FIVE_IDS) {
+        if (!opts.personas.includes(id)) opts.personas.push(id);
+      }
+      opts.withPersonas = true;
+    } else if (arg === '--preset' || arg.startsWith('--preset=')) {
+      const hasEq = arg.includes('=');
+      const value = hasEq ? arg.slice('--preset='.length) : argv[++i];
+      const { parsePresetValue } = require('./install-personas');
+      for (const id of parsePresetValue(value, '--preset')) {
+        if (!opts.personas.includes(id)) opts.personas.push(id);
+      }
+      opts.withPersonas = true;
+    } else if (arg === '-i' || arg === '--interactive') {
+      opts.interactive = true;
+      opts.withPersonas = true;
+    } else if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '--antigravity-skills') opts.antigravityMode = 'skills';
     else if (arg === '--antigravity-agents') opts.antigravityMode = 'agents';
     else if (arg.startsWith('--antigravity-mode=')) {
@@ -1728,7 +1746,10 @@ function formatUsage() {
     'Options:',
     '  --dry-run                           Preview actions without writing files',
     '  --with-personas                     Also clone/update and sync all 15 public Crew personas (alias: --all-personas)',
+    '  --founding-5                        Sync CrewFlashMob + the Founding 5 personas (NeckBeard, RainMaker, EdgeLord, PropellerHead, Hipster)',
+    '  --preset <name>                     Sync CrewFlashMob + a persona preset (all, founding-5, executive, build, ops, growth)',
     '  --persona <slug[,slug...]>          Sync specific public Crew persona(s) alongside CrewFlashMob (implies --with-personas)',
+    '  -i, --interactive                   Interactively pick All 15, Founding 5, or a custom persona selection (TTY)',
     '  --repos-dir <path>                  Directory for cloned public persona repos (used with --with-personas)',
     '  --harness <id[,id...]>              Limit install to selected harness(es) (repeatable/CSV; alias: --harnesses)',
     `                                      Allowed: ${SUPPORTED_HARNESS_LIST.join(', ')}`,
@@ -1921,20 +1942,28 @@ if (require.main === module) {
       process.exit(0);
     }
     if (cliOpts.withPersonas) {
-      const { installPersonas, formatInstallReport } = require('./install-personas');
-      const report = installPersonas({
-        dryRun: cliOpts.dryRun,
-        autoPull: cliOpts.autoPull,
-        linkBin: cliOpts.linkBin,
-        mirrorSkills: cliOpts.mirrorSkills,
-        antigravityMode: cliOpts.antigravityMode,
-        harnesses: cliOpts.harnesses,
-        personas: cliOpts.personas,
-        reposDir: cliOpts.reposDir,
-        includeFlashmob: true,
+      const { installPersonas, formatInstallReport, promptPersonaSelection } = require('./install-personas');
+      const runWithPersonas = async () => {
+        const personas = cliOpts.interactive ? await promptPersonaSelection() : cliOpts.personas;
+        const report = installPersonas({
+          dryRun: cliOpts.dryRun,
+          autoPull: cliOpts.autoPull,
+          linkBin: cliOpts.linkBin,
+          mirrorSkills: cliOpts.mirrorSkills,
+          antigravityMode: cliOpts.antigravityMode,
+          harnesses: cliOpts.harnesses,
+          personas,
+          reposDir: cliOpts.reposDir,
+          includeFlashmob: true,
+        });
+        process.stdout.write(cliOpts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatInstallReport(report)}\n`);
+        process.exit(report.ok ? 0 : 1);
+      };
+      runWithPersonas().catch((err) => {
+        process.stderr.write(`Error: ${err.message}\n`);
+        process.exit(1);
       });
-      process.stdout.write(cliOpts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatInstallReport(report)}\n`);
-      process.exit(report.ok ? 0 : 1);
+      return;
     }
     const report = syncAllHarnesses(cliOpts);
     process.stdout.write(cliOpts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatSyncReport(report)}\n`);

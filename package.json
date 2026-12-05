@@ -59,6 +59,7 @@
     "install:all": "node scripts/install-all.js",
     "install:dry-run": "node scripts/install-all.js --dry-run",
     "install:personas": "node scripts/install-personas.js --install --all-harnesses",
+    "install:founding5": "node scripts/install-personas.js --founding-5 --all-harnesses",
     "update:personas": "node scripts/install-personas.js --update --all-harnesses",
     "personas:status": "node scripts/install-personas.js --status",
     "personas:dry-run": "node scripts/install-personas.js --dry-run",
