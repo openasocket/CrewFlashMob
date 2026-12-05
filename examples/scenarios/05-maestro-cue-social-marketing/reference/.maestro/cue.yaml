@@ -1,0 +1,51 @@
+# Pipeline: Social Marketing Loop (color: #06b6d4)
+
+subscriptions:
+  - name: discover-opportunities
+    label: Discover Social Opportunities
+    event: time.scheduled
+    schedule_times:
+      - "09:00"
+      - "13:00"
+      - "17:00"
+    schedule_days:
+      - mon
+      - tue
+      - wed
+      - thu
+      - fri
+    tier: medium
+    effort: low
+    prompt_file: .maestro/prompts/discover.md
+
+  - name: draft-posts
+    label: Draft Grounded Marketing Replies
+    event: file.changed
+    watch: "opportunities/*.md"
+    tier: medium
+    effort: medium
+    prompt_file: .maestro/prompts/draft.md
+
+  - name: publish-approved
+    label: Publish Human-Approved Posts
+    event: file.changed
+    watch: "drafts/approved/*.md"
+    tier: low
+    effort: low
+    prompt_file: .maestro/prompts/publish.md
+
+  - name: measure-engagement
+    label: Daily Engagement & CTR Review
+    event: time.scheduled
+    schedule_times:
+      - "10:00"
+    tier: medium
+    effort: medium
+    prompt_file: .maestro/prompts/measure.md
+
+settings:
+  timeout_minutes: 15
+  timeout_on_fail: continue
+  max_concurrent: 2
+  queue_size: 256
+  owner_agent_id: social-marketing-agent
