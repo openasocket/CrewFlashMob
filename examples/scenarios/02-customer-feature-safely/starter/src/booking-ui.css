@@ -1,0 +1,17 @@
+body {
+  font-family: Arial, sans-serif;
+  background: #ffffff;
+  color: #111111;
+  margin: 0;
+  padding: 20px;
+}
+
+.page {
+  width: 960px;
+  margin: 0 auto;
+}
+
+input, select, button {
+  font-size: 12px;
+  padding: 4px 6px;
+}

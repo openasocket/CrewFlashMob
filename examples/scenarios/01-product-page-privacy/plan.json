@@ -1,0 +1,51 @@
+{
+  "name": "product-page-privacy",
+  "host": "antigravity",
+  "slices": [
+    {
+      "id": "rainmaker-scope",
+      "lane": "value",
+      "summary": "Audit site/index.html for distracting sidebars and competing CTAs, then post a cutline locking the launch page onto one buyer decision and conversion path.",
+      "owns": [
+        "site/index.html",
+        "docs/scope-brief.md"
+      ],
+      "writes": false,
+      "doneWhen": "Board post locks the target buyer decision, names every sidebar and detour CTA below the cutline, and defines executable acceptance proof."
+    },
+    {
+      "id": "storyteller-copy",
+      "lane": "narrative",
+      "summary": "Rewrite site/index.html with plain-English executive copy, concrete customer proof, fixed links, and accurate privacy disclosures, and write docs/scope-brief.md and docs/privacy-audit.md from RainMaker and RedLine board guidance.",
+      "owns": [
+        "site/index.html",
+        "docs/scope-brief.md",
+        "docs/privacy-audit.md"
+      ],
+      "writes": true,
+      "doneWhen": "site/index.html has zero sidebars, zero technical jargon, one conversion path, working local links, concrete customer proof, and accurate 12-month retention and deletion disclosures reflected in docs/scope-brief.md and docs/privacy-audit.md."
+    },
+    {
+      "id": "hipster-layout",
+      "lane": "experience",
+      "summary": "Replace fixed desktop widths and low-contrast styles in site/styles.css with a responsive mobile-safe layout, light and dark mode themes, WCAG AA contrast, and thumb-friendly 44px+ tap targets.",
+      "owns": [
+        "site/styles.css"
+      ],
+      "writes": true,
+      "doneWhen": "site/styles.css renders without horizontal overflow at 375px, supports prefers-color-scheme dark and light modes at >=4.5:1 text contrast, and enforces >=44px tap targets on interactive controls."
+    },
+    {
+      "id": "redline-privacy",
+      "lane": "policy",
+      "summary": "Audit site/index.html privacy and product claims against actual storage, 12-month retention TTL, and deletion behavior in api/signup.js, posting a pre-flight [REDLINE-REVIEW] verdict on the board.",
+      "owns": [
+        "api/signup.js",
+        "site/index.html",
+        "docs/privacy-audit.md"
+      ],
+      "writes": false,
+      "doneWhen": "Board post emits a [REDLINE-REVIEW] pre-flight check (not legal counsel) verifying zero false non-storage claims and exact parity with api/signup.js 12-month TTL and privacy@example.com deletion contact."
+    }
+  ]
+}

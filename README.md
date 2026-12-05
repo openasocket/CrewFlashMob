@@ -139,6 +139,47 @@ Each lane maps a plain-English business or engineering function to an installed 
 | **CloutChaser** | **Social Media & Growth** — Creates founder-voice social content and distribution campaigns | `growth` | Writer | `cloutchaser` |
 | **MeasureUp** | **Data, Analytics & Metrics** — Tracks KPIs, instrumentation, funnels, and unit economics | `metrics` | Writer | `measureup` |
 | **DealMaker** | **Sales & Revenue** — Produces sales collateral, pricing positioning, and deal enablement | `sales` | Writer | `dealmaker` |
+| **PaceMaker** | **Progress & Velocity Receipts** — Turns real git/project history into privacy-safe executive briefings | `progress` | Writer | `pacemaker-audit` |
+| **TinFoil** | **Formal AppSec Verification** — Separates real exploitable risks from noisy scanner alerts (read-only) | `appsec` | Read-only | *(is the AppSec check)* |
+
+## Verified Real-World Scenarios (Run & Review)
+
+Every example showcased on [`https://thecrewis.here/flashmob/`](https://thecrewis.here/flashmob/#flashmob-scenarios) ships with a self-contained, zero-dependency verification testbed in [`examples/scenarios/`](examples/scenarios/) so anyone can verify that the agents actually deliver what each scenario promises — and inspect a lane-by-lane Markdown report of the output.
+
+| # | Scenario | Parallel Specialist Lanes (4 + Verifier) | What Gets Verified |
+| :---: | :--- | :--- | :--- |
+| **1** | [**Launch a Product Page & Privacy Check**](examples/scenarios/01-product-page-privacy/PROMPT.md) | **RainMaker** (`value`) · **StoryTeller** (`narrative`) · **Hipster** (`experience`) · **RedLine** (`policy`) + Independent Verifier | Cuts sidebar clutter to one conversion CTA, removes jargon, fixes mobile clipping/contrast/dark mode, aligns privacy wording with `api/signup.js`, checks dead links & board sign-off (**18 checks**) |
+| **2** | [**Ship a New Customer Feature Safely**](examples/scenarios/02-customer-feature-safely/PROMPT.md) | **PropellerHead** (`decompose`) · **NeckBeard** (`implement`) · **Hipster** (`experience`) · **EdgeLord** (`audit`) + Independent Verifier | Enforces explicit interface contract & invariants, runs real executable Node tests for cross-customer IDOR isolation, rapid double-tap & dropped-connection idempotency, simultaneous `Promise.all` last-slot booking races, 4-state accessible UI, & board sign-off (**18 checks**) |
+| **3** | [**Build a Boardroom & Sales Launch Pack**](examples/scenarios/03-boardroom-sales-pack/PROMPT.md) | **PaceMaker** (`progress`) · **DealMaker** (`sales`) · **CloutChaser** (`growth`) · **MeasureUp** (`metrics`) + Independent Verifier | Cross-checks Q1→Q2 delivery metrics against `receipts/project-history.json`, blocks private client name leaks across all 4 deliverables, validates buyer proposal & founder carousel milestones, mathematically recalculates ARR / CAC payback / LTV:CAC from `receipts/unit-economics.json`, & verifies board proof confirmation (**30 checks**) |
+
+### 1. Run the Built-In Scenario Validation Suite (Zero Setup)
+
+Validate all 3 `plan.json` ownership fences, confirm every flawed `starter/` fixture fails all 5 lanes (negative control), confirm every `reference/` output passes all **66 checks**, and generate a reviewable Markdown scorecard:
+
+```bash
+# Run all 3 scenario suites and print lane-by-lane results to the terminal
+npm run scenarios:test
+
+# Generate a full human-reviewable Markdown scorecard at examples/scenarios/VERIFICATION_REPORT.md
+npm run scenarios:report
+```
+
+### 2. Test Real AI Agents Live & Review Their Output
+
+Spin up a clean sandbox seeded with a scenario's flawed `starter/` files, run `/crew-flashmob` in your AI tool (Antigravity, Claude Code, Codex, Cursor, Gemini, Grok, Copilot, Pi, or OpenCode), and grade the agents' real output:
+
+```bash
+# Step 1: Initialize a fresh sandbox for Scenario 1, 2, or 3
+node scripts/run-scenarios.js --init 1 --out /tmp/flashmob-scenario-1
+# (use --init 2 or --init 3 for Scenarios 2 and 3)
+
+# Step 2: Open /tmp/flashmob-scenario-1/PROMPT.md in your AI tool and run /crew-flashmob
+
+# Step 3: Verify the agents' output and generate /tmp/flashmob-scenario-1/VERIFICATION_REPORT.md
+node scripts/run-scenarios.js --verify /tmp/flashmob-scenario-1 --scenario 1
+```
+
+Each `--verify` run prints a full lane-by-lane scorecard to the terminal and writes a human-reviewable `VERIFICATION_REPORT.md` inside the sandbox directory listing every `PASS`/`FAIL` check and its concrete evidence (pass `--json` for CI or `--report <path>` for a custom output file).
 
 ## Crew Interface & Brand Assets
 

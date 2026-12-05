@@ -1,0 +1,49 @@
+{
+  "name": "customer-feature-safely",
+  "host": "antigravity",
+  "slices": [
+    {
+      "id": "booking-contract",
+      "lane": "decompose",
+      "writes": true,
+      "owns": [
+        "docs/booking-contract.md"
+      ],
+      "summary": "Map clean interfaces, error taxonomy, and concurrency/isolation invariants for self-serve booking changes so backend, UI, and tests lock together cleanly.",
+      "doneWhen": "docs/booking-contract.md defines rescheduleBooking and getCustomerBookings shapes, error codes (SLOT_FULL, UNAUTHORIZED, INVALID_SLOT, NOT_FOUND), and named invariants INV-01..INV-03."
+    },
+    {
+      "id": "booking-core",
+      "lane": "implement",
+      "writes": true,
+      "owns": [
+        "src/booking-service.js"
+      ],
+      "summary": "Implement atomic, idempotent, tenant-isolated self-serve booking rescheduling in src/booking-service.js that protects customer records under peak rush traffic.",
+      "doneWhen": "rescheduleBooking enforces strict customerId ownership (UNAUTHORIZED without leaking records), atomic slot capacity updates with zero overbooking, idempotencyKey replay, and isolated getCustomerBookings."
+    },
+    {
+      "id": "booking-ui",
+      "lane": "experience",
+      "writes": true,
+      "owns": [
+        "src/booking-ui.html",
+        "src/booking-ui.css"
+      ],
+      "summary": "Craft calm, accessible desktop and mobile self-serve booking change screens covering empty, loading, confirmation, and recovery states in light and dark modes.",
+      "doneWhen": "src/booking-ui.html and src/booking-ui.css implement empty, loading (aria-busy), confirmed, and error/recovery (retry button) states with WCAG labels, >=44px touch targets, and responsive light/dark styling."
+    },
+    {
+      "id": "booking-redteam",
+      "lane": "audit",
+      "writes": false,
+      "owns": [
+        "src/booking-service.js",
+        "src/booking-ui.html",
+        "docs/booking-contract.md"
+      ],
+      "summary": "Stress-test rapid double-taps, dropped mobile connection retries, simultaneous last-slot bookings, and cross-customer IDOR probes before launch.",
+      "doneWhen": "All adversarial vectors pass fail-closed with zero overbooking or record leakage, and verbatim findings are posted to the crew board."
+    }
+  ]
+}
