@@ -516,3 +516,113 @@ test('3. symlinked --file or --plan fails closed, oversized audit diagnostics st
     );
   });
 });
+
+test('4. checker-review regressions: 1:4 early-verifier round count, Gate 1 empty/invalid owns & read-only subpath worker, rejection verdict gating, DoS bounds, and io.cwd', () => {
+  // 4a. 1:4 multi-worker verifier approving slice-a BEFORE slice-b posts must NOT charge a phantom review round to slice-b
+  const simple = makeSimpleTwoSlicePlan();
+  let staggeredBoard = simple.board;
+  staggeredBoard = appendNext(staggeredBoard, simple.name, 'slice-a', 'coordinator', 'DONE slice-a');
+  staggeredBoard = appendNext(staggeredBoard, simple.name, 'neckbeard-reviewer', 'coordinator', 'PASS slice-a');
+  staggeredBoard = appendNext(staggeredBoard, simple.name, 'slice-b', 'coordinator', 'DONE slice-b');
+  staggeredBoard = appendNext(staggeredBoard, simple.name, 'metrics-a', 'coordinator', 'DONE metrics-a');
+  staggeredBoard = appendNext(staggeredBoard, simple.name, 'neckbeard-reviewer', 'coordinator', 'PASS slice-b');
+  staggeredBoard = appendNext(staggeredBoard, simple.name, 'measureup-auditor', 'coordinator', 'PASS metrics-a');
+
+  assert.equal(
+    countReviewRoundsForSlice(parseBoard(staggeredBoard).posts, 'slice-b', 'neckbeard-reviewer'),
+    0,
+    'early sibling verifier post must not charge a phantom review round to unposted slice-b'
+  );
+  const zeroMaxRounds = auditBoard({ boardText: staggeredBoard, plan: simple, maxReviewRounds: 0 });
+  assert.equal(zeroMaxRounds.readyToLand, true);
+  assert.deepEqual(zeroMaxRounds.reviewRoundsExceeded, []);
+
+  // 4b. Gate 1 fails closed on write-enabled worker with empty owns: [] and on invalid board-only You own paths
+  const emptyOwnsPlan = {
+    name: simple.name,
+    members: [
+      { handle: 'slice-a', kind: 'worker', role: 'implement', writes: true, owns: [], checks: [] },
+      { handle: 'neckbeard-reviewer', kind: 'verifier', role: 'review', writes: false, owns: [], checks: ['slice-a'] },
+    ],
+  };
+  let minimalBoard = appendBoardPost('', simple.name, 1, 'coordinator', 'all', 'Roster: @slice-a implement @neckbeard-reviewer review');
+  minimalBoard = appendNext(minimalBoard, simple.name, 'slice-a', 'coordinator', 'DONE');
+  minimalBoard = appendNext(minimalBoard, simple.name, 'neckbeard-reviewer', 'coordinator', 'PASS');
+  assert.equal(auditBoard({ boardText: minimalBoard, plan: emptyOwnsPlan }).gates.disjointOwnership, false);
+  assert.equal(auditBoard({ boardText: minimalBoard }).gates.disjointOwnership, false);
+
+  let traversalBoard = appendBoardPost('', simple.name, 1, 'coordinator', 'all', 'Roster: @slice-a implement @neckbeard-reviewer review');
+  traversalBoard = appendNext(traversalBoard, simple.name, 'coordinator', 'slice-a', 'You are NeckBeard (implement).\nYou own: ../outside/evil.js\n');
+  traversalBoard = appendNext(traversalBoard, simple.name, 'coordinator', 'neckbeard-reviewer', 'You are NeckBeard (review).\nYou check: lib/a.js\nCheck these workers: slice-a\n');
+  traversalBoard = appendNext(traversalBoard, simple.name, 'slice-a', 'coordinator', 'DONE');
+  traversalBoard = appendNext(traversalBoard, simple.name, 'neckbeard-reviewer', 'coordinator', 'PASS');
+  assert.equal(auditBoard({ boardText: traversalBoard }).gates.disjointOwnership, false);
+
+  // 4c. Board-only mode accurately classifies read-only subpath worker on writable lane (`writes: false` inside writer's parent dir)
+  const subpathPlan = planFlashmob({
+    name: 'subpath-ro-wave',
+    host: 'antigravity',
+    slices: [
+      makeSlice('writer-a', 'implement', ['lib/a'], true),
+      makeSlice('reader-sub', 'implement', ['lib/a/sub.js'], false),
+    ],
+  });
+  let subpathBoard = subpathPlan.board;
+  subpathBoard = appendNext(subpathBoard, subpathPlan.name, 'writer-a', 'coordinator', 'DONE writer-a');
+  subpathBoard = appendNext(subpathBoard, subpathPlan.name, 'reader-sub', 'coordinator', 'DONE reader-sub');
+  subpathBoard = appendNext(subpathBoard, subpathPlan.name, 'neckbeard-reviewer', 'coordinator', 'PASS writer-a');
+  const subpathBoardOnly = auditBoard({ boardText: subpathBoard });
+  assert.equal(subpathBoardOnly.gates.disjointOwnership, true);
+  assert.equal(subpathBoardOnly.readyToLand, true);
+
+  // 4d. Gate 2 rejects final verifier REJECT/FAIL post with no subsequent approval, while accepting PASS prose mentioning "0 failed" / "rejected"
+  let rejectedBoard = simple.board;
+  rejectedBoard = appendNext(rejectedBoard, simple.name, 'slice-a', 'coordinator', 'DONE a');
+  rejectedBoard = appendNext(rejectedBoard, simple.name, 'slice-b', 'coordinator', 'DONE b');
+  rejectedBoard = appendNext(rejectedBoard, simple.name, 'metrics-a', 'coordinator', 'DONE m');
+  rejectedBoard = appendNext(rejectedBoard, simple.name, 'neckbeard-reviewer', 'slice-a', 'REJECT: critical SQL bug, do not land');
+  rejectedBoard = appendNext(rejectedBoard, simple.name, 'neckbeard-reviewer', 'slice-b', 'PASS: verified 0 failed, rejected SQLi payloads');
+  rejectedBoard = appendNext(rejectedBoard, simple.name, 'measureup-auditor', 'coordinator', 'PASS: metrics-a verified');
+
+  const rejectedReport = auditBoard({ boardText: rejectedBoard, plan: simple });
+  assert.equal(rejectedReport.readyToLand, false);
+  assert.equal(rejectedReport.gates.verified1to4, false);
+  assert.deepEqual(rejectedReport.unverifiedSlices, ['slice-a']);
+
+  // 4e. Unbounded plan.members (> 64) fails closed against quadratic CPU DoS
+  const hugeMembers = [];
+  for (let i = 0; i < 65; i += 1) {
+    hugeMembers.push({
+      handle: `worker-${i}`,
+      kind: 'worker',
+      role: 'implement',
+      writes: true,
+      owns: [`lib/file-${i}.js`],
+      checks: [],
+    });
+  }
+  assert.throws(
+    () => auditBoard({ boardText: staggeredBoard, plan: { name: simple.name, members: hugeMembers } }),
+    /exceeds maximum/i
+  );
+
+  // 4f. Programmatic io.cwd without --cwd resolves relative --file/--plan and rejects symlinked io.cwd
+  withTempDir((tmpDir) => {
+    const workDir = path.join(tmpDir, 'work');
+    const symWorkDir = path.join(tmpDir, 'work-link');
+    fs.mkdirSync(workDir, { recursive: true });
+    fs.symlinkSync(workDir, symWorkDir);
+    fs.writeFileSync(path.join(workDir, 'board.md'), staggeredBoard, 'utf8');
+    fs.writeFileSync(path.join(workDir, 'plan.json'), JSON.stringify(simple), 'utf8');
+
+    const relRes = runCli(['board', 'audit', '--file', 'board.md', '--plan', 'plan.json', '--json'], { cwd: workDir });
+    assert.equal(relRes.ok, true);
+    assert.equal(relRes.exitCode, 0);
+    assert.equal(JSON.parse(relRes.stdout).readyToLand, true);
+
+    assert.throws(
+      () => runCli(['board', 'audit', '--file', 'board.md', '--json'], { cwd: symWorkDir }),
+      /symlink/i
+    );
+  });
+});

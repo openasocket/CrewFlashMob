@@ -80,14 +80,31 @@ function loadBoardAudit() {
   return boardAuditMod;
 }
 
-function resolveOptionalCwdPath(rawPath, cwdFlag, resolvedCwd) {
+function resolveCommandCwd(cwdFlag, ioCwd) {
+  const hasExplicitCwd = Boolean(cwdFlag || ioCwd);
+  const rawCwd = cwdFlag || ioCwd || process.cwd();
+  if (typeof rawCwd !== 'string' || !rawCwd.trim() || rawCwd.includes('\0')) {
+    throw new Error('Invalid --cwd path');
+  }
+  const trimmedCwd = rawCwd.trim();
+  if (hasExplicitCwd) {
+    assertNoAncestorSymlinks(trimmedCwd, 'working directory');
+  }
+  return {
+    hasExplicitCwd,
+    rawCwd: trimmedCwd,
+    resolvedCwd: path.resolve(trimmedCwd),
+  };
+}
+
+function resolveOptionalCwdPath(rawPath, hasExplicitCwd, rawCwd) {
   if (rawPath === undefined) return undefined;
   if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
     throw new Error('Invalid file path');
   }
   const trimmed = rawPath.trim();
-  if (!cwdFlag || path.isAbsolute(trimmed)) return trimmed;
-  return `${resolvedCwd}${path.sep}${trimmed}`;
+  if (!hasExplicitCwd || path.isAbsolute(trimmed)) return trimmed;
+  return `${rawCwd}${path.sep}${trimmed}`;
 }
 
 function readStdinBounded(maxBytes = MAX_STDIN_BYTES, fd = 0, readSyncFn = fs.readSync) {
@@ -412,51 +429,6 @@ function formatTelemetryRecommendHuman(report) {
   return lines.join('\n');
 }
 
-function formatBoardAuditHuman(report) {
-  const status = report.readyToLand ? 'READY TO LAND' : 'NOT READY';
-  const gates = report.gates || {};
-  const gateText = [
-    `disjointOwnership=${gates.disjointOwnership ? 'PASS' : 'FAIL'}`,
-    `verified1to4=${gates.verified1to4 ? 'PASS' : 'FAIL'}`,
-    `idempotentBoard=${gates.idempotentBoard ? 'PASS' : 'FAIL'}`,
-  ].join(', ');
-  const lines = [
-    `Board Audit ${status}: flashmob=${report.flashmob || '(unknown)'}, posts=${report.postCount ?? 0}`,
-    `  Gates: ${gateText}`,
-  ];
-  if (report.boardError) {
-    lines.push(`  Board Error [${report.boardError.code}]: ${report.boardError.message}`);
-  }
-  if (Array.isArray(report.missingWorkers) && report.missingWorkers.length > 0) {
-    lines.push(`  Missing Workers (${report.missingWorkers.length}): ${report.missingWorkers.map((h) => `@${h}`).join(', ')}`);
-  }
-  if (Array.isArray(report.missingVerifiers) && report.missingVerifiers.length > 0) {
-    lines.push(`  Missing Verifiers (${report.missingVerifiers.length}): ${report.missingVerifiers.map((h) => `@${h}`).join(', ')}`);
-  }
-  if (Array.isArray(report.unverifiedSlices) && report.unverifiedSlices.length > 0) {
-    lines.push(`  Unverified Slices (${report.unverifiedSlices.length}): ${report.unverifiedSlices.map((h) => `@${h}`).join(', ')}`);
-  }
-  if (Array.isArray(report.unknownSenders) && report.unknownSenders.length > 0) {
-    lines.push(`  Unknown Senders (${report.unknownSenders.length}):`);
-    for (const s of report.unknownSenders) {
-      lines.push(`    - post #${s.postNumber}: from=@${s.from} to=@${s.to}`);
-    }
-  }
-  if (Array.isArray(report.reviewRoundsExceeded) && report.reviewRoundsExceeded.length > 0) {
-    lines.push(`  Review Rounds Exceeded (${report.reviewRoundsExceeded.length}):`);
-    for (const r of report.reviewRoundsExceeded) {
-      lines.push(`    - @${r.slice} (verifier=@${r.verifier}): ${r.rounds} rounds > max ${r.maxReviewRounds}`);
-    }
-  }
-  if (report.recommendedGitTrailer) {
-    lines.push(`  Git Trailer: ${report.recommendedGitTrailer}`);
-  }
-  if (report.truncated && report.omittedCount > 0) {
-    lines.push(`  ... (+${report.omittedCount} diagnostic entries omitted to stay within 8 KiB cap)`);
-  }
-  return lines.join('\n');
-}
-
 function resolvePlanInput(parsed, env, sourceLabel = 'stdin') {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`Invalid input on ${sourceLabel}: expected a validated flashmob plan or FlashmobRequest object`);
@@ -477,6 +449,9 @@ function resolvePlanInput(parsed, env, sourceLabel = 'stdin') {
   if (hasMembers) {
     if (!Array.isArray(parsed.members) || parsed.members.length === 0) {
       throw new Error('Invalid flashmob plan: members must be a non-empty array');
+    }
+    if (parsed.members.length > 64) {
+      throw new Error(`Invalid flashmob plan: member count ${parsed.members.length} exceeds maximum 64`);
     }
     if (parsed.name !== undefined && !slugOk(parsed.name)) {
       throw new Error('Invalid flashmob plan: name must be a lowercase slug');
@@ -499,6 +474,9 @@ function resolvePlanInput(parsed, env, sourceLabel = 'stdin') {
       if (member.owns !== undefined) {
         if (!Array.isArray(member.owns)) {
           throw new Error(`Invalid flashmob plan: member '${member.handle}' owns must be an array`);
+        }
+        if (member.owns.length > 256) {
+          throw new Error(`Invalid flashmob plan: member '${member.handle}' owns count ${member.owns.length} exceeds maximum 256`);
         }
         for (const rawPath of member.owns) {
           if (!normalizePath(rawPath)) {
@@ -549,15 +527,15 @@ function formatUsage() {
     '  board validate --file <p>    Validate a closed-marker Crew flashmob board file',
     '  board post --file <p> --flashmob <slug> --number <n> --from <h> --to <h> [--body <text>]',
     '                               Atomically append an idempotent post (reads stdin if --body omitted)',
-    '  board audit --file <p> [--plan <p>] [--max-rounds <n>] [--json]',
+    '  board audit --file <p> [--plan <p>] [--max-rounds <n>] [--cwd <d>] [--json]',
     '                               Verify all 3 CrewFlashMob landing gates on a board (<= 8 KiB)',
-    '  telemetry record [--db <p>] [--json]',
+    '  telemetry record [--db <p>] [--cwd <d>] [--json]',
     '                               Record wave event or array (<= 256 KiB JSON on stdin) into SQLite',
-    '  telemetry summary [--db <p>] [--flashmob <slug>] [--limit <n>] [--json]',
+    '  telemetry summary [--db <p>] [--flashmob <slug>] [--persona <id>] [--limit <n>] [--cwd <d>] [--json]',
     '                               Summarize wave latency, retries, rejections, and token burn (<= 8 KiB)',
-    '  telemetry recommend [--db <p>] [--persona <id>] [--json]',
+    '  telemetry recommend [--db <p>] [--persona <id>] [--flashmob <slug>] [--cwd <d>] [--json]',
     '                               Recommend slice sizing and cross-family reviewer pairing (<= 8 KiB)',
-    '  telemetry export --out <p> [--db <p>] [--flashmob <slug>] [--json]',
+    '  telemetry export --out <p> [--db <p>] [--flashmob <slug>] [--persona <id>] [--format json|ndjson] [--cwd <d>] [--json]',
     '                               Atomically export full telemetry dataset to --out',
     '  status [--json] [--cwd <d>]  List installed Crew personas, detected harness, and active boards',
     '  -h, --help                   Show this help message',
@@ -913,22 +891,16 @@ function runCli(argv, io = {}) {
       if (!fileFlag) {
         throw new Error('Missing required --file <path>');
       }
-      const cwdFlag = flags.get('--cwd');
-      const cwd = cwdFlag || io.cwd || process.cwd();
-      if (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0')) {
-        throw new Error('Invalid --cwd path');
-      }
-      if (cwdFlag) assertNoAncestorSymlinks(cwd, 'working directory');
-      const resolvedCwd = path.resolve(cwd);
+      const { hasExplicitCwd, rawCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
 
-      const fileTarget = resolveOptionalCwdPath(fileFlag, cwdFlag, resolvedCwd);
+      const fileTarget = resolveOptionalCwdPath(fileFlag, hasExplicitCwd, rawCwd);
       assertNoAncestorSymlinks(fileTarget, 'board file');
       const boardText = readRegularFileBounded(path.resolve(fileTarget), MAX_BOARD_BYTES, 'board file');
 
       const planFlag = flags.get('--plan');
       let plan;
       if (planFlag !== undefined) {
-        const planTarget = resolveOptionalCwdPath(planFlag, cwdFlag, resolvedCwd);
+        const planTarget = resolveOptionalCwdPath(planFlag, hasExplicitCwd, rawCwd);
         assertNoAncestorSymlinks(planTarget, 'plan file');
         const rawPlan = readRegularFileBounded(path.resolve(planTarget), MAX_PLAN_BYTES, 'plan file');
         let parsedPlan;
@@ -978,14 +950,8 @@ function runCli(argv, io = {}) {
         values: ['--db', '--cwd'],
       });
       const asJson = flags.has('--json');
-      const cwdFlag = flags.get('--cwd');
-      const cwd = cwdFlag || io.cwd || process.cwd();
-      if (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0')) {
-        throw new Error('Invalid --cwd path');
-      }
-      if (cwdFlag) assertNoAncestorSymlinks(cwd, 'working directory');
-      const resolvedCwd = path.resolve(cwd);
-      const dbPath = resolveOptionalCwdPath(flags.get('--db'), cwdFlag, resolvedCwd);
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const dbPath = resolveOptionalCwdPath(flags.get('--db'), hasExplicitCwd, rawCwd);
 
       const raw = readStdin(MAX_STDIN_BYTES);
       if (typeof raw !== 'string') {
@@ -1024,14 +990,8 @@ function runCli(argv, io = {}) {
         numericValues: ['--limit'],
       });
       const asJson = flags.has('--json');
-      const cwdFlag = flags.get('--cwd');
-      const cwd = cwdFlag || io.cwd || process.cwd();
-      if (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0')) {
-        throw new Error('Invalid --cwd path');
-      }
-      if (cwdFlag) assertNoAncestorSymlinks(cwd, 'working directory');
-      const resolvedCwd = path.resolve(cwd);
-      const dbPath = resolveOptionalCwdPath(flags.get('--db'), cwdFlag, resolvedCwd);
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const dbPath = resolveOptionalCwdPath(flags.get('--db'), hasExplicitCwd, rawCwd);
       const flashmob = flags.get('--flashmob');
       const persona = flags.get('--persona');
       const limitRaw = flags.get('--limit');
@@ -1070,14 +1030,8 @@ function runCli(argv, io = {}) {
         values: ['--db', '--persona', '--flashmob', '--cwd'],
       });
       const asJson = flags.has('--json');
-      const cwdFlag = flags.get('--cwd');
-      const cwd = cwdFlag || io.cwd || process.cwd();
-      if (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0')) {
-        throw new Error('Invalid --cwd path');
-      }
-      if (cwdFlag) assertNoAncestorSymlinks(cwd, 'working directory');
-      const resolvedCwd = path.resolve(cwd);
-      const dbPath = resolveOptionalCwdPath(flags.get('--db'), cwdFlag, resolvedCwd);
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const dbPath = resolveOptionalCwdPath(flags.get('--db'), hasExplicitCwd, rawCwd);
       const persona = flags.get('--persona');
       const flashmob = flags.get('--flashmob');
 
@@ -1108,15 +1062,9 @@ function runCli(argv, io = {}) {
       if (!outFlag) {
         throw new Error('Missing required --out <path>');
       }
-      const cwdFlag = flags.get('--cwd');
-      const cwd = cwdFlag || io.cwd || process.cwd();
-      if (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0')) {
-        throw new Error('Invalid --cwd path');
-      }
-      if (cwdFlag) assertNoAncestorSymlinks(cwd, 'working directory');
-      const resolvedCwd = path.resolve(cwd);
-      const dbPath = resolveOptionalCwdPath(flags.get('--db'), cwdFlag, resolvedCwd);
-      const outPath = resolveOptionalCwdPath(outFlag, cwdFlag, resolvedCwd);
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const dbPath = resolveOptionalCwdPath(flags.get('--db'), hasExplicitCwd, rawCwd);
+      const outPath = resolveOptionalCwdPath(outFlag, hasExplicitCwd, rawCwd);
       const flashmob = flags.get('--flashmob');
       const persona = flags.get('--persona');
       const format = flags.get('--format');

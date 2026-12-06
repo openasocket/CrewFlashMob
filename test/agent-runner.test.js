@@ -14,7 +14,11 @@ const {
   buildE2ePrompt,
   initSandboxGitRepo,
   collectSandboxArtifactChanges,
+  invokeLocalHarness,
+  recordWaveRunTelemetry,
 } = require('../lib/agent-runner');
+const { planFlashmob } = require('../lib/flashmob');
+const { listWaveEvents } = require('../lib/wave-telemetry');
 const { loadScenarios, runCli } = require('../scripts/run-scenarios');
 
 function createBufferIo() {
@@ -207,6 +211,131 @@ test('initSandboxGitRepo disables commit/tag signing so global gpgsign=true neve
     const changes = collectSandboxArtifactChanges(sandboxDir, env);
     assert.equal(changes.gitTracked, true);
     assert.equal(changes.all.length, 0, 'clean baseline sandbox must report zero uncommitted artifact changes');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('opt-in telemetryDb in agent-runner records waves without double-counting verifier owns, fails closed on symlinks/invalid backend, and preserves run result on post-run error', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-agent-runner-telemetry-'));
+  try {
+    const sandboxDir = path.join(tmpDir, 'sandbox');
+    const artifactsDir = path.join(tmpDir, 'artifacts');
+    const binDir = path.join(tmpDir, 'bin');
+    fs.mkdirSync(sandboxDir, { recursive: true });
+    fs.mkdirSync(binDir, { recursive: true });
+
+    // Validated plan.json has 2 worker files + verifier mirroring the same 2 files.
+    // readSandboxPlanDefaults MUST count only worker owns (2, not 4).
+    const plan = planFlashmob({
+      name: 'runner-telemetry-demo',
+      host: 'claude',
+      slices: [
+        { id: 'slice-a', lane: 'implement', summary: 'a', owns: ['lib/a.js'], writes: true, doneWhen: 'ok' },
+        { id: 'slice-b', lane: 'implement', summary: 'b', owns: ['lib/b.js'], writes: true, doneWhen: 'ok' },
+      ],
+    });
+    fs.writeFileSync(path.join(sandboxDir, 'plan.json'), JSON.stringify(plan, null, 2), 'utf8');
+
+    const mockClaude = path.join(binDir, 'claude');
+    writeExecutableScript(
+      mockClaude,
+      `#!/usr/bin/env node
+process.stdout.write('{"input_tokens": 1200, "output_tokens": 300, "cached_tokens": 100, "cost_usd": 0.015}\\n');
+`
+    );
+
+    const dbPath = path.join(tmpDir, 'runner.sqlite');
+
+    // 1. Pre-flight rejects invalid telemetry backend and symlinked dbPath before spawning
+    const symDb = path.join(tmpDir, 'sym.sqlite');
+    fs.symlinkSync(dbPath, symDb);
+    assert.throws(
+      () =>
+        invokeLocalHarness({
+          harnessId: 'claude',
+          binaryPath: mockClaude,
+          prompt: 'hi',
+          cwd: sandboxDir,
+          artifactsDir,
+          telemetryDb: symDb,
+        }),
+      /symlink/i
+    );
+    assert.throws(
+      () =>
+        invokeLocalHarness({
+          harnessId: 'claude',
+          binaryPath: mockClaude,
+          prompt: 'hi',
+          cwd: sandboxDir,
+          artifactsDir,
+          telemetryDb: dbPath,
+          telemetry: { backend: 'bogus-backend' },
+        }),
+      /Invalid SQLite backend/i
+    );
+
+    // 2. recordWaveRunTelemetry rejects symlinked cwd before path.resolve
+    const symSandbox = path.join(tmpDir, 'sandbox-link');
+    fs.symlinkSync(sandboxDir, symSandbox);
+    assert.throws(
+      () =>
+        recordWaveRunTelemetry({
+          telemetryDb: dbPath,
+          cwd: `${symSandbox}${path.sep}..${path.sep}sandbox`,
+          execution: { exitCode: 0, durationMs: 50, timedOut: false },
+        }),
+      /symlink/i
+    );
+
+    // 3. Happy path invokeLocalHarness with opt-in telemetryDb
+    const res = await invokeLocalHarness({
+      harnessId: 'claude',
+      binaryPath: mockClaude,
+      prompt: 'hi',
+      cwd: sandboxDir,
+      artifactsDir,
+      model: 'claude-3-7-sonnet',
+      telemetryDb: dbPath,
+      telemetry: { sliceId: 'wave-a', personaId: 'neckbeard', retryCount: 1 },
+    });
+    assert.equal(res.exitCode, 0);
+    assert.ok(res.telemetry && res.telemetry.ok === true);
+    assert.equal(res.telemetry.event.flashmob_slug, 'runner-telemetry-demo');
+    assert.equal(res.telemetry.event.files_owned_count, 2, 'must not double-count verifier owns');
+    assert.equal(res.telemetry.event.input_tokens, 1200);
+    assert.equal(res.telemetry.event.output_tokens, 300);
+    assert.equal(res.telemetry.event.cached_tokens, 100);
+    assert.equal(res.telemetry.event.estimated_cost_usd, 0.015);
+    assert.equal(res.telemetry.event.worker_model_family, 'anthropic');
+
+    const stored = listWaveEvents({ dbPath });
+    assert.equal(stored.events.length, 1);
+    assert.equal(stored.events[0].files_owned_count, 2);
+
+    // 4. Post-run persistence failure degrades gracefully without discarding completed run result
+    const tamperScript = path.join(binDir, 'claude-tamper');
+    const postErrDb = path.join(tmpDir, 'post-err.sqlite');
+    writeExecutableScript(
+      tamperScript,
+      `#!/usr/bin/env node
+const fs = require('fs');
+fs.mkdirSync(${JSON.stringify(postErrDb)});
+process.stdout.write('completed work\\n');
+`
+    );
+    const degraded = await invokeLocalHarness({
+      harnessId: 'claude',
+      binaryPath: tamperScript,
+      prompt: 'hi',
+      cwd: sandboxDir,
+      artifactsDir: path.join(tmpDir, 'artifacts-degraded'),
+      telemetryDb: postErrDb,
+    });
+    assert.equal(degraded.exitCode, 0, 'completed run exitCode must be preserved');
+    assert.equal(degraded.telemetry, null);
+    assert.match(degraded.telemetryError, /must be a regular file/i);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

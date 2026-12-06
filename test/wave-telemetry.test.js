@@ -990,3 +990,243 @@ test('5. CLI round-trip via runCli and subprocess: telemetry record, summary, re
     assert.match(procBad.stderr, /Invalid flashmob_slug/);
   });
 });
+
+test('6. checker-review regressions: read-only queries, allowlist env, sqlite3 parity, multi-wave tokensPerSlice, blind-spot logic, and cwd resolution', () => {
+  withTempDir((tmpDir) => {
+    // 6a. buildScrubbedSqliteEnv uses strict allowlist (secrets never leak to sqlite3 subprocess)
+    const scrubbed = buildScrubbedSqliteEnv({
+      PATH: '/usr/bin:/bin',
+      HOME: '/tmp/home',
+      LANG: 'en_US.UTF-8',
+      LC_ALL: 'C.UTF-8',
+      ANTHROPIC_API_KEY: 'sk-ant-secret',
+      OPENAI_API_KEY: 'sk-openai-secret',
+      GITHUB_TOKEN: 'ghp_secret',
+      AWS_SECRET_ACCESS_KEY: 'aws-secret',
+      'BASH_FUNC_evil%%': '() { :; }',
+      DYLD_INSERT_LIBRARIES: '/evil.dylib',
+      SQLITE_INIT: '/evil.sql',
+    });
+    assert.equal(scrubbed.PATH, '/usr/bin:/bin');
+    assert.equal(scrubbed.HOME, '/tmp/home');
+    assert.equal(scrubbed.LC_ALL, 'C.UTF-8');
+    assert.equal(scrubbed.NO_COLOR, '1');
+    assert.equal(scrubbed.ANTHROPIC_API_KEY, undefined);
+    assert.equal(scrubbed.OPENAI_API_KEY, undefined);
+    assert.equal(scrubbed.GITHUB_TOKEN, undefined);
+    assert.equal(scrubbed.AWS_SECRET_ACCESS_KEY, undefined);
+    assert.equal(scrubbed['BASH_FUNC_evil%%'], undefined);
+
+    // 6b. Leading-dash dbPath fails closed before path.resolve
+    assert.throws(() => resolveTelemetryDbPath({ dbPath: '-cmd.sqlite' }), /Invalid telemetry dbPath/);
+
+    // 6c. Multi-wave slice tokensPerSlice divides by uniqueSliceCount (not eventCount)
+    const mathDb = path.join(tmpDir, 'math-regressions.sqlite');
+    recordWaveEvents(
+      [
+        makeEvent({
+          recorded_at: '2026-12-05T16:00:00.000Z',
+          flashmob_slug: 'retry-wave',
+          wave_number: 1,
+          slice_id: 'slice-x',
+          persona_id: 'neckbeard',
+          worker_model_family: 'claude',
+          checker_model_family: 'claude',
+          latency_ms: 400,
+          retry_count: 1,
+          checker_verdict: 'reject',
+          input_tokens: 1000,
+          output_tokens: 500,
+          cached_tokens: 0,
+          estimated_cost_usd: 0.03,
+          files_owned_count: 3,
+        }),
+        makeEvent({
+          recorded_at: '2026-12-05T16:01:00.000Z',
+          flashmob_slug: 'retry-wave',
+          wave_number: 2,
+          slice_id: 'slice-x',
+          persona_id: 'neckbeard',
+          worker_model_family: 'claude',
+          checker_model_family: 'claude',
+          latency_ms: 200,
+          retry_count: 0,
+          checker_verdict: 'pass',
+          input_tokens: 1000,
+          output_tokens: 500,
+          cached_tokens: 0,
+          estimated_cost_usd: 0.03,
+          files_owned_count: 3,
+        }),
+        // Cross-family with 0% reject, 0% retry on healthy 5-8 band:
+        // same-family caught 50% vs cross-family 0% -> MUST NOT trigger correlatedBlindSpotDetected!
+        makeEvent({
+          recorded_at: '2026-12-05T16:02:00.000Z',
+          flashmob_slug: 'retry-wave',
+          wave_number: 2,
+          slice_id: 'slice-y',
+          persona_id: 'neckbeard',
+          worker_model_family: 'claude',
+          checker_model_family: 'gpt',
+          latency_ms: 150,
+          retry_count: 0,
+          checker_verdict: 'pass',
+          input_tokens: 1000,
+          output_tokens: 500,
+          cached_tokens: 0,
+          estimated_cost_usd: 0.02,
+          files_owned_count: 6,
+        }),
+        // Error-only oversized slice (0 retries, 0 rejects, 100% error) must appear in flaggedSlices and split reason
+        makeEvent({
+          recorded_at: '2026-12-05T16:03:00.000Z',
+          flashmob_slug: 'retry-wave',
+          wave_number: 3,
+          slice_id: 'slice-err',
+          persona_id: 'neckbeard',
+          worker_model_family: 'claude',
+          checker_model_family: null,
+          checker_handle: null,
+          latency_ms: 500,
+          retry_count: 0,
+          checker_verdict: 'error',
+          input_tokens: 1000,
+          output_tokens: 500,
+          cached_tokens: 0,
+          estimated_cost_usd: 0.01,
+          files_owned_count: 10,
+        }),
+      ],
+      { dbPath: mathDb }
+    );
+
+    const summary = summarizeTelemetry({ dbPath: mathDb });
+    assert.equal(summary.global.eventCount, 4);
+    assert.equal(summary.global.uniqueSliceCount, 3);
+    // Total tokens = 4 * 1500 = 6000 across 3 unique slices => 2000 tokens/slice (not 1500)
+    assert.equal(summary.global.tokensPerSlice, 2000);
+
+    const rec = recommendWavePolicy({ dbPath: mathDb });
+    assert.equal(
+      rec.reviewerPairing.correlatedBlindSpotDetected,
+      false,
+      'same-family catching more defects than cross-family must not false-positive as blind spot'
+    );
+    // Band 5-8 is optimal (maxFiles=8); band 3-4 spiked, so split-oversized-slices must NOT advise splitting 3-4 to <= 8
+    assert.equal(rec.sliceSizing.optimalBand, '5-8');
+    assert.equal(rec.sliceSizing.recommendedMaxFilesPerSlice, 8);
+    assert.equal(
+      rec.recommendations.some((r) => r.kind === 'split-oversized-slices' && r.band === '3-4'),
+      false
+    );
+    // Band 9+ (minFiles=9 > 8) spiked on errorRate -> must emit split-oversized-slices mentioning error and flag slice-err
+    const errSplitRec = rec.recommendations.find((r) => r.kind === 'split-oversized-slices' && r.band === '9+');
+    assert.ok(errSplitRec);
+    assert.match(errSplitRec.reason, /error/);
+    assert.ok(rec.sliceSizing.flaggedSlices.some((s) => s.sliceId === 'slice-err' && s.errorRate === 1));
+
+    // capRecommendReport is idempotent when re-applied to an already-truncated report
+    const preTrunc = { ...rec, truncated: true, omittedCount: 7 };
+    const reCapped = capRecommendReport(preTrunc, MAX_TELEMETRY_OUTPUT_BYTES);
+    assert.equal(reCapped.truncated, true);
+    assert.equal(reCapped.omittedCount, 7);
+
+    // 6d. Relative dbPath / outPath respect explicit options.cwd and runCli io.cwd
+    const subDir = path.join(tmpDir, 'workspace-rel');
+    fs.mkdirSync(subDir, { recursive: true });
+    const relRec = runCli(['telemetry', 'record', '--db', 'rel.sqlite', '--json'], {
+      cwd: subDir,
+      readStdin: () => JSON.stringify(makeEvent({ flashmob_slug: 'rel-fm', slice_id: 'rel-1' })),
+    });
+    assert.equal(relRec.ok, true);
+    assert.ok(fs.existsSync(path.join(subDir, 'rel.sqlite')));
+    const relExp = runCli(['telemetry', 'export', '--db', 'rel.sqlite', '--out', 'rel-export.json', '--json'], {
+      cwd: subDir,
+    });
+    assert.equal(relExp.ok, true);
+    assert.ok(fs.existsSync(path.join(subDir, 'rel-export.json')));
+
+    // 6e. Read-only queries succeed on 0o400 DB files without mutating or failing
+    const roDb = path.join(tmpDir, 'readonly-check.sqlite');
+    recordWaveEvent(makeEvent({ flashmob_slug: 'ro-fm', slice_id: 'ro-1' }), { dbPath: roDb });
+    if (process.platform !== 'win32') {
+      fs.chmodSync(roDb, 0o400);
+    }
+    try {
+      const roList = listWaveEvents({ dbPath: roDb });
+      assert.equal(roList.events.length, 1);
+      assert.equal(roList.events[0].slice_id, 'ro-1');
+      if (hasSqlite3Cli()) {
+        const roCliList = listWaveEvents({ dbPath: roDb, backend: 'sqlite3' });
+        assert.deepEqual(roCliList.events, roList.events);
+      }
+    } finally {
+      if (process.platform !== 'win32') {
+        fs.chmodSync(roDb, 0o600);
+      }
+    }
+
+    // 6f. Full sqlite3 CLI backend parity (fresh init, NULLs, filters, summary, recommend, export, schema_version mismatch rollback)
+    if (hasSqlite3Cli()) {
+      const cliDb = path.join(tmpDir, 'full-cli-parity.sqlite');
+      const nodeDb = path.join(tmpDir, 'full-node-parity.sqlite');
+      const parityBatch = [
+        makeEvent({
+          recorded_at: '2026-12-05T17:00:00.000Z',
+          flashmob_slug: 'parity-a',
+          wave_number: 1,
+          slice_id: 'p-1',
+          persona_id: 'neckbeard',
+          checker_handle: null,
+          checker_model_family: null,
+          checker_verdict: 'skipped',
+          files_owned_count: 1,
+          estimated_cost_usd: 0.01234567,
+        }),
+        makeEvent({
+          recorded_at: '2026-12-05T17:01:00.000Z',
+          flashmob_slug: 'parity-b',
+          wave_number: 2,
+          slice_id: 'p-2',
+          persona_id: 'measureup',
+          checker_handle: 'measureup-auditor',
+          worker_model_family: 'claude',
+          checker_model_family: 'gemini',
+          checker_verdict: 'reject',
+          retry_count: 2,
+          files_owned_count: 7,
+          estimated_cost_usd: 0.09876543,
+        }),
+      ];
+
+      initTelemetryDb({ dbPath: cliDb, backend: 'sqlite3' });
+      recordWaveEvents(parityBatch, { dbPath: cliDb, backend: 'sqlite3' });
+      initTelemetryDb({ dbPath: nodeDb, backend: 'node:sqlite' });
+      recordWaveEvents(parityBatch, { dbPath: nodeDb, backend: 'node:sqlite' });
+
+      assert.deepEqual(
+        listWaveEvents({ dbPath: cliDb, backend: 'sqlite3', flashmob: 'parity-a' }).events,
+        listWaveEvents({ dbPath: nodeDb, backend: 'node:sqlite', flashmob: 'parity-a' }).events
+      );
+      const cliSum = summarizeTelemetry({ dbPath: cliDb, backend: 'sqlite3' });
+      const nodeSum = summarizeTelemetry({ dbPath: nodeDb, backend: 'node:sqlite' });
+      assert.deepEqual({ ...cliSum, backend: 'x' }, { ...nodeSum, backend: 'x' });
+      const cliRec = recommendWavePolicy({ dbPath: cliDb, backend: 'sqlite3' });
+      const nodeRec = recommendWavePolicy({ dbPath: nodeDb, backend: 'node:sqlite' });
+      assert.deepEqual({ ...cliRec, backend: 'x' }, { ...nodeRec, backend: 'x' });
+
+      // schema_version = 2 DB must fail closed WITHOUT mutating PRAGMA user_version on sqlite3 CLI
+      const v2Db = path.join(tmpDir, 'future-v2.sqlite');
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(v2Db);
+      db.exec("CREATE TABLE telemetry_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL); INSERT INTO telemetry_meta VALUES ('schema_version', '2'); PRAGMA user_version = 2;");
+      db.close();
+      assert.throws(() => initTelemetryDb({ dbPath: v2Db, backend: 'sqlite3' }), /schema_version '2'/);
+      assert.throws(() => listWaveEvents({ dbPath: v2Db, backend: 'sqlite3' }), /schema_version '2'/);
+      const verifyDb = new DatabaseSync(v2Db, { readOnly: true });
+      const uv = verifyDb.prepare('PRAGMA user_version').get();
+      verifyDb.close();
+      assert.equal(uv.user_version, 2, 'sqlite3 CLI must not mutate PRAGMA user_version on schema_version mismatch');
+    }
+  });
+});
