@@ -323,4 +323,4 @@ npm test
 
 ## License
 
-AGPL-3.0-only — see [LICENSE](./LICENSE).
+AGPL-3.0-only — see [LICENSE](./LICENSE). Commercial dual-licensing for proprietary or closed-source use is available via [thecrewis.here](https://thecrewis.here).
