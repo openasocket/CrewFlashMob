@@ -3,6 +3,7 @@ node_modules/
 *.tmp
 .crew/flashmob/
 .crew/scenario-04-rotation.json
+.local/
 rustygraphify-out/
 /.maestro/
 __pycache__/
