@@ -50,6 +50,7 @@ function assertSafeRepoRelativeRegularFile(relPath, label, rootDir = ROOT) {
   assert.ok(relPath.length > 0 && relPath.trim() === relPath, `${label}: path must be non-empty without leading/trailing whitespace`);
   assert.equal(relPath.includes('\0'), false, `${label}: path must not contain null bytes`);
   assert.equal(relPath.startsWith('/'), false, `${label}: path must not start with "/" (${relPath})`);
+  assert.equal(relPath.startsWith('~'), false, `${label}: path must not start with "~" (${relPath})`);
   assert.equal(relPath.includes('..'), false, `${label}: path must not contain ".." (${relPath})`);
   assert.equal(relPath.includes('\\'), false, `${label}: path must not contain "\\\\" (${relPath})`);
   assert.equal(relPath.includes(':'), false, `${label}: path must not contain ":" (${relPath})`);
@@ -104,7 +105,7 @@ test('crew-persona.json tooling metadata declares strictly repo-contained relati
   assert.ok(toolInstaller && typeof toolInstaller === 'object' && !Array.isArray(toolInstaller), 'tooling.toolInstaller must be a plain object');
   assert.equal(toolInstaller.script, 'scripts/install-tools.js');
   const resolvedInstaller = assertSafeRepoRelativeRegularFile(toolInstaller.script, 'tooling.toolInstaller.script');
-  assert.equal(require.resolve(resolvedInstaller), resolvedInstaller, 'tooling.toolInstaller.script must resolve cleanly');
+  assert.equal(require.resolve(resolvedInstaller), fs.realpathSync(resolvedInstaller), 'tooling.toolInstaller.script must resolve cleanly');
   assert.deepEqual(toolInstaller.checkArgs, ['--check', '--json']);
   assert.deepEqual(toolInstaller.tools, ['rustygraphify', 'sloptimize', 'jq', 'sqlite3']);
   for (const toolId of toolInstaller.tools) {

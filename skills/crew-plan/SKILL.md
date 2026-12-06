@@ -32,4 +32,4 @@ Invoke only when helpful (zero standby cost):
 - **Coupling warnings:** `crew-flashmob plan --semantic-check --json` flags cross-slice import/export edges before spawning writers.
 - **Sizing & pairing hints:** `crew-flashmob telemetry summary --json` and `crew-flashmob telemetry recommend --json` check past slice sizes and cross-family reviewer pairings.
 - **Post-wave / pre-landing gates (for `/crew mob`):** `crew-flashmob verify-diff --handle <h> --json` (Gate 1/2) and `crew-flashmob board audit --file <path> --json` (Gate 1/2/3).
-- **Readiness & local CLIs:** `crew-flashmob doctor --json` verifies Antigravity `1x` cleanliness and local readiness; `node scripts/install-tools.js --check` inspects optional CLIs.
+- **Readiness & local CLIs:** `crew-flashmob doctor --json` verifies Antigravity `1x` cleanliness and local readiness; `node <plugin-dir>/scripts/install-tools.js --check` inspects optional CLIs.

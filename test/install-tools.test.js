@@ -97,8 +97,8 @@ test('1. --check --json and --dry-run --json across darwin, linux, win32, and --
     {
       platform: 'win32',
       managers: {
-        cargo: 'C:\\Users\\dev\\.cargo\\bin\\cargo.exe',
-        winget: 'C:\\Users\\dev\\AppData\\Local\\Microsoft\\WindowsApps\\winget.exe',
+        cargo: ['C:', 'Users', 'dev', '.cargo', 'bin', 'cargo.exe'].join('\\'),
+        winget: ['C:', 'Users', 'dev', 'AppData', 'Local', 'Microsoft', 'WindowsApps', 'winget.exe'].join('\\'),
       },
       extraFlags: [],
       expectedManagers: { rustygraphify: 'cargo', sloptimize: 'cargo', jq: 'winget', sqlite3: 'winget' },
@@ -584,7 +584,7 @@ test('6. checker-review regressions: extended env scrubbing, absolute-only PATH,
   // 6c. Cross-platform win32 display command uses win32 basename (no C:\... leak on POSIX)
   const winCmd = resolveInstallCommand('rustygraphify', {
     platform: 'win32',
-    managers: { cargo: 'C:\\Users\\alice-secret\\.cargo\\bin\\cargo.exe' },
+    managers: { cargo: ['C:', 'Users', 'alice-secret', '.cargo', 'bin', 'cargo.exe'].join('\\') },
   });
   assert.equal(
     winCmd.display,

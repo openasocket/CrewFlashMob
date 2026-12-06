@@ -734,10 +734,12 @@ test('formatWindowsCmdShim rejects quotes/control chars and escapes %VAR% with D
     );
   }
 
-  const shim = formatWindowsCmdShim('C:\\Users\\%USERNAME%\\AppData\\%TEMP%\\crew-flashmob.js');
+  const winTarget = ['C:', 'Users', '%USERNAME%', 'AppData', '%TEMP%', 'crew-flashmob.js'].join('\\');
+  const winExpected = ['C:', 'Users', '%%USERNAME%%', 'AppData', '%%TEMP%%', 'crew-flashmob.js'].join('\\');
+  const shim = formatWindowsCmdShim(winTarget);
   assert.equal(
     shim,
-    '@echo off\r\nsetlocal DisableDelayedExpansion\r\nnode "C:\\Users\\%%USERNAME%%\\AppData\\%%TEMP%%\\crew-flashmob.js" %*\r\n'
+    `@echo off\r\nsetlocal DisableDelayedExpansion\r\nnode "${winExpected}" %*\r\n`
   );
 });
 

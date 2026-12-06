@@ -118,7 +118,7 @@ Run only when needed (zero standby cost; no auto-installs):
 - **Post-wave Gate 1/2 diff check:** `crew-flashmob verify-diff --handle <h|all> --plan <p> --json` enforces disjoint writer ownership and read-only verifiers.
 - **Pre-landing Gate 1/2/3 board audit:** `crew-flashmob board audit --file .crew/flashmob/<name>/board.md --json` verifies roster, ownership, verifiers, and `<= 3` rounds.
 - **Wave telemetry & sizing:** `crew-flashmob telemetry summary --json` and `crew-flashmob telemetry recommend --json` surface token burn, slice-size hints, and cross-family pairing.
-- **Readiness & optional local CLIs:** `crew-flashmob doctor --json` checks Antigravity `1x` drift and tool/dataset readiness; `node scripts/install-tools.js --check` checks optional CLIs.
+- **Readiness & optional local CLIs:** `crew-flashmob doctor --json` checks Antigravity `1x` drift and tool/dataset readiness; `node <plugin-dir>/scripts/install-tools.js --check` checks optional CLIs.
 
 ## Git Commit Trailer & Release Notes
 
