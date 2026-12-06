@@ -24,6 +24,8 @@
  *                                                       Recommend slice sizing & cross-family reviewer pairing (<= 8 KiB).
  *   crew-flashmob telemetry export --out <path> [--db <path>] [--flashmob <slug>] [--json]
  *                                                       Atomically export full telemetry report to --out.
+ *   crew-flashmob doctor [--cwd <dir>] [--enclave] [--json]
+ *                                                       Read-only readiness & Antigravity 1x drift check (<= 8 KiB).
  *   crew-flashmob status [--json] [--cwd <dir>]         List installed Crew personas and active flashmob boards.
  */
 
@@ -78,6 +80,14 @@ function loadBoardAudit() {
     boardAuditMod = require('../lib/board-audit');
   }
   return boardAuditMod;
+}
+
+let crewInfraMod = null;
+function loadCrewInfra() {
+  if (!crewInfraMod) {
+    crewInfraMod = require('../lib/crew-infra');
+  }
+  return crewInfraMod;
 }
 
 function resolveCommandCwd(cwdFlag, ioCwd) {
@@ -511,6 +521,52 @@ function formatPlanHuman(plan) {
   return lines.join('\n');
 }
 
+function formatDoctorHuman(report) {
+  const status = report.ok ? 'PASS' : 'FAIL';
+  const h = report.harness || {};
+  const g = report.graph || {};
+  const t = report.telemetry || {};
+  const tools = report.tools || {};
+  const datasets = report.datasets || {};
+  const warnings = Array.isArray(report.warnings) ? report.warnings : [];
+
+  const lines = [
+    `CrewFlashMob Doctor ${status}: antigravity1x=${report.antigravity1xClean ? 'clean' : 'DRIFT'}, enclave=${report.enclaveMode ? 'on' : 'off'}`,
+    `  Harness: ${h.host || 'undetected'} (source=${h.source || 'undetected'}${h.billingGuard ? `, guard=${h.billingGuard}` : ''})`,
+  ];
+
+  const toolSummary = Object.entries(tools)
+    .map(([id, info]) => `${id}(${info.binary})=${info.available ? 'ok' : 'missing'}`)
+    .join(', ');
+  lines.push(`  Tools: ${toolSummary || 'none'}`);
+
+  const graphMeta = g.present
+    ? `${g.status} (${g.bytes} B, age=${g.ageSeconds}s)`
+    : `${g.status}${g.reason ? ` (${g.reason})` : ''}`;
+  lines.push(`  Graph (${g.path || 'rustygraphify-out/graph.json'}): ${graphMeta}`);
+
+  const telemetryMeta = t.present
+    ? `${t.status} (${t.bytes} B, backend=${t.backend})`
+    : `${t.status} (backend=${t.backend}${t.reason ? `, ${t.reason}` : ''})`;
+  lines.push(`  Telemetry (${t.path || '.local/wave-telemetry.sqlite'}): ${telemetryMeta}`);
+
+  const datasetSummary = Object.entries(datasets)
+    .map(([id, info]) => `${id}=${info.status}${info.version ? `@${info.version}` : ''}`)
+    .join(', ');
+  lines.push(`  Datasets: ${datasetSummary || 'none'}`);
+
+  if (warnings.length > 0) {
+    lines.push(`  Warnings (${warnings.length}):`);
+    for (const w of warnings) {
+      lines.push(`    - [${w.severity}] ${w.code} (${w.location}): ${w.message}`);
+    }
+  }
+  if (report.truncated && report.omittedCount > 0) {
+    lines.push(`  ... (+${report.omittedCount} warnings omitted to stay within 8 KiB cap)`);
+  }
+  return lines.join('\n');
+}
+
 function formatUsage() {
   return [
     'Usage: crew-flashmob <command> [options]',
@@ -537,6 +593,8 @@ function formatUsage() {
     '                               Recommend slice sizing and cross-family reviewer pairing (<= 8 KiB)',
     '  telemetry export --out <p> [--db <p>] [--flashmob <slug>] [--persona <id>] [--format json|ndjson] [--cwd <d>] [--json]',
     '                               Atomically export full telemetry dataset to --out',
+    '  doctor [--cwd <d>] [--enclave] [--json]',
+    '                               Read-only readiness & Antigravity 1x drift check (<= 8 KiB)',
     '  status [--json] [--cwd <d>]  List installed Crew personas, detected harness, and active boards',
     '  -h, --help                   Show this help message',
   ].join('\n');
@@ -1089,6 +1147,30 @@ function runCli(argv, io = {}) {
     }
 
     throw new Error(`Unknown telemetry subcommand: ${sub || '(missing)'}`);
+  }
+
+  if (cmd === 'doctor') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'doctor',
+      booleans: ['--json', '--enclave'],
+      values: ['--cwd'],
+    });
+    const asJson = flags.has('--json');
+    const enclave = flags.has('--enclave');
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    const { MAX_DOCTOR_OUTPUT_BYTES, runDoctor } = loadCrewInfra();
+    const report = runDoctor({
+      cwd: resolvedCwd,
+      env,
+      enclave,
+      maxBytes: asJson ? MAX_DOCTOR_OUTPUT_BYTES - 1 : MAX_DOCTOR_OUTPUT_BYTES,
+    });
+    return {
+      ok: report.ok,
+      exitCode: report.ok ? 0 : 1,
+      stdout: asJson ? `${JSON.stringify(report)}\n` : `${formatDoctorHuman(report)}\n`,
+      data: report,
+    };
   }
 
   if (cmd === 'status') {
