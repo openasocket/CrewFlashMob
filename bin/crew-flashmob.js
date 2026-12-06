@@ -14,6 +14,14 @@
  *   crew-flashmob harness [--json]                      Detect active runtime harness & provider policy.
  *   crew-flashmob board validate --file <path>          Validate a `.crew/flashmob/<name>/board.md` file.
  *   crew-flashmob board post --file <path> --flashmob <slug> --number <n> --from <h> --to <h> [--body <text>]
+ *   crew-flashmob telemetry record [--db <path>] [--json]
+ *                                                       Record wave telemetry event(s) (<= 256 KiB JSON on stdin).
+ *   crew-flashmob telemetry summary [--db <path>] [--flashmob <slug>] [--limit <n>] [--json]
+ *                                                       Summarize wave latency, retries, rejections, and burn (<= 8 KiB).
+ *   crew-flashmob telemetry recommend [--db <path>] [--persona <id>] [--json]
+ *                                                       Recommend slice sizing & cross-family reviewer pairing (<= 8 KiB).
+ *   crew-flashmob telemetry export --out <path> [--db <path>] [--flashmob <slug>] [--json]
+ *                                                       Atomically export full telemetry report to --out.
  *   crew-flashmob status [--json] [--cwd <dir>]         List installed Crew personas and active flashmob boards.
  */
 
@@ -53,6 +61,24 @@ const STDIN_CHUNK_BYTES = 16 * 1024;
 const STDIN_EAGAIN_WAIT_MS = 10;
 const STDIN_MAX_EAGAIN_RETRIES = 500;
 const STDIN_WAIT_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+
+let waveTelemetryMod = null;
+function loadWaveTelemetry() {
+  if (!waveTelemetryMod) {
+    waveTelemetryMod = require('../lib/wave-telemetry');
+  }
+  return waveTelemetryMod;
+}
+
+function resolveOptionalCwdPath(rawPath, cwdFlag, resolvedCwd) {
+  if (rawPath === undefined) return undefined;
+  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
+    throw new Error('Invalid file path');
+  }
+  const trimmed = rawPath.trim();
+  if (!cwdFlag || path.isAbsolute(trimmed)) return trimmed;
+  return `${resolvedCwd}${path.sep}${trimmed}`;
+}
 
 function readStdinBounded(maxBytes = MAX_STDIN_BYTES, fd = 0, readSyncFn = fs.readSync) {
   if (!Number.isInteger(maxBytes) || maxBytes < 0) {
@@ -280,6 +306,57 @@ function formatSliceAuditHuman(verdict) {
   return lines.join('\n');
 }
 
+function formatTelemetrySummaryHuman(report) {
+  const g = report.global || {};
+  const lines = [
+    `Telemetry Summary (backend=${report.backend}, events=${g.eventCount ?? 0}, slices=${g.uniqueSliceCount ?? 0}, flashmobs=${g.flashmobCount ?? 0})`,
+    `  Latency: median=${g.medianLatencyMs ?? 0}ms, p95=${g.p95LatencyMs ?? 0}ms | Retries: ${((g.retryRate ?? 0) * 100).toFixed(1)}% (${g.totalRetries ?? 0} total) | Rejections: ${((g.checkerRejectionRate ?? 0) * 100).toFixed(1)}% (pass=${g.acceptedCount ?? 0}, reject=${g.rejectedCount ?? 0}, error=${g.errorCount ?? 0}, skipped=${g.skippedCount ?? 0})`,
+    `  Burn: totalTokens=${g.totalTokens ?? 0} (in=${g.totalInputTokens ?? 0}, out=${g.totalOutputTokens ?? 0}, cached=${g.totalCachedTokens ?? 0}), tokens/slice=${g.tokensPerSlice ?? 0}, cost=$${Number(g.totalEstimatedCostUsd ?? 0).toFixed(4)}${g.costPerAcceptedSliceUsd !== null && g.costPerAcceptedSliceUsd !== undefined ? `, cost/accepted=$${Number(g.costPerAcceptedSliceUsd).toFixed(4)}` : ''}`,
+  ];
+  const flashmobs = Array.isArray(report.flashmobs) ? report.flashmobs : [];
+  if (flashmobs.length > 0) {
+    lines.push(`Flashmobs (${flashmobs.length}):`);
+    for (const f of flashmobs) {
+      lines.push(
+        `  - ${f.flashmobSlug}: waves=${f.waveCount} events=${f.eventCount} median=${f.medianLatencyMs}ms p95=${f.p95LatencyMs}ms retry=${(f.retryRate * 100).toFixed(1)}% reject=${(f.checkerRejectionRate * 100).toFixed(1)}% tokens/slice=${f.tokensPerSlice} cost=$${Number(f.totalEstimatedCostUsd ?? 0).toFixed(4)}`
+      );
+    }
+  }
+  if (report.truncated && report.omittedCount > 0) {
+    lines.push(`  ... (+${report.omittedCount} omitted; use \`telemetry export --out <path>\` for full dataset)`);
+  }
+  return lines.join('\n');
+}
+
+function formatTelemetryRecommendHuman(report) {
+  const sizing = report.sliceSizing || {};
+  const pairing = report.reviewerPairing || {};
+  const same = pairing.sameFamily || {};
+  const cross = pairing.crossFamily || {};
+  const lines = [
+    `Telemetry Recommendations (backend=${report.backend}, sampleSize=${report.sampleSize ?? 0}, optimalBand=${sizing.optimalBand || 'none'}, maxFiles=${sizing.recommendedMaxFilesPerSlice ?? 'n/a'})`,
+    `  Reviewer Pairing: preferCrossFamily=${Boolean(pairing.preferCrossFamily)}, blindSpotDetected=${Boolean(pairing.correlatedBlindSpotDetected)}, sameFamilyReject=${((same.checkerRejectionRate ?? 0) * 100).toFixed(1)}% (n=${same.eventCount ?? 0}), crossFamilyReject=${((cross.checkerRejectionRate ?? 0) * 100).toFixed(1)}% (n=${cross.eventCount ?? 0})`,
+  ];
+  const recommendedPairings = Array.isArray(pairing.recommendedPairings) ? pairing.recommendedPairings : [];
+  for (const p of recommendedPairings) {
+    lines.push(`  - pairing ${p.workerModelFamily} -> ${p.recommendedCheckerFamily} (${p.applyTo}): ${p.rationale}`);
+  }
+  const flagged = Array.isArray(sizing.flaggedSlices) ? sizing.flaggedSlices : [];
+  for (const s of flagged) {
+    lines.push(
+      `  - flagged ${s.flashmobSlug}/${s.sliceId} (${s.personaId}, files=${s.filesOwnedCount}): retry=${(s.retryRate * 100).toFixed(1)}% reject=${(s.checkerRejectionRate * 100).toFixed(1)}% -> ${s.recommendation}`
+    );
+  }
+  const recs = Array.isArray(report.recommendations) ? report.recommendations : [];
+  for (const r of recs) {
+    lines.push(`  - [${r.severity}] ${r.kind}: ${r.reason}`);
+  }
+  if (report.truncated && report.omittedCount > 0) {
+    lines.push(`  ... (+${report.omittedCount} omitted; use \`telemetry export --out <path>\` for full dataset)`);
+  }
+  return lines.join('\n');
+}
+
 function resolvePlanInput(parsed, env, sourceLabel = 'stdin') {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`Invalid input on ${sourceLabel}: expected a validated flashmob plan or FlashmobRequest object`);
@@ -372,6 +449,14 @@ function formatUsage() {
     '  board validate --file <p>    Validate a closed-marker Crew flashmob board file',
     '  board post --file <p> --flashmob <slug> --number <n> --from <h> --to <h> [--body <text>]',
     '                               Atomically append an idempotent post (reads stdin if --body omitted)',
+    '  telemetry record [--db <p>] [--json]',
+    '                               Record wave event or array (<= 256 KiB JSON on stdin) into SQLite',
+    '  telemetry summary [--db <p>] [--flashmob <slug>] [--limit <n>] [--json]',
+    '                               Summarize wave latency, retries, rejections, and token burn (<= 8 KiB)',
+    '  telemetry recommend [--db <p>] [--persona <id>] [--json]',
+    '                               Recommend slice sizing and cross-family reviewer pairing (<= 8 KiB)',
+    '  telemetry export --out <p> [--db <p>] [--flashmob <slug>] [--json]',
+    '                               Atomically export full telemetry dataset to --out',
     '  status [--json] [--cwd <d>]  List installed Crew personas, detected harness, and active boards',
     '  -h, --help                   Show this help message',
   ].join('\n');
@@ -715,6 +800,180 @@ function runCli(argv, io = {}) {
       };
     }
     throw new Error(`Unknown board subcommand: ${sub || '(missing)'}`);
+  }
+
+  if (cmd === 'telemetry') {
+    const sub = args.shift();
+    if (sub === 'record') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'telemetry record',
+        booleans: ['--json'],
+        values: ['--db', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const cwdFlag = flags.get('--cwd');
+      const cwd = cwdFlag || io.cwd || process.cwd();
+      if (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0')) {
+        throw new Error('Invalid --cwd path');
+      }
+      if (cwdFlag) assertNoAncestorSymlinks(cwd, 'working directory');
+      const resolvedCwd = path.resolve(cwd);
+      const dbPath = resolveOptionalCwdPath(flags.get('--db'), cwdFlag, resolvedCwd);
+
+      const raw = readStdin(MAX_STDIN_BYTES);
+      if (typeof raw !== 'string') {
+        throw new Error('Invalid stdin payload: expected UTF-8 JSON string');
+      }
+      if (Buffer.byteLength(raw, 'utf8') > MAX_STDIN_BYTES) {
+        throw new Error(`Input exceeds ${MAX_STDIN_BYTES} byte limit`);
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (err) {
+        throw new Error(`Invalid JSON on stdin: ${err.message}`);
+      }
+
+      const { recordWaveEvents } = loadWaveTelemetry();
+      const result = recordWaveEvents(parsed, { dbPath, cwd: resolvedCwd, env });
+      const previewIds =
+        result.ids.length > 10
+          ? `${result.ids.slice(0, 10).join(', ')}, ... (+${result.ids.length - 10} more)`
+          : result.ids.join(', ');
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(result)}\n`
+          : `Recorded ${result.recordedCount} wave event(s) (backend=${result.backend}, ids=[${previewIds}])\n`,
+        data: result,
+      };
+    }
+
+    if (sub === 'summary') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'telemetry summary',
+        booleans: ['--json'],
+        values: ['--db', '--flashmob', '--persona', '--limit', '--cwd'],
+        numericValues: ['--limit'],
+      });
+      const asJson = flags.has('--json');
+      const cwdFlag = flags.get('--cwd');
+      const cwd = cwdFlag || io.cwd || process.cwd();
+      if (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0')) {
+        throw new Error('Invalid --cwd path');
+      }
+      if (cwdFlag) assertNoAncestorSymlinks(cwd, 'working directory');
+      const resolvedCwd = path.resolve(cwd);
+      const dbPath = resolveOptionalCwdPath(flags.get('--db'), cwdFlag, resolvedCwd);
+      const flashmob = flags.get('--flashmob');
+      const persona = flags.get('--persona');
+      const limitRaw = flags.get('--limit');
+      let limit;
+      if (limitRaw !== undefined) {
+        if (!/^\d+$/.test(limitRaw)) {
+          throw new Error(`Invalid --limit "${limitRaw}": expected positive integer (1..10000)`);
+        }
+        limit = Number.parseInt(limitRaw, 10);
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000) {
+          throw new Error(`Invalid --limit "${limitRaw}": expected integer between 1 and 10000`);
+        }
+      }
+
+      const { MAX_TELEMETRY_OUTPUT_BYTES, summarizeTelemetry } = loadWaveTelemetry();
+      const report = summarizeTelemetry({
+        dbPath,
+        flashmob,
+        persona,
+        limit,
+        cwd: resolvedCwd,
+        env,
+        maxBytes: asJson ? MAX_TELEMETRY_OUTPUT_BYTES - 1 : MAX_TELEMETRY_OUTPUT_BYTES,
+      });
+      return {
+        ok: true,
+        stdout: asJson ? `${JSON.stringify(report)}\n` : `${formatTelemetrySummaryHuman(report)}\n`,
+        data: report,
+      };
+    }
+
+    if (sub === 'recommend') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'telemetry recommend',
+        booleans: ['--json'],
+        values: ['--db', '--persona', '--flashmob', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const cwdFlag = flags.get('--cwd');
+      const cwd = cwdFlag || io.cwd || process.cwd();
+      if (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0')) {
+        throw new Error('Invalid --cwd path');
+      }
+      if (cwdFlag) assertNoAncestorSymlinks(cwd, 'working directory');
+      const resolvedCwd = path.resolve(cwd);
+      const dbPath = resolveOptionalCwdPath(flags.get('--db'), cwdFlag, resolvedCwd);
+      const persona = flags.get('--persona');
+      const flashmob = flags.get('--flashmob');
+
+      const { MAX_TELEMETRY_OUTPUT_BYTES, recommendWavePolicy } = loadWaveTelemetry();
+      const report = recommendWavePolicy({
+        dbPath,
+        persona,
+        flashmob,
+        cwd: resolvedCwd,
+        env,
+        maxBytes: asJson ? MAX_TELEMETRY_OUTPUT_BYTES - 1 : MAX_TELEMETRY_OUTPUT_BYTES,
+      });
+      return {
+        ok: true,
+        stdout: asJson ? `${JSON.stringify(report)}\n` : `${formatTelemetryRecommendHuman(report)}\n`,
+        data: report,
+      };
+    }
+
+    if (sub === 'export') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'telemetry export',
+        booleans: ['--json'],
+        values: ['--out', '--db', '--flashmob', '--persona', '--format', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const outFlag = flags.get('--out');
+      if (!outFlag) {
+        throw new Error('Missing required --out <path>');
+      }
+      const cwdFlag = flags.get('--cwd');
+      const cwd = cwdFlag || io.cwd || process.cwd();
+      if (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0')) {
+        throw new Error('Invalid --cwd path');
+      }
+      if (cwdFlag) assertNoAncestorSymlinks(cwd, 'working directory');
+      const resolvedCwd = path.resolve(cwd);
+      const dbPath = resolveOptionalCwdPath(flags.get('--db'), cwdFlag, resolvedCwd);
+      const outPath = resolveOptionalCwdPath(outFlag, cwdFlag, resolvedCwd);
+      const flashmob = flags.get('--flashmob');
+      const persona = flags.get('--persona');
+      const format = flags.get('--format');
+
+      const { exportTelemetry } = loadWaveTelemetry();
+      const receipt = exportTelemetry({
+        outPath,
+        dbPath,
+        flashmob,
+        persona,
+        format,
+        cwd: resolvedCwd,
+        env,
+      });
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(receipt)}\n`
+          : `Exported ${receipt.eventCount} wave event(s) (${receipt.format}, ${receipt.bytesWritten} bytes) to ${receipt.outPath}\n`,
+        data: receipt,
+      };
+    }
+
+    throw new Error(`Unknown telemetry subcommand: ${sub || '(missing)'}`);
   }
 
   if (cmd === 'status') {
