@@ -595,6 +595,10 @@ function runCli(argv, io = {}) {
     }
     const baseRef = flags.get('--base');
     const cwd = flags.get('--cwd') || process.cwd();
+    if (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0')) {
+      throw new Error('Invalid --cwd path');
+    }
+    assertNoAncestorSymlinks(cwd, 'working directory');
     const planPath = flags.get('--plan');
 
     let raw;

@@ -759,3 +759,172 @@ test('6. CLI integration: verify-diff returns deterministic JSON, supports --pla
     }
   );
 });
+
+test('7. red-team & code-review regressions: git mv rename, case-insensitive env scrub, whitespace baseRef, board ownership, unborn HEAD, and strict cap', () => {
+  // 7a. `git mv` across slice boundaries flags out-of-scope path (both old & new paths audited)
+  withTempGitRepo(
+    {
+      'lib/alpha/mod.js': 'module.exports = { a: 1 };\n',
+      'lib/beta/core.js': 'module.exports = { b: 2 };\n',
+    },
+    (repoDir) => {
+      const plan = makeStandardPlan();
+      gitInRepo(repoDir, ['mv', 'lib/alpha/mod.js', 'lib/beta/moved.js']);
+      const verdict = auditSliceChanges({
+        plan,
+        handle: 'writer-a',
+        repoRoot: repoDir,
+      });
+      assert.equal(verdict.ok, false);
+      assert.ok(
+        verdict.violations.some((v) => v.kind === 'boundaryViolation' && v.path === 'lib/beta/moved.js'),
+        'expected renamed destination outside writer-a slice to trigger boundaryViolation'
+      );
+
+      // 7b. Whitespace-only baseRef fails closed instead of silently falling back to HEAD
+      assert.throws(
+        () =>
+          auditSliceChanges({
+            plan,
+            handle: 'writer-a',
+            repoRoot: repoDir,
+            baseRef: '   ',
+          }),
+        /Invalid git base ref/
+      );
+
+      // 7c. CLI verify-diff rejects symlinked --cwd before resolving relative --plan
+      const symParent = makeTempDir('crew-slice-audit-symcwd-');
+      try {
+        const linkToRepo = path.join(symParent, 'repo-link');
+        fs.symlinkSync(repoDir, linkToRepo);
+        writeFileEnsureDir(path.join(repoDir, 'plan.json'), JSON.stringify(plan));
+        assert.throws(
+          () =>
+            runCli([
+              'verify-diff',
+              '--handle',
+              'writer-a',
+              '--cwd',
+              `${linkToRepo}${path.sep}..${path.sep}${path.basename(linkToRepo)}`,
+              '--plan',
+              'plan.json',
+              '--json',
+            ]),
+          /symlink/i
+        );
+      } finally {
+        fs.rmSync(symParent, { recursive: true, force: true });
+      }
+    }
+  );
+
+  // 7d. Case-insensitive env scrubbing strips DYLD_*, LD_*, GIT_*, Node_Options, Bash_Env, Pager
+  const scrubbed = buildScrubbedGitEnv({
+    PATH: '/usr/bin',
+    Git_Dir: '/tmp/evil',
+    DYLD_FRAMEWORK_PATH: '/tmp/evil',
+    dyld_fallback_library_path: '/tmp/evil',
+    LD_LIBRARY_PATH: '/tmp/evil',
+    ld_audit: '/tmp/evil',
+    Node_Options: '--require /tmp/evil.js',
+    Bash_Env: '/tmp/evil.sh',
+    Pager: 'evil-pager',
+  });
+  assert.equal(scrubbed.Git_Dir, undefined);
+  assert.equal(scrubbed.DYLD_FRAMEWORK_PATH, undefined);
+  assert.equal(scrubbed.dyld_fallback_library_path, undefined);
+  assert.equal(scrubbed.LD_LIBRARY_PATH, undefined);
+  assert.equal(scrubbed.ld_audit, undefined);
+  assert.equal(scrubbed.Node_Options, undefined);
+  assert.equal(scrubbed.Bash_Env, undefined);
+  assert.equal(scrubbed.Pager, undefined);
+  assert.equal(scrubbed.GIT_TERMINAL_PROMPT, '0');
+  assert.equal(scrubbed.GIT_CONFIG_NOSYSTEM, '1');
+  assert.equal(scrubbed.NO_COLOR, '1');
+  assert.ok(HARDENED_GIT_FLAGS.includes('core.pager=cat'));
+  assert.ok(HARDENED_GIT_FLAGS.includes('diff.relative=false'));
+
+  // 7e. Plan declaring ownership under `.crew/flashmob` auto-enables board auditing
+  withTempGitRepo({ 'README.md': '# Init\n' }, (repoDir) => {
+    const boardPlan = planFlashmob({
+      name: 'board-owner-wave',
+      host: 'antigravity',
+      slices: [
+        makeSlice('board-writer', 'implement', ['.crew/flashmob/board-owner-wave/board.md'], true),
+        makeSlice('other-writer', 'implement', ['lib/other.js'], true),
+      ],
+    });
+    writeFileEnsureDir(
+      path.join(repoDir, '.crew', 'flashmob', 'board-owner-wave', 'board.md'),
+      '<!-- board -->\n'
+    );
+    const otherVerdict = auditSliceChanges({
+      plan: boardPlan,
+      handle: 'other-writer',
+      repoRoot: repoDir,
+    });
+    assert.equal(otherVerdict.ok, false);
+    assert.equal(otherVerdict.violations[0].ownerHandle, 'board-writer');
+  });
+
+  // 7f. Unborn HEAD (0-commit repo) audits staged & untracked files cleanly
+  const unbornRepo = makeTempDir('crew-slice-audit-unborn-');
+  try {
+    gitInRepo(unbornRepo, ['init', '-q']);
+    writeFileEnsureDir(path.join(unbornRepo, 'lib', 'alpha', 'new.js'), 'module.exports = 1;\n');
+    gitInRepo(unbornRepo, ['add', 'lib/alpha/new.js']);
+    const plan = makeStandardPlan();
+    const passVerdict = auditSliceChanges({ plan, handle: 'writer-a', repoRoot: unbornRepo });
+    assert.equal(passVerdict.ok, true);
+    assert.equal(passVerdict.checkedCount, 1);
+
+    const failVerdict = auditSliceChanges({
+      plan,
+      handle: 'neckbeard-reviewer',
+      repoRoot: unbornRepo,
+    });
+    assert.equal(failVerdict.ok, false);
+    assert.equal(failVerdict.violations[0].kind, 'readOnlyMutation');
+  } finally {
+    fs.rmSync(unbornRepo, { recursive: true, force: true });
+  }
+
+  // 7g. Strict maxBytes enforcement in capSliceAuditReport (small maxBytes fails closed; huge handle bounded)
+  assert.throws(
+    () =>
+      capSliceAuditReport(
+        {
+          schemaVersion: SCHEMA_VERSION,
+          ok: true,
+          handle: 'neckbeard-reviewer',
+          writesAllowed: false,
+          checkedCount: 0,
+          violations: [],
+        },
+        128
+      ),
+    /too small to fit empty slice audit report envelope/
+  );
+  const boundedVerdict = capSliceAuditReport(
+    {
+      schemaVersion: SCHEMA_VERSION,
+      ok: false,
+      handle: 'h'.repeat(10000),
+      writesAllowed: true,
+      checkedCount: 1,
+      violations: [
+        {
+          kind: 'boundaryViolation',
+          path: 'lib/beta/core.js',
+          ownerHandle: 'o'.repeat(10000),
+          reason: 'r'.repeat(10000),
+        },
+      ],
+    },
+    MAX_SLICE_AUDIT_OUTPUT_BYTES
+  );
+  assert.ok(Buffer.byteLength(JSON.stringify(boundedVerdict), 'utf8') <= MAX_SLICE_AUDIT_OUTPUT_BYTES);
+  assert.ok(boundedVerdict.handle.length <= 64);
+  assert.ok(boundedVerdict.violations[0].ownerHandle.length <= 64);
+});

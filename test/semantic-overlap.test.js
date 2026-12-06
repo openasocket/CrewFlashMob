@@ -805,3 +805,211 @@ test('6. CLI integration: plan --json --semantic-check and semantic-check --json
     );
   });
 });
+
+test('7. red-team & code-review regressions: ReDoS, Python/Rust edge cases, false-positive guard, symlink .. bypass, path leak, and strict cap', () => {
+  withTempDir((tmpDir) => {
+    // 7a. Adversarial ReDoS payloads across JS, Rust, Python, Prisma complete linearly (< 500ms)
+    writeFileEnsureDir(
+      path.join(tmpDir, 'redos', 'a.js'),
+      `import${' '.repeat(40000)}from\n${'\n'.repeat(60000)}`
+    );
+    writeFileEnsureDir(path.join(tmpDir, 'redos', 'b.rs'), `${'\n'.repeat(60000)}${'r##""'.repeat(10000)}`);
+    writeFileEnsureDir(path.join(tmpDir, 'redos', 'c.py'), `from ${'.'.repeat(40000)} x\n`);
+    writeFileEnsureDir(path.join(tmpDir, 'redos', 'd.prisma'), '\n'.repeat(60000));
+    const t0 = Date.now();
+    const scanRes = extractFallbackImportsAndSymbols(tmpDir, ['redos']);
+    const elapsedMs = Date.now() - t0;
+    assert.equal(scanRes.files.length, 4);
+    assert.ok(elapsedMs < 500, `expected ReDoS regression scan < 500ms, took ${elapsedMs}ms`);
+
+    // 7b. Python fallback detects relative `from .helper import` and `import pkg.shared`
+    writeFileEnsureDir(
+      path.join(tmpDir, 'pypkg', 'service.py'),
+      'from .helper import compute_score\nimport pypkg.models as models\n'
+    );
+    writeFileEnsureDir(
+      path.join(tmpDir, 'pypkg', 'helper.py'),
+      'def compute_score(x):\n    return x + 1\n'
+    );
+    const pyPlan = planFlashmob({
+      name: 'py-fallback-test',
+      host: 'antigravity',
+      slices: [
+        makeSlice('py-service', 'implement', 'pypkg/service.py'),
+        makeSlice('py-helper', 'implement', 'pypkg/helper.py'),
+      ],
+    });
+    const pyReport = checkSemanticOverlap(pyPlan, { cwd: tmpDir });
+    assert.equal(pyReport.source, 'fallback-ast');
+    assert.ok(
+      pyReport.warnings.some(
+        (w) =>
+          w.kind === 'direct-edge' &&
+          w.leftSlice === 'py-service' &&
+          w.rightSlice === 'py-helper' &&
+          w.symbols.includes('compute_score')
+      ),
+      'expected Python relative import direct-edge warning'
+    );
+
+    // 7c. Rust lifetimes ('static, 'a) do not disable // comments, and `use super::` resolves from non-mod.rs files
+    writeFileEnsureDir(
+      path.join(tmpDir, 'crates', 'demo', 'src', 'alpha.rs'),
+      [
+        "pub const TAG: &'static str = \"v1\";",
+        '// use crate::ghost::NeverImported;',
+        'use super::beta::run_beta;',
+        'pub fn run_alpha() { run_beta(); }',
+      ].join('\n')
+    );
+    writeFileEnsureDir(
+      path.join(tmpDir, 'crates', 'demo', 'src', 'beta.rs'),
+      'pub fn run_beta() {}\n'
+    );
+    writeFileEnsureDir(
+      path.join(tmpDir, 'crates', 'demo', 'src', 'ghost.rs'),
+      'pub struct NeverImported;\n'
+    );
+    const rustPlan = planFlashmob({
+      name: 'rust-super-lifetime-test',
+      host: 'antigravity',
+      slices: [
+        makeSlice('rs-alpha', 'implement', 'crates/demo/src/alpha.rs'),
+        makeSlice('rs-beta', 'implement', 'crates/demo/src/beta.rs'),
+        makeSlice('rs-ghost', 'implement', 'crates/demo/src/ghost.rs'),
+      ],
+    });
+    const rustReport = checkSemanticOverlap(rustPlan, { cwd: tmpDir });
+    assert.equal(rustReport.source, 'fallback-ast');
+    assert.ok(
+      rustReport.warnings.some(
+        (w) => w.kind === 'direct-edge' && w.leftSlice === 'rs-alpha' && w.rightSlice === 'rs-beta'
+      ),
+      'expected Rust `use super::beta` from src/alpha.rs to resolve to src/beta.rs'
+    );
+    assert.ok(
+      !rustReport.warnings.some((w) => w.rightSlice === 'rs-ghost' || w.leftSlice === 'rs-ghost'),
+      'commented-out `// use crate::ghost` after odd lifetime must not emit false positive'
+    );
+
+    // 7d. Extensionless JS import `./utils` does NOT falsely match unrelated sibling `src/utils/other.js`
+    writeFileEnsureDir(
+      path.join(tmpDir, 'src', 'app.js'),
+      "import { format } from './utils';\nexport const out = format();\n"
+    );
+    writeFileEnsureDir(
+      path.join(tmpDir, 'src', 'utils', 'other.js'),
+      'export function unrelated() { return 42; }\n'
+    );
+    const noFalsePosPlan = planFlashmob({
+      name: 'js-no-parent-inversion',
+      host: 'antigravity',
+      slices: [
+        makeSlice('app-slice', 'implement', 'src/app.js'),
+        makeSlice('other-slice', 'implement', 'src/utils/other.js'),
+      ],
+    });
+    const noFalsePosReport = checkSemanticOverlap(noFalsePosPlan, { cwd: tmpDir });
+    assert.equal(noFalsePosReport.warningCount, 0);
+
+    // 7e. Relative `--graph symlinkDir/../graph.json` and symlinked repoRoot with external graphPath fail closed
+    const realGraphPath = path.join(tmpDir, 'real-graph.json');
+    const graphPayload = {
+      nodes: [
+        {
+          id: 'v2:lib/a.js::fnA',
+          label: '/var/private/path/leak.js',
+          source_file: 'lib/a.js',
+          community: 2,
+        },
+        {
+          id: 'v2:lib/b.js::fnB',
+          label: 'fnB',
+          source_file: 'lib/b.js',
+          community: 2,
+        },
+        {
+          id: 'v2:lib/shared.js::SharedHelper',
+          label: 'SharedHelper',
+          source_file: 'lib/shared.js',
+          community: 3,
+        },
+      ],
+      edges: [
+        { source: 'v2:lib/a.js::fnA', target: 'v2:lib/shared.js::SharedHelper', relation: 'calls', confidence_score: 0.9, weight: 1 },
+        { source: 'v2:lib/b.js::fnB', target: 'v2:lib/shared.js::SharedHelper', relation: 'references', confidence_score: 0.9, weight: 1 },
+      ],
+    };
+    writeFileEnsureDir(realGraphPath, JSON.stringify(graphPayload));
+    const linkDir = path.join(tmpDir, 'sym-dir');
+    fs.symlinkSync(tmpDir, linkDir);
+
+    const abPlan = planFlashmob({
+      name: 'sym-and-order-test',
+      host: 'antigravity',
+      slices: [
+        makeSlice('slice-a', 'implement', 'lib/a.js'),
+        makeSlice('slice-b', 'implement', 'lib/b.js'),
+      ],
+    });
+    assert.throws(
+      () => checkSemanticOverlap(abPlan, { cwd: tmpDir, graphPath: 'sym-dir/../real-graph.json' }),
+      /symlink/i
+    );
+    assert.throws(
+      () => checkSemanticOverlap(abPlan, { cwd: linkDir, graphPath: realGraphPath }),
+      /symlink/i
+    );
+
+    // 7f. Path-like node.label never leaks into symbols/advice, and reversed edges yield identical output
+    const reportForward = checkSemanticOverlap(abPlan, { cwd: tmpDir, graphPath: realGraphPath });
+    assert.ok(!JSON.stringify(reportForward).includes('/var/private/path'));
+    const reversedGraphPath = path.join(tmpDir, 'reversed-graph.json');
+    writeFileEnsureDir(
+      reversedGraphPath,
+      JSON.stringify({ ...graphPayload, edges: [...graphPayload.edges].reverse() })
+    );
+    const reportReversed = checkSemanticOverlap(abPlan, { cwd: tmpDir, graphPath: reversedGraphPath });
+    assert.equal(JSON.stringify(reportForward), JSON.stringify(reportReversed));
+
+    // 7g. Strict maxBytes enforcement: small maxBytes that cannot fit empty envelope fails closed; oversized fields are bounded
+    assert.throws(
+      () =>
+        capSemanticReport(
+          { schemaVersion: 1, source: 'rustygraphify', writerSlicesChecked: 2, warnings: [] },
+          128
+        ),
+      /too small to fit empty semantic report envelope/
+    );
+    assert.throws(
+      () => checkSemanticOverlap(abPlan, { cwd: tmpDir, maxBytes: 10 }),
+      /Invalid maxBytes/
+    );
+    const boundedReport = capSemanticReport(
+      {
+        schemaVersion: 1,
+        source: 'x'.repeat(20000),
+        writerSlicesChecked: 2,
+        warnings: [
+          {
+            severity: 'high',
+            kind: 'direct-edge',
+            leftSlice: 'a'.repeat(5000),
+            rightSlice: 'b'.repeat(5000),
+            leftPath: 'p/'.repeat(5000),
+            rightPath: 'q/'.repeat(5000),
+            symbols: ['s'.repeat(5000)],
+            relation: 'r'.repeat(5000),
+            community: 'c'.repeat(5000),
+            advice: 'm'.repeat(5000),
+          },
+        ],
+      },
+      MAX_SEMANTIC_OUTPUT_BYTES
+    );
+    assert.equal(boundedReport.source, 'none');
+    assert.equal(boundedReport.warnings.length, 1);
+    assert.ok(Buffer.byteLength(JSON.stringify(boundedReport), 'utf8') <= MAX_SEMANTIC_OUTPUT_BYTES);
+    assert.ok(boundedReport.warnings[0].symbols[0].length <= 80);
+  });
+});
