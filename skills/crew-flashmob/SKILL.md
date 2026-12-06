@@ -110,6 +110,16 @@ Workers finish the wave and stop. The board is how the next wave wakes the right
 
 When the verifier reports a problem, send that note to the owning worker only, let that worker post the fix, then run the verifier again. Then tell the user what landed and what is still open.
 
+## On-Demand Tooling (<= 8 KiB JSON)
+
+Run only when needed (zero standby cost; no auto-installs):
+
+- **Pre-wave coupling check:** `crew-flashmob plan --semantic-check --json` (or `semantic-check --json`) flags cross-slice imports/exports (`<= 8 KiB`).
+- **Post-wave Gate 1/2 diff check:** `crew-flashmob verify-diff --handle <h|all> --plan <p> --json` enforces disjoint writer ownership and read-only verifiers.
+- **Pre-landing Gate 1/2/3 board audit:** `crew-flashmob board audit --file .crew/flashmob/<name>/board.md --json` verifies roster, ownership, verifiers, and `<= 3` rounds.
+- **Wave telemetry & sizing:** `crew-flashmob telemetry summary --json` and `crew-flashmob telemetry recommend --json` surface token burn, slice-size hints, and cross-family pairing.
+- **Readiness & optional local CLIs:** `crew-flashmob doctor --json` checks Antigravity `1x` drift and tool/dataset readiness; `node scripts/install-tools.js --check` checks optional CLIs.
+
 ## Git Commit Trailer & Release Notes
 
 - **Always include the `Crew:` git commit trailer** (unless explicitly opted out via `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`). The **Flashmob coordinator** owns adding **one** single-line commit trailer when landing verified slices — use `plan.gitTrailer` from `crew-flashmob plan --json` (workers do not add competing trailers). Example:

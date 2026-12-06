@@ -24,3 +24,12 @@ You are the **Crew planner** (`HeadHoncho` coordinator posture). Your job is to 
 4. **Present the validated plan concisely and stop:**
    - Show: flashmob slug, host, `separateWorkingCopies` (`true` if `> 1` writer), slice table (`handle`, `lane`/`persona`, `skill`, `writes`, `owns`, `doneWhen`), assigned read-only verifier(s), and host spawn rule (`self`/`research` at `1x` on Antigravity; `worker`/`explorer` on Codex; `general-purpose`/`explore` with `max_depth = 1, max_concurrent <= 4` on Grok; installed persona skills on Claude & other CLIs).
    - Do **not** start workers or write `.crew/flashmob/<name>/board.md` yet. Ask if the user wants to adjust any slice or run it now with `/crew mob` / `/crew-flashmob`.
+
+## On-Demand Tooling (<= 8 KiB JSON)
+
+Invoke only when helpful (zero standby cost):
+
+- **Coupling warnings:** `crew-flashmob plan --semantic-check --json` flags cross-slice import/export edges before spawning writers.
+- **Sizing & pairing hints:** `crew-flashmob telemetry summary --json` and `crew-flashmob telemetry recommend --json` check past slice sizes and cross-family reviewer pairings.
+- **Post-wave / pre-landing gates (for `/crew mob`):** `crew-flashmob verify-diff --handle <h> --json` (Gate 1/2) and `crew-flashmob board audit --file <path> --json` (Gate 1/2/3).
+- **Readiness & local CLIs:** `crew-flashmob doctor --json` verifies Antigravity `1x` cleanliness and local readiness; `node scripts/install-tools.js --check` inspects optional CLIs.
