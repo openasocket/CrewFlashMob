@@ -14,6 +14,8 @@
  *   crew-flashmob harness [--json]                      Detect active runtime harness & provider policy.
  *   crew-flashmob board validate --file <path>          Validate a `.crew/flashmob/<name>/board.md` file.
  *   crew-flashmob board post --file <path> --flashmob <slug> --number <n> --from <h> --to <h> [--body <text>]
+ *   crew-flashmob board audit --file <path> [--plan <path>] [--max-rounds <n>] [--json]
+ *                                                       Audit all 3 CrewFlashMob landing gates on a board (<= 8 KiB).
  *   crew-flashmob telemetry record [--db <path>] [--json]
  *                                                       Record wave telemetry event(s) (<= 256 KiB JSON on stdin).
  *   crew-flashmob telemetry summary [--db <path>] [--flashmob <slug>] [--limit <n>] [--json]
@@ -68,6 +70,14 @@ function loadWaveTelemetry() {
     waveTelemetryMod = require('../lib/wave-telemetry');
   }
   return waveTelemetryMod;
+}
+
+let boardAuditMod = null;
+function loadBoardAudit() {
+  if (!boardAuditMod) {
+    boardAuditMod = require('../lib/board-audit');
+  }
+  return boardAuditMod;
 }
 
 function resolveOptionalCwdPath(rawPath, cwdFlag, resolvedCwd) {
@@ -328,6 +338,51 @@ function formatTelemetrySummaryHuman(report) {
   return lines.join('\n');
 }
 
+function formatBoardAuditHuman(report) {
+  const status = report.readyToLand ? 'READY TO LAND' : 'NOT READY';
+  const gates = report.gates || {};
+  const gateText = [
+    `disjointOwnership=${gates.disjointOwnership ? 'PASS' : 'FAIL'}`,
+    `verified1to4=${gates.verified1to4 ? 'PASS' : 'FAIL'}`,
+    `idempotentBoard=${gates.idempotentBoard ? 'PASS' : 'FAIL'}`,
+  ].join(', ');
+  const lines = [
+    `Board Audit ${status}: flashmob=${report.flashmob || '(unknown)'}, posts=${report.postCount ?? 0}`,
+    `  Gates: ${gateText}`,
+  ];
+  if (report.boardError) {
+    lines.push(`  Board Error [${report.boardError.code}]: ${report.boardError.message}`);
+  }
+  if (Array.isArray(report.missingWorkers) && report.missingWorkers.length > 0) {
+    lines.push(`  Missing Workers (${report.missingWorkers.length}): ${report.missingWorkers.map((h) => `@${h}`).join(', ')}`);
+  }
+  if (Array.isArray(report.missingVerifiers) && report.missingVerifiers.length > 0) {
+    lines.push(`  Missing Verifiers (${report.missingVerifiers.length}): ${report.missingVerifiers.map((h) => `@${h}`).join(', ')}`);
+  }
+  if (Array.isArray(report.unverifiedSlices) && report.unverifiedSlices.length > 0) {
+    lines.push(`  Unverified Slices (${report.unverifiedSlices.length}): ${report.unverifiedSlices.map((h) => `@${h}`).join(', ')}`);
+  }
+  if (Array.isArray(report.unknownSenders) && report.unknownSenders.length > 0) {
+    lines.push(`  Unknown Senders (${report.unknownSenders.length}):`);
+    for (const s of report.unknownSenders) {
+      lines.push(`    - post #${s.postNumber}: from=@${s.from} to=@${s.to}`);
+    }
+  }
+  if (Array.isArray(report.reviewRoundsExceeded) && report.reviewRoundsExceeded.length > 0) {
+    lines.push(`  Review Rounds Exceeded (${report.reviewRoundsExceeded.length}):`);
+    for (const r of report.reviewRoundsExceeded) {
+      lines.push(`    - @${r.slice} (verifier=@${r.verifier}): ${r.rounds} rounds > max ${r.maxReviewRounds}`);
+    }
+  }
+  if (report.recommendedGitTrailer) {
+    lines.push(`  Git Trailer: ${report.recommendedGitTrailer}`);
+  }
+  if (report.truncated && report.omittedCount > 0) {
+    lines.push(`  ... (+${report.omittedCount} diagnostic entries omitted to stay within 8 KiB cap)`);
+  }
+  return lines.join('\n');
+}
+
 function formatTelemetryRecommendHuman(report) {
   const sizing = report.sliceSizing || {};
   const pairing = report.reviewerPairing || {};
@@ -353,6 +408,51 @@ function formatTelemetryRecommendHuman(report) {
   }
   if (report.truncated && report.omittedCount > 0) {
     lines.push(`  ... (+${report.omittedCount} omitted; use \`telemetry export --out <path>\` for full dataset)`);
+  }
+  return lines.join('\n');
+}
+
+function formatBoardAuditHuman(report) {
+  const status = report.readyToLand ? 'READY TO LAND' : 'NOT READY';
+  const gates = report.gates || {};
+  const gateText = [
+    `disjointOwnership=${gates.disjointOwnership ? 'PASS' : 'FAIL'}`,
+    `verified1to4=${gates.verified1to4 ? 'PASS' : 'FAIL'}`,
+    `idempotentBoard=${gates.idempotentBoard ? 'PASS' : 'FAIL'}`,
+  ].join(', ');
+  const lines = [
+    `Board Audit ${status}: flashmob=${report.flashmob || '(unknown)'}, posts=${report.postCount ?? 0}`,
+    `  Gates: ${gateText}`,
+  ];
+  if (report.boardError) {
+    lines.push(`  Board Error [${report.boardError.code}]: ${report.boardError.message}`);
+  }
+  if (Array.isArray(report.missingWorkers) && report.missingWorkers.length > 0) {
+    lines.push(`  Missing Workers (${report.missingWorkers.length}): ${report.missingWorkers.map((h) => `@${h}`).join(', ')}`);
+  }
+  if (Array.isArray(report.missingVerifiers) && report.missingVerifiers.length > 0) {
+    lines.push(`  Missing Verifiers (${report.missingVerifiers.length}): ${report.missingVerifiers.map((h) => `@${h}`).join(', ')}`);
+  }
+  if (Array.isArray(report.unverifiedSlices) && report.unverifiedSlices.length > 0) {
+    lines.push(`  Unverified Slices (${report.unverifiedSlices.length}): ${report.unverifiedSlices.map((h) => `@${h}`).join(', ')}`);
+  }
+  if (Array.isArray(report.unknownSenders) && report.unknownSenders.length > 0) {
+    lines.push(`  Unknown Senders (${report.unknownSenders.length}):`);
+    for (const s of report.unknownSenders) {
+      lines.push(`    - post #${s.postNumber}: from=@${s.from} to=@${s.to}`);
+    }
+  }
+  if (Array.isArray(report.reviewRoundsExceeded) && report.reviewRoundsExceeded.length > 0) {
+    lines.push(`  Review Rounds Exceeded (${report.reviewRoundsExceeded.length}):`);
+    for (const r of report.reviewRoundsExceeded) {
+      lines.push(`    - @${r.slice} (verifier=@${r.verifier}): ${r.rounds} rounds > max ${r.maxReviewRounds}`);
+    }
+  }
+  if (report.recommendedGitTrailer) {
+    lines.push(`  Git Trailer: ${report.recommendedGitTrailer}`);
+  }
+  if (report.truncated && report.omittedCount > 0) {
+    lines.push(`  ... (+${report.omittedCount} diagnostic entries omitted to stay within 8 KiB cap)`);
   }
   return lines.join('\n');
 }
@@ -449,6 +549,8 @@ function formatUsage() {
     '  board validate --file <p>    Validate a closed-marker Crew flashmob board file',
     '  board post --file <p> --flashmob <slug> --number <n> --from <h> --to <h> [--body <text>]',
     '                               Atomically append an idempotent post (reads stdin if --body omitted)',
+    '  board audit --file <p> [--plan <p>] [--max-rounds <n>] [--json]',
+    '                               Verify all 3 CrewFlashMob landing gates on a board (<= 8 KiB)',
     '  telemetry record [--db <p>] [--json]',
     '                               Record wave event or array (<= 256 KiB JSON on stdin) into SQLite',
     '  telemetry summary [--db <p>] [--flashmob <slug>] [--limit <n>] [--json]',
@@ -797,6 +899,71 @@ function runCli(argv, io = {}) {
         ok: true,
         stdout: asJson ? `${JSON.stringify(result, null, 2)}\n` : `Posted #${number} (${from} -> ${to}) to ${file}\n`,
         data: result,
+      };
+    }
+    if (sub === 'audit') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'board audit',
+        booleans: ['--json'],
+        values: ['--file', '--plan', '--max-rounds', '--cwd'],
+        numericValues: ['--max-rounds'],
+      });
+      const asJson = flags.has('--json');
+      const fileFlag = flags.get('--file');
+      if (!fileFlag) {
+        throw new Error('Missing required --file <path>');
+      }
+      const cwdFlag = flags.get('--cwd');
+      const cwd = cwdFlag || io.cwd || process.cwd();
+      if (typeof cwd !== 'string' || !cwd.trim() || cwd.includes('\0')) {
+        throw new Error('Invalid --cwd path');
+      }
+      if (cwdFlag) assertNoAncestorSymlinks(cwd, 'working directory');
+      const resolvedCwd = path.resolve(cwd);
+
+      const fileTarget = resolveOptionalCwdPath(fileFlag, cwdFlag, resolvedCwd);
+      assertNoAncestorSymlinks(fileTarget, 'board file');
+      const boardText = readRegularFileBounded(path.resolve(fileTarget), MAX_BOARD_BYTES, 'board file');
+
+      const planFlag = flags.get('--plan');
+      let plan;
+      if (planFlag !== undefined) {
+        const planTarget = resolveOptionalCwdPath(planFlag, cwdFlag, resolvedCwd);
+        assertNoAncestorSymlinks(planTarget, 'plan file');
+        const rawPlan = readRegularFileBounded(path.resolve(planTarget), MAX_PLAN_BYTES, 'plan file');
+        let parsedPlan;
+        try {
+          parsedPlan = JSON.parse(rawPlan);
+        } catch (err) {
+          throw new Error(`Invalid JSON in --plan: ${err.message}`);
+        }
+        plan = resolvePlanInput(parsedPlan, env, '--plan');
+      }
+
+      const maxRoundsRaw = flags.get('--max-rounds');
+      let maxReviewRounds;
+      if (maxRoundsRaw !== undefined) {
+        if (!/^\d+$/.test(maxRoundsRaw)) {
+          throw new Error(`Invalid --max-rounds "${maxRoundsRaw}": expected integer between 0 and 100`);
+        }
+        maxReviewRounds = Number.parseInt(maxRoundsRaw, 10);
+        if (!Number.isSafeInteger(maxReviewRounds) || maxReviewRounds < 0 || maxReviewRounds > 100) {
+          throw new Error(`Invalid --max-rounds "${maxRoundsRaw}": expected integer between 0 and 100`);
+        }
+      }
+
+      const { MAX_BOARD_AUDIT_OUTPUT_BYTES, auditBoard } = loadBoardAudit();
+      const report = auditBoard({
+        boardText,
+        plan,
+        maxReviewRounds,
+        maxBytes: asJson ? MAX_BOARD_AUDIT_OUTPUT_BYTES - 1 : MAX_BOARD_AUDIT_OUTPUT_BYTES,
+      });
+      return {
+        ok: report.readyToLand,
+        exitCode: report.readyToLand ? 0 : 1,
+        stdout: asJson ? `${JSON.stringify(report)}\n` : `${formatBoardAuditHuman(report)}\n`,
+        data: report,
       };
     }
     throw new Error(`Unknown board subcommand: ${sub || '(missing)'}`);
