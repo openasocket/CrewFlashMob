@@ -18,6 +18,7 @@
     "rules/",
     "scripts/install-all.js",
     "scripts/install-personas.js",
+    "scripts/install-tools.js",
     "scripts/antigravity-mode.js",
     "scripts/run-scenarios.js",
     "skills/",
@@ -63,6 +64,9 @@
     "update:personas": "node scripts/install-personas.js --update --all-harnesses",
     "personas:status": "node scripts/install-personas.js --status",
     "personas:dry-run": "node scripts/install-personas.js --dry-run",
+    "tools:check": "node scripts/install-tools.js --check",
+    "tools:dry-run": "node scripts/install-tools.js --dry-run",
+    "install:tools": "node scripts/install-tools.js",
     "assets:build": "python3 scripts/build-assets.py"
   },
   "keywords": [
