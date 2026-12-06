@@ -152,12 +152,46 @@ EOF
 #    (supports --json and --cwd <dir>):
 crew-flashmob status
 
-# 4. Validate or append an idempotent board post (reads stdin when --body is omitted):
+# 4. Validate, append, or run the 3-gate landing audit on a board:
 crew-flashmob board validate --file .crew/flashmob/date-utils/board.md
 crew-flashmob board post --file .crew/flashmob/date-utils/board.md \
   --flashmob date-utils --number 4 --from date-tests --to coordinator \
   --body "Added date helper tests; npm test exited 0."
+crew-flashmob board audit --file .crew/flashmob/date-utils/board.md --json
+
+# 5. Pre-wave semantic coupling check & post-wave git diff ownership audit (<= 8 KiB JSON):
+crew-flashmob plan --semantic-check --json < plan-request.json
+crew-flashmob semantic-check --json < plan.json
+crew-flashmob verify-diff --handle date-tests --plan plan.json --json
+
+# 6. Local SQLite wave telemetry, sizing/pairing recommendations, and doctor readiness check:
+crew-flashmob telemetry summary --json
+crew-flashmob telemetry recommend --json
+crew-flashmob telemetry export --out ./wave-telemetry-export.json --json
+crew-flashmob doctor --json
 ```
+
+## Upgraded Local Engines, Auditors & Shared Crew Bridges
+
+CrewFlashMob remains **zero-dependency** and **standby-light** — every capability below loads strictly on demand, stays within a **`<= 8 KiB` default JSON response cap**, emits **0 standby hook bytes**, and works 100% standalone without requiring the Crew desktop app:
+
+| Capability | Module / CLI | What It Does |
+| :--- | :--- | :--- |
+| **Semantic Slice-Conflict Detector** | [`lib/semantic-overlap.js`](lib/semantic-overlap.js) · `plan --semantic-check`, `semantic-check` | Consumes `rustygraphify-out/graph.json` (when present) or a built-in zero-dependency JS/TS/Rust/Python import/export parser to warn on cross-slice coupling before spawning writers (`<= 8 KiB`). Core `plan --json` stays parity-locked when omitted. |
+| **Post-Wave Diff Ownership Auditor** | [`lib/slice-audit.js`](lib/slice-audit.js) · `verify-diff` | Verifies Gate 1 (every writer edited only declared `owns[]` and never `mustNotTouch[]`) and Gate 2 (read-only verifiers/lanes modified zero files) against git diffs (`<= 8 KiB`). |
+| **Deterministic 3-Gate Board Auditor** | [`lib/board-audit.js`](lib/board-audit.js) · `board audit` | Audits Gate 1 (disjoint ownership), Gate 2 (1:4 read-only verifiers posted after checked workers, `<= 3` review rounds), and Gate 3 (closed-marker monotonic `1..200` board, zero spoofed handles); exits `0` when ready to land. |
+| **Local SQLite Wave Telemetry** | [`lib/wave-telemetry.js`](lib/wave-telemetry.js) · `telemetry record\|summary\|recommend\|export` | Stores opt-in wave metrics in `.local/wave-telemetry.sqlite` (`0o600`, `node:sqlite` or `sqlite3` fallback) to track latency, retries, rejection rates, token burn, optimal slice sizing, and cross-family reviewer pairings. |
+| **Opt-In Local CLI Tool Installer** | [`scripts/install-tools.js`](scripts/install-tools.js) · `npm run tools:check` / `install:tools` | Cross-platform installer for optional local CLIs (`rustygraphify`, `sloptimize`/`st`, `jq`, `sqlite3`) with `--check`, `--dry-run`, `--json`, `shell: false`, scrubbed child env, and zero `curl \| sh` pipes. |
+| **Readiness & 1× Drift Doctor** | [`lib/crew-infra.js`](lib/crew-infra.js) · `crew-flashmob doctor --json` | Local zero-network check for Antigravity `1×` skills-only cleanliness, optional local CLIs, `rustygraphify-out/graph.json` freshness, `.local/wave-telemetry.sqlite`, and offline dataset status (`<= 8 KiB`). |
+| **Offline Datasets, Foundry & MCP Fencing** | [`lib/crew-infra.js`](lib/crew-infra.js) · [`crew-persona.json`](crew-persona.json) | Reads `$CREW_CONFIG_DIR/datasets/` (e.g., `litellm-model-pricing`) offline with SHA-256 verification and local fallback, probes optional `crew` Foundry builtins on demand, enforces `INV-16` env-var-only read-only MCP fencing (`<untrusted_external_human_data>`), and advertises repo-contained `"tooling"` metadata in `crew-persona.json`. |
+
+### Standby Context-Cost Guardrails (Hard Invariants)
+
+Automated tests in [`test/context-budget-guardrails.test.js`](test/context-budget-guardrails.test.js) and [`test/assets-manifest.test.js`](test/assets-manifest.test.js) enforce:
+
+- Every [`skills/*/SKILL.md`](skills/crew-flashmob/SKILL.md) keeps single-line `description <= 140` UTF-8 bytes, `disable-model-invocation: true`, size `<= 24 KiB` with zero inline datasets, and sibling `agents/openai.yaml` (`policy.allow_implicit_invocation: false`).
+- [`AGENTS.md`](AGENTS.md) and [`rules/AGENTS.md`](rules/AGENTS.md) remain `<= 24 KiB`, with `rules/AGENTS.md` byte-identical to [`scripts/antigravity-mode.js`](scripts/antigravity-mode.js).
+- Zero standby hook bytes on ordinary prompts, `<= 8 KiB` default JSON caps across all engines and `doctor`, 11-manifest version lockstep, and zero `shell: true` / `curl | sh` patterns across `lib/`, `bin/`, and `scripts/install-tools.js`. See [`SPEC.md`](SPEC.md) for the full contract.
 
 ## Official Persona Lanes
 

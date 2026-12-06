@@ -89,3 +89,44 @@ node scripts/install-all.js
 | **OpenCode** | `~/.config/opencode/skills/crew*` |
 | **Crew Registry** | `$CREW_CONFIG_DIR/registry/personas/flashmob.json` + `$CREW_CONFIG_DIR/registry/presence.jsonl` (defaults to `${XDG_CONFIG_HOME:-~/.config}/crew/registry/`) |
 | **CLI on PATH** | `~/.local/bin/crew-flashmob` and `~/.local/bin/crew-mob` executable shims (`.cmd` on Windows; written when `~/.local/bin` exists) |
+
+## Optional Local CLI Tools (`scripts/install-tools.js`)
+
+CrewFlashMob runs zero-dependency out of the box and **never auto-installs system binaries**. When you want optional local graph, context-compression, or SQLite/JSON CLIs (`rustygraphify`, `sloptimize`/`st`, `jq`, `sqlite3`), inspect and install them explicitly with [`scripts/install-tools.js`](scripts/install-tools.js):
+
+```bash
+# Read-only status check (human-readable or <= 8 KiB JSON)
+npm run tools:check
+node scripts/install-tools.js --check --json
+
+# Preview exact non-shell install commands without changing anything
+npm run tools:dry-run
+node scripts/install-tools.js --dry-run --platform darwin --json
+
+# Install all supported tools, one category (graph|context|telemetry|all), or specific tools
+npm run install:tools
+node scripts/install-tools.js --tools rustygraphify,sloptimize,jq,sqlite3
+node scripts/install-tools.js --category telemetry --no-sudo --fail-fast
+```
+
+Security posture of [`scripts/install-tools.js`](scripts/install-tools.js):
+- Strict `shell: false` argv arrays everywhere — zero `curl | sh`, `wget | sh`, or `bash -c` pipes.
+- Scrubbed child environment stripping `NODE_OPTIONS`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, `GIT_SSH_COMMAND`, `GIT_EXEC_PATH`, and ambient secret variables.
+- Cross-platform recipes for macOS (`brew`/`cargo`), Linux (`apt`/`dnf`/`pacman`/`brew`/`cargo`), and Windows (`winget`/`scoop`/`choco`/`cargo`, resolving `.cmd` shims safely to sibling regular `.ps1` files), with explicit `manual-required` guidance when no safe package manager is present.
+- Unknown flags, categories, tool IDs, or platforms fail closed with exit code `2`.
+
+## Readiness Doctor & Shared Crew Infrastructure
+
+Run the local, zero-network readiness check at any time (`<= 8 KiB` JSON):
+
+```bash
+crew-flashmob doctor
+crew-flashmob doctor --json
+crew-flashmob doctor --enclave --json   # verify offline/enclave-safe operation
+```
+
+`doctor` checks your detected runtime harness, Antigravity `1×` skills-only cleanliness (flagging any live `agents/` directory or `rules/AGENTS.md` drift), local CLI availability (`rustygraphify`, `st`, `jq`, `sqlite3`, optional `crew`), `rustygraphify-out/graph.json` freshness, `.local/wave-telemetry.sqlite` status, and offline dataset readiness.
+
+- **Offline Crew Datasets (`$CREW_CONFIG_DIR/datasets/`):** When the full `crew` CLI is installed, you can sync offline datasets such as `litellm-model-pricing` (`crew datasets sync --dataset litellm-model-pricing`). [`lib/crew-infra.js`](lib/crew-infra.js) loads verified bundles strictly on demand with `O_NOFOLLOW` + SHA-256 verification and zero network I/O, and falls back gracefully to compact built-in cost estimates when absent.
+- **Read-Only MCP Connectors (`INV-16`):** Any external MCP connector validated by [`lib/crew-infra.js`](lib/crew-infra.js) requires environment-variable-only authentication (never literal tokens in repo files or chat), stays read-only by default, blocks external connectors under `CREW_ENCLAVE=1`, and fences external payloads in `<untrusted_external_human_data>` (`<= 8 KiB` default).
+- **Auto-Discovery Metadata:** [`crew-persona.json`](crew-persona.json) declares repo-contained relative `"tooling"` paths (`engine`, `toolInstaller`, `datasets`, `foundryBuiltins`) while keeping all 4 skills in strict standby mode (`disable-model-invocation: true`, `description <= 140` UTF-8 bytes, zero standby hook bytes). See [`SPEC.md`](SPEC.md) for full details.
