@@ -467,7 +467,7 @@ test('5. mock install execution passes { shell: false } and scrubbed env to inje
     isRoot: false,
   });
   assert.equal(linuxCmd.binary, '/usr/bin/sudo');
-  assert.deepEqual(linuxCmd.args, ['/usr/bin/apt-get', 'install', '-y', 'jq']);
+  assert.deepEqual(linuxCmd.args, ['--', '/usr/bin/apt-get', 'install', '-y', 'jq']);
 
   const linuxPlan = buildInstallPlan({
     platform: 'linux',
@@ -532,4 +532,195 @@ test('5. mock install execution passes { shell: false } and scrubbed env to inje
     ['.com', '.exe', '.bat', '.cmd']
   );
   assert.deepEqual(filterWindowsPathext('.JS;.VBS'), [...ALLOWED_WIN_PATHEXT]);
+});
+
+test('6. checker-review regressions: extended env scrubbing, absolute-only PATH, Windows Path/basename/pwsh .exe, non-interactive sudo, manual-required exit 1, home redaction, and real detection', () => {
+  const {
+    findExecutable,
+    detectPackageManagers,
+    detectToolBinary,
+  } = require('../scripts/install-tools');
+
+  // 6a. Extended env scrubbing strips interpreter/build/git/loader/secret vars while preserving benign vars
+  const extraPoisoned = {
+    PATH: '/usr/local/bin:/usr/bin',
+    HOME: '/home/dev',
+    CARGO_HOME: '/home/dev/.cargo',
+    RUBYOPT: '-r/tmp/pwn.rb',
+    RUBYLIB: '/tmp/pwn',
+    RUSTC_WRAPPER: '/tmp/evil-rustc',
+    CARGO_BUILD_RUSTC_WRAPPER: '/tmp/evil-rustc2',
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: '/tmp/evil-runner',
+    GIT_CONFIG_PARAMETERS: "'core.sshCommand=evil'",
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'core.sshCommand',
+    GIT_CONFIG_VALUE_0: 'evil',
+    GIT_EXTERNAL_DIFF: '/tmp/evil-diff',
+    GIT_ASKPASS: '/tmp/evil-askpass',
+    DYLD_FRAMEWORK_PATH: '/tmp/evil-fw',
+    LD_AUDIT: '/tmp/evil-audit.so',
+    'BASH_FUNC_evil%%': '() { id; }',
+    NODE_EXTRA_CA_CERTS: '/tmp/evil-ca.pem',
+    PYTHONSTARTUP: '/tmp/evil.py',
+    PERL5OPT: '-Mevil',
+    ANTHROPIC_API_KEY: 'sk-ant-secret',
+    GITHUB_TOKEN: 'ghp_secret',
+  };
+  const scrubbed = scrubChildEnv(extraPoisoned);
+  assert.equal(scrubbed.PATH, '/usr/local/bin:/usr/bin');
+  assert.equal(scrubbed.HOME, '/home/dev');
+  assert.equal(scrubbed.CARGO_HOME, '/home/dev/.cargo');
+  for (const bad of Object.keys(extraPoisoned)) {
+    if (bad === 'PATH' || bad === 'HOME' || bad === 'CARGO_HOME') continue;
+    assert.equal(Object.prototype.hasOwnProperty.call(scrubbed, bad), false, `Expected ${bad} scrubbed`);
+  }
+
+  // 6b. Relative PATH entries (e.g. . or ./bin) are ignored to prevent CWD binary hijacking
+  assert.equal(
+    findExecutable('crew-flashmob.js', { PATH: './bin:.' }, { includeDefaultDirs: false }),
+    null
+  );
+
+  // 6c. Cross-platform win32 display command uses win32 basename (no C:\... leak on POSIX)
+  const winCmd = resolveInstallCommand('rustygraphify', {
+    platform: 'win32',
+    managers: { cargo: 'C:\\Users\\alice-secret\\.cargo\\bin\\cargo.exe' },
+  });
+  assert.equal(
+    winCmd.display,
+    'cargo.exe install --git https://github.com/openasocket/rustygraphify.git --locked rustygraphify'
+  );
+
+  // 6d. Non-interactive sudo receives -n -- /usr/bin/apt-get, and isRoot: true skips sudo
+  const rootCmd = resolveInstallCommand('jq', {
+    platform: 'linux',
+    managers: { apt: '/usr/bin/apt-get', sudo: '/usr/bin/sudo' },
+    noSudo: false,
+    isRoot: true,
+  });
+  assert.equal(rootCmd.binary, '/usr/bin/apt-get');
+  assert.deepEqual(rootCmd.args, ['install', '-y', 'jq']);
+
+  const sudoCalls = [];
+  const sudoPlan = buildInstallPlan({
+    platform: 'linux',
+    tools: ['jq'],
+    managers: { apt: '/usr/bin/apt-get', sudo: '/usr/bin/sudo' },
+    noSudo: false,
+    isRoot: false,
+    skipDetectInstalled: true,
+  });
+  executeInstallPlan(sudoPlan, {
+    env: { PATH: '/usr/bin' },
+    inheritStdio: false,
+    spawnFn: (binary, args, opts) => {
+      sudoCalls.push({ binary, args, opts });
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(sudoCalls[0].binary, '/usr/bin/sudo');
+  assert.deepEqual(sudoCalls[0].args, ['-n', '--', '/usr/bin/apt-get', 'install', '-y', 'jq']);
+
+  // 6e. Real install (non-dry-run) exits 1 when any selected tool is manual-required
+  const manualRealRes = captureRunCli(['--json', '--platform', 'linux', '--tools', 'jq'], {
+    env: { PATH: '' },
+    managers: {},
+    includeDefaultDirs: false,
+    skipDetectInstalled: true,
+  });
+  assert.equal(manualRealRes.code, 1);
+  const manualRealData = JSON.parse(manualRealRes.stdout);
+  assert.equal(manualRealData.summary.manualRequired, 1);
+
+  // 6f. Non-fail-fast continues after a failure
+  const continueCalls = [];
+  const continueRes = captureRunCli(['--json', '--platform', 'darwin', '--tools', 'jq,sqlite3'], {
+    env: { PATH: '' },
+    managers: { brew: '/opt/homebrew/bin/brew' },
+    includeDefaultDirs: false,
+    skipDetectInstalled: true,
+    spawnFn: (binary, args) => {
+      continueCalls.push(args);
+      return continueCalls.length === 1
+        ? { status: 1, stdout: '', stderr: 'first failed' }
+        : { status: 0, stdout: 'second ok', stderr: '' };
+    },
+  });
+  assert.equal(continueRes.code, 1);
+  assert.equal(continueCalls.length, 2);
+
+  // 6g. --list behaves as read-only check, and --json redacts HOME from binary/installedPath/error
+  const sentinelHome = '/Users/alice-installer-sentinel-99';
+  const listRes = captureRunCli(['--list', '--json', '--platform', 'darwin'], {
+    env: { PATH: '', HOME: sentinelHome },
+    managers: { cargo: `${sentinelHome}/.cargo/bin/cargo`, brew: '/opt/homebrew/bin/brew' },
+    includeDefaultDirs: false,
+    skipDetectInstalled: true,
+  });
+  assert.equal(listRes.code, 0);
+  assert.equal(listRes.stdout.includes(sentinelHome), false, `JSON leaked HOME: ${listRes.stdout}`);
+  const listData = JSON.parse(listRes.stdout);
+  assert.equal(listData.checkOnly, true);
+  assert.equal(listData.dryRun, true);
+
+  // 6h. capInstallReport fits even under smallest allowed maxBytes (256)
+  const tinyCap = capInstallReport(listData, 256);
+  assert.ok(Buffer.byteLength(JSON.stringify(tinyCap), 'utf8') <= 256);
+
+  // 6i. Real temp-dir binary detection (findExecutable, detectToolBinary, detectPackageManagers, skipped-installed)
+  // plus Windows mixed-case Path & pwsh .exe-only resolution
+  withTempDir((tmpDir) => {
+    const fakeBin = path.join(tmpDir, 'bin');
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const isHostWin = process.platform === 'win32';
+    const ext = isHostWin ? '.cmd' : '';
+    const writeExe = (name) => {
+      const p = path.join(fakeBin, `${name}${ext}`);
+      fs.writeFileSync(p, isHostWin ? '@echo off\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      if (!isHostWin) fs.chmodSync(p, 0o755);
+      return p;
+    };
+    const jqPath = writeExe('jq');
+    writeExe('brew');
+
+    const envReal = { PATH: fakeBin, HOME: tmpDir };
+    assert.equal(detectToolBinary('jq', envReal, { includeDefaultDirs: false }), jqPath);
+    const mgrs = detectPackageManagers(envReal, { includeDefaultDirs: false });
+    assert.ok(mgrs.brew);
+
+    const checkReal = captureRunCli(['--check', '--json', '--tools', 'jq'], {
+      env: envReal,
+      includeDefaultDirs: false,
+      skipDetectInstalled: false,
+    });
+    assert.equal(checkReal.code, 0);
+    const checkRealData = JSON.parse(checkReal.stdout);
+    assert.equal(checkRealData.summary.alreadyInstalled, 1);
+    assert.equal(checkRealData.results[0].status, 'skipped-installed');
+    assert.equal(checkReal.stdout.includes(tmpDir), false, 'installedPath must redact HOME');
+
+    // Windows mixed-case Path + .exe-only pwsh lookup (ignores pwsh.cmd hijack)
+    const cmdShim = path.join(tmpDir, 'scoop.cmd');
+    const ps1Sibling = path.join(tmpDir, 'scoop.ps1');
+    fs.writeFileSync(cmdShim, '@echo off\r\n', 'utf8');
+    fs.writeFileSync(ps1Sibling, 'Write-Host "ok"\n', 'utf8');
+    fs.writeFileSync(path.join(fakeBin, 'pwsh.cmd'), '@echo off\r\n', 'utf8');
+    const pwshExe = path.join(fakeBin, 'pwsh.exe');
+    fs.writeFileSync(pwshExe, 'fake-pe', 'utf8');
+
+    const winResolved = resolveWindowsSafeInvocation(
+      cmdShim,
+      ['install', 'jq'],
+      scrubChildEnv({ Path: fakeBin, Pathext: '.CMD;.EXE' }),
+      { platform: 'win32', includeDefaultDirs: false }
+    );
+    assert.equal(winResolved.binary, pwshExe);
+  });
+
+  // 6j. package.json wires tools:check, tools:dry-run, install:tools, and files entry
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts['tools:check'], 'node scripts/install-tools.js --check');
+  assert.equal(pkg.scripts['tools:dry-run'], 'node scripts/install-tools.js --dry-run');
+  assert.equal(pkg.scripts['install:tools'], 'node scripts/install-tools.js');
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes('scripts/install-tools.js'));
 });

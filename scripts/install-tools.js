@@ -31,16 +31,87 @@ const VALID_CATEGORIES = Object.freeze(new Set(['graph', 'context', 'telemetry',
 
 const SCRUBBED_ENV_KEYS = Object.freeze(new Set([
   'NODE_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
   'LD_PRELOAD',
   'LD_LIBRARY_PATH',
+  'LD_AUDIT',
   'DYLD_INSERT_LIBRARIES',
   'DYLD_LIBRARY_PATH',
+  'DYLD_FALLBACK_LIBRARY_PATH',
+  'DYLD_FRAMEWORK_PATH',
   'BASH_ENV',
   'ENV',
   'PROMPT_COMMAND',
   'GIT_SSH_COMMAND',
   'GIT_EXEC_PATH',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+  'GIT_EXTERNAL_DIFF',
+  'GIT_ASKPASS',
+  'GIT_TEMPLATE_DIR',
+  'RUBYOPT',
+  'RUBYLIB',
+  'RUSTC_WRAPPER',
+  'RUSTC_WORKSPACE_WRAPPER',
+  'CARGO_BUILD_RUSTC_WRAPPER',
+  'PYTHONSTARTUP',
+  'PYTHONPATH',
+  'PERL5OPT',
+  'PERL5LIB',
+  'IFS',
+  'CDPATH',
+  'ZDOTDIR',
+  'PSMODULEPATH',
 ]));
+
+const SCRUBBED_ENV_PREFIXES = Object.freeze([
+  'LD_',
+  'DYLD_',
+  'BASH_FUNC_',
+  'GIT_CONFIG_',
+]);
+
+const SCRUBBED_ENV_PATTERNS = Object.freeze([
+  /^CARGO_TARGET_[A-Z0-9_]+_RUNNER$/,
+]);
+
+const SCRUBBED_SECRET_ENV_RE = /(?:^|_)(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|TOKEN|SECRET)$/;
+
+function isScrubbedEnvKey(key) {
+  const upper = String(key || '').toUpperCase();
+  if (!upper) return true;
+  if (SCRUBBED_ENV_KEYS.has(upper)) return true;
+  for (const prefix of SCRUBBED_ENV_PREFIXES) {
+    if (upper.startsWith(prefix)) return true;
+  }
+  for (const re of SCRUBBED_ENV_PATTERNS) {
+    if (re.test(upper)) return true;
+  }
+  if (SCRUBBED_SECRET_ENV_RE.test(upper)) return true;
+  return false;
+}
+
+function getEnvVar(env, targetKey, caseInsensitive = false) {
+  if (!env || typeof env !== 'object') return undefined;
+  if (Object.prototype.hasOwnProperty.call(env, targetKey) && env[targetKey] !== undefined) {
+    return env[targetKey];
+  }
+  if (!caseInsensitive) return undefined;
+  const upper = targetKey.toUpperCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toUpperCase() === upper && v !== undefined) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
+function isAbsoluteForPlatform(dirPath, platform) {
+  if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
+  return platform === 'win32'
+    ? path.win32.isAbsolute(dirPath)
+    : path.posix.isAbsolute(dirPath);
+}
 
 const TOOL_CATALOG = Object.freeze({
   rustygraphify: Object.freeze({
@@ -276,7 +347,7 @@ function scrubChildEnv(env = process.env) {
   const clean = {};
   for (const [k, v] of Object.entries(env || {})) {
     if (typeof v === 'undefined') continue;
-    if (!SCRUBBED_ENV_KEYS.has(k.toUpperCase())) {
+    if (!isScrubbedEnvKey(k)) {
       clean[k] = v;
     }
   }
@@ -309,7 +380,11 @@ function findExecutable(binName, env = process.env, options = {}) {
   const isWin = platform === 'win32';
   const home = getHomeDir(env);
   const pathSep = isWin ? ';' : ':';
-  const rawDirs = String((env && env.PATH) || '').split(pathSep).filter(Boolean);
+  const rawPathVal = getEnvVar(env, 'PATH', isWin);
+  const rawDirs = String(rawPathVal || '')
+    .split(pathSep)
+    .map((d) => d.trim())
+    .filter((d) => isAbsoluteForPlatform(d, platform));
 
   let extraDirs = [];
   if (options.includeDefaultDirs !== false) {
@@ -339,7 +414,11 @@ function findExecutable(binName, env = process.env, options = {}) {
   }
 
   const dirs = [...new Set([...rawDirs, ...extraDirs])];
-  const exts = isWin ? filterWindowsPathext(env && env.PATHEXT) : [''];
+  const exts = isWin
+    ? (Array.isArray(options.allowedExtensions) && options.allowedExtensions.length > 0
+      ? options.allowedExtensions.map((e) => String(e).toLowerCase())
+      : filterWindowsPathext(getEnvVar(env, 'PATHEXT', true)))
+    : [''];
 
   for (const dir of dirs) {
     for (const ext of exts) {
@@ -424,14 +503,18 @@ function resolveInstallCommand(toolId, {
   for (const strat of strategies) {
     const mgrBin = managers[strat.manager];
     if (!mgrBin) continue;
+    const mgrDisplayName = plat === 'win32'
+      ? path.win32.basename(mgrBin)
+      : path.posix.basename(mgrBin);
 
     if (strat.needsRoot && plat === 'linux' && !isRoot) {
       if (noSudo || !managers.sudo) continue;
       return {
         manager: strat.manager,
         binary: managers.sudo,
-        args: [mgrBin, ...strat.args],
-        display: `sudo ${path.basename(mgrBin)} ${strat.args.join(' ')}`,
+        args: ['--', mgrBin, ...strat.args],
+        usesSudo: true,
+        display: `sudo -- ${mgrDisplayName} ${strat.args.join(' ')}`,
         note: strat.note || null,
         homepage: recipe.homepage,
         suggestedManagers: [],
@@ -442,7 +525,8 @@ function resolveInstallCommand(toolId, {
       manager: strat.manager,
       binary: mgrBin,
       args: [...strat.args],
-      display: `${path.basename(mgrBin)} ${strat.args.join(' ')}`,
+      usesSudo: false,
+      display: `${mgrDisplayName} ${strat.args.join(' ')}`,
       note: strat.note || null,
       homepage: recipe.homepage,
       suggestedManagers: [],
@@ -495,6 +579,7 @@ function buildInstallPlan(options = {}) {
       manager: plan ? plan.manager : null,
       binary: plan ? plan.binary : null,
       args: plan ? [...plan.args] : [],
+      usesSudo: Boolean(plan && plan.usesSudo),
       command: plan ? plan.display : null,
       note: plan ? plan.note : null,
       homepage: plan ? plan.homepage : spec.homepage,
@@ -528,8 +613,16 @@ function resolveWindowsSafeInvocation(binary, args, env = process.env, options =
     const st = fs.lstatSync(siblingPs1);
     if (!st.isSymbolicLink() && st.isFile()) {
       const pwsh =
-        findExecutable('pwsh', env, { platform, includeDefaultDirs: options.includeDefaultDirs }) ||
-        findExecutable('powershell', env, { platform, includeDefaultDirs: options.includeDefaultDirs }) ||
+        findExecutable('pwsh', env, {
+          platform,
+          includeDefaultDirs: options.includeDefaultDirs,
+          allowedExtensions: ['.exe'],
+        }) ||
+        findExecutable('powershell', env, {
+          platform,
+          includeDefaultDirs: options.includeDefaultDirs,
+          allowedExtensions: ['.exe'],
+        }) ||
         'powershell.exe';
       return {
         binary: pwsh,
@@ -540,6 +633,66 @@ function resolveWindowsSafeInvocation(binary, args, env = process.env, options =
     // Fall back to invoking binary directly with shell: false
   }
   return { binary, args: [...args] };
+}
+
+function redactHomeInString(val, homePrefixes) {
+  if (typeof val !== 'string' || !val) return val;
+  let out = val;
+  for (const prefix of homePrefixes) {
+    if (out.includes(prefix)) {
+      out = out.split(prefix).join('~');
+    }
+  }
+  return out;
+}
+
+function redactInstallReport(report, env = process.env) {
+  const prefixes = [];
+  const seen = new Set();
+  const addPrefix = (raw) => {
+    if (typeof raw !== 'string' || !raw.trim()) return;
+    const trimmed = raw.trim().replace(/[\\/]+$/, '');
+    if (!trimmed || trimmed === '/' || trimmed === '\\') return;
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      prefixes.push(trimmed);
+    }
+    try {
+      const real = fs.realpathSync(trimmed).replace(/[\\/]+$/, '');
+      if (real && real !== '/' && real !== '\\' && !seen.has(real)) {
+        seen.add(real);
+        prefixes.push(real);
+      }
+    } catch {
+      // path may not exist
+    }
+  };
+  addPrefix(getHomeDir(env));
+  try {
+    addPrefix(require('os').homedir());
+  } catch {
+    // ignore
+  }
+  try {
+    addPrefix(require('os').userInfo().homedir);
+  } catch {
+    // ignore
+  }
+  prefixes.sort((a, b) => b.length - a.length);
+  if (prefixes.length === 0) return report;
+
+  return {
+    ...report,
+    results: Array.isArray(report.results)
+      ? report.results.map((r) => ({
+          ...r,
+          installedPath: redactHomeInString(r.installedPath, prefixes),
+          binary: redactHomeInString(r.binary, prefixes),
+          args: Array.isArray(r.args) ? r.args.map((a) => redactHomeInString(a, prefixes)) : r.args,
+          error: redactHomeInString(r.error, prefixes),
+        }))
+      : [],
+  };
 }
 
 function capInstallReport(report, maxBytes = MAX_INSTALL_OUTPUT_BYTES) {
@@ -599,10 +752,21 @@ function capInstallReport(report, maxBytes = MAX_INSTALL_OUTPUT_BYTES) {
     else hi = mid - 1;
   }
 
-  return {
+  const stage3 = {
     ...stage2,
     results: compactResults.slice(0, lo),
     omittedCount: compactResults.length - lo,
+    truncated: true,
+  };
+  if (fits(stage3)) return stage3;
+
+  // Stage 4: minimal fallback envelope for very small custom maxBytes.
+  return {
+    schemaVersion: stage2.schemaVersion || 1,
+    platform: stage2.platform,
+    dryRun: Boolean(stage2.dryRun),
+    results: [],
+    omittedCount: compactResults.length,
     truncated: true,
   };
 }
@@ -637,7 +801,10 @@ function executeInstallPlan(plan, options = {}) {
       continue;
     }
 
-    const inv = resolveWindowsSafeInvocation(item.binary, item.args, env, {
+    const execArgs = item.usesSudo && !options.inheritStdio
+      ? ['-n', ...item.args]
+      : [...item.args];
+    const inv = resolveWindowsSafeInvocation(item.binary, execArgs, env, {
       platform: plan.platform,
       includeDefaultDirs: options.includeDefaultDirs,
     });
@@ -856,7 +1023,8 @@ function runCli(argv = process.argv.slice(2), io = {}) {
   });
 
   if (opts.json) {
-    const capped = capInstallReport(report, MAX_INSTALL_OUTPUT_BYTES - 1);
+    const redacted = redactInstallReport(report, env);
+    const capped = capInstallReport(redacted, MAX_INSTALL_OUTPUT_BYTES - 1);
     stdout(JSON.stringify(capped));
   } else {
     const s = report.summary;
@@ -874,7 +1042,7 @@ function runCli(argv = process.argv.slice(2), io = {}) {
     }
   }
 
-  if (!opts.dryRun && report.summary.failed > 0) {
+  if (!opts.dryRun && (report.summary.failed > 0 || report.summary.manualRequired > 0)) {
     return 1;
   }
   return 0;
