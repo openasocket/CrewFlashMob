@@ -39,5 +39,28 @@
     "flag": "--harness",
     "format": "csv",
     "harnesses": ["claude", "codex", "copilot", "grok", "antigravity", "gemini", "pi", "opencode", "cursor"]
+  },
+  "tooling": {
+    "engine": {
+      "cli": "bin/crew-flashmob.js",
+      "modules": [
+        "lib/flashmob.js",
+        "lib/semantic-overlap.js",
+        "lib/slice-audit.js",
+        "lib/wave-telemetry.js",
+        "lib/board-audit.js",
+        "lib/crew-infra.js"
+      ],
+      "maxOutputBytes": 8192
+    },
+    "toolInstaller": {
+      "script": "scripts/install-tools.js",
+      "checkArgs": ["--check", "--json"],
+      "tools": ["rustygraphify", "sloptimize", "jq", "sqlite3"]
+    },
+    "datasets": [
+      "litellm-model-pricing"
+    ],
+    "foundryBuiltins": []
   }
 }

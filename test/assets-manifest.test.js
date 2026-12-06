@@ -3,7 +3,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { assertNoAncestorSymlinks } = require('../lib/fs-safe');
+const { TOOL_CATALOG } = require('../scripts/install-tools');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -35,6 +38,113 @@ test('crew-persona.json satisfies Crew Universe schema v1 invariants and version
     format: 'csv',
     harnesses: ['claude', 'codex', 'copilot', 'grok', 'antigravity', 'gemini', 'pi', 'opencode', 'cursor'],
   });
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(persona, 'agents'),
+    false,
+    'crew-persona.json must not declare "agents" (CrewFlashMob is skills-only)',
+  );
+});
+
+function assertSafeRepoRelativeRegularFile(relPath, label, rootDir = ROOT) {
+  assert.equal(typeof relPath, 'string', `${label}: path must be a string`);
+  assert.ok(relPath.length > 0 && relPath.trim() === relPath, `${label}: path must be non-empty without leading/trailing whitespace`);
+  assert.equal(relPath.includes('\0'), false, `${label}: path must not contain null bytes`);
+  assert.equal(relPath.startsWith('/'), false, `${label}: path must not start with "/" (${relPath})`);
+  assert.equal(relPath.includes('..'), false, `${label}: path must not contain ".." (${relPath})`);
+  assert.equal(relPath.includes('\\'), false, `${label}: path must not contain "\\\\" (${relPath})`);
+  assert.equal(relPath.includes(':'), false, `${label}: path must not contain ":" (${relPath})`);
+  assert.equal(path.isAbsolute(relPath), false, `${label}: path must be relative (${relPath})`);
+
+  const resolvedRoot = path.resolve(rootDir);
+  const fullPath = path.resolve(resolvedRoot, relPath);
+  const relBack = path.relative(resolvedRoot, fullPath);
+  assert.ok(
+    relBack.length > 0 && !relBack.startsWith('..') && !path.isAbsolute(relBack),
+    `${label}: path escapes repository root (${relPath})`,
+  );
+
+  assertNoAncestorSymlinks(fullPath, label, resolvedRoot);
+  const st = fs.lstatSync(fullPath);
+  assert.equal(st.isSymbolicLink(), false, `${label}: refusing symlink (${relPath})`);
+  assert.equal(st.isFile(), true, `${label}: must be a regular file (${relPath})`);
+  assert.ok(st.size > 0, `${label}: file must be non-empty (${relPath})`);
+  return fullPath;
+}
+
+test('crew-persona.json tooling metadata declares strictly repo-contained relative regular files and <= 8 KiB cap', (t) => {
+  const persona = readJson('crew-persona.json');
+  const tooling = persona.tooling;
+  assert.ok(tooling && typeof tooling === 'object' && !Array.isArray(tooling), 'tooling must be a plain object');
+
+  // Engine section
+  const { engine, toolInstaller, datasets, foundryBuiltins } = tooling;
+  assert.ok(engine && typeof engine === 'object' && !Array.isArray(engine), 'tooling.engine must be a plain object');
+  assert.equal(engine.cli, 'bin/crew-flashmob.js');
+  assertSafeRepoRelativeRegularFile(engine.cli, 'tooling.engine.cli');
+
+  assert.ok(Array.isArray(engine.modules) && engine.modules.length > 0, 'tooling.engine.modules must be a non-empty array');
+  assert.deepEqual(engine.modules, [
+    'lib/flashmob.js',
+    'lib/semantic-overlap.js',
+    'lib/slice-audit.js',
+    'lib/wave-telemetry.js',
+    'lib/board-audit.js',
+    'lib/crew-infra.js',
+  ]);
+  const seenModules = new Set();
+  for (const modPath of engine.modules) {
+    assertSafeRepoRelativeRegularFile(modPath, `tooling.engine.modules[${modPath}]`);
+    assert.equal(seenModules.has(modPath), false, `duplicate module in tooling.engine.modules: ${modPath}`);
+    seenModules.add(modPath);
+  }
+  assert.equal(Number.isInteger(engine.maxOutputBytes), true, 'tooling.engine.maxOutputBytes must be an integer');
+  assert.ok(engine.maxOutputBytes > 0 && engine.maxOutputBytes <= 8192, `tooling.engine.maxOutputBytes must be in 1..8192, got ${engine.maxOutputBytes}`);
+
+  // Tool installer section
+  assert.ok(toolInstaller && typeof toolInstaller === 'object' && !Array.isArray(toolInstaller), 'tooling.toolInstaller must be a plain object');
+  assert.equal(toolInstaller.script, 'scripts/install-tools.js');
+  const resolvedInstaller = assertSafeRepoRelativeRegularFile(toolInstaller.script, 'tooling.toolInstaller.script');
+  assert.equal(require.resolve(resolvedInstaller), resolvedInstaller, 'tooling.toolInstaller.script must resolve cleanly');
+  assert.deepEqual(toolInstaller.checkArgs, ['--check', '--json']);
+  assert.deepEqual(toolInstaller.tools, ['rustygraphify', 'sloptimize', 'jq', 'sqlite3']);
+  for (const toolId of toolInstaller.tools) {
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(TOOL_CATALOG, toolId),
+      true,
+      `tooling.toolInstaller.tools entry "${toolId}" missing from scripts/install-tools.js TOOL_CATALOG`,
+    );
+  }
+
+  // Datasets & Foundry builtins
+  assert.deepEqual(datasets, ['litellm-model-pricing']);
+  for (const dsId of datasets) {
+    assert.match(dsId, /^[a-z0-9][a-z0-9._-]{0,63}$/, `invalid dataset ID: ${dsId}`);
+  }
+  assert.deepEqual(foundryBuiltins, []);
+
+  // Negative self-checks proving path-containment and symlink guards fail closed
+  assert.throws(() => assertSafeRepoRelativeRegularFile('/etc/passwd', 'abs'), /must not start with "\/"/);
+  assert.throws(() => assertSafeRepoRelativeRegularFile('../package.json', 'parent'), /must not contain "\.\."/);
+  assert.throws(() => assertSafeRepoRelativeRegularFile('lib/../lib/flashmob.js', 'dotdot'), /must not contain "\.\."/);
+  assert.throws(() => assertSafeRepoRelativeRegularFile('lib\\flashmob.js', 'backslash'), /must not contain "\\\\"/);
+  assert.throws(() => assertSafeRepoRelativeRegularFile('C:lib/flashmob.js', 'drive-colon'), /must not contain ":"/);
+  assert.throws(() => assertSafeRepoRelativeRegularFile('lib/does-not-exist.js', 'missing'), /ENOENT/);
+  assert.throws(() => assertSafeRepoRelativeRegularFile('lib', 'dir'), /must be a regular file/);
+
+  if (process.platform !== 'win32') {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-tooling-manifest-'));
+    t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+    const realFile = path.join(tmpRoot, 'real.js');
+    fs.writeFileSync(realFile, "'use strict';\n", 'utf8');
+    fs.symlinkSync(realFile, path.join(tmpRoot, 'link.js'));
+    assert.throws(() => assertSafeRepoRelativeRegularFile('link.js', 'leaf-symlink', tmpRoot), /symlink/i);
+
+    const realDir = path.join(tmpRoot, 'realdir');
+    fs.mkdirSync(realDir);
+    fs.writeFileSync(path.join(realDir, 'nested.js'), "'use strict';\n", 'utf8');
+    fs.symlinkSync(realDir, path.join(tmpRoot, 'linkdir'));
+    assert.throws(() => assertSafeRepoRelativeRegularFile('linkdir/nested.js', 'ancestor-symlink', tmpRoot), /symlink/i);
+  }
 });
 
 test('all versioned plugin & marketplace manifests stay in lockstep with package.json', () => {
