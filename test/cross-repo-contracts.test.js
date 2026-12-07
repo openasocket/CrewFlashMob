@@ -124,7 +124,7 @@ test('RedLine web-scanner live loopback SARIF 2.1.0 report ingests cleanly into 
   }
 });
 
-test('all 15 sibling public Crew personas satisfy install-personas contract (manifest, installerTargets, AGPL-3.0-only)', (t) => {
+test('all 16 sibling public Crew personas satisfy install-personas contract (manifest, installerTargets, AGPL-3.0-only)', (t) => {
   const present = PUBLIC_PERSONAS.filter((p) => fs.existsSync(siblingPath(p.repo, 'crew-persona.json')));
   if (present.length === 0) {
     t.skip('No sibling public persona repos present in standalone checkout');

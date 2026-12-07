@@ -19,28 +19,28 @@ git clone https://github.com/openasocket/CrewFlashMob.git && cd CrewFlashMob && 
 Equivalent via `install-all.js` or `npm`:
 
 ```bash
-node scripts/install-all.js --with-personas     # CrewFlashMob + all 15 personas
+node scripts/install-all.js --with-personas     # CrewFlashMob + all 16 personas
 node scripts/install-all.js --founding-5        # CrewFlashMob + Founding 5
 # or:
 npm run install:personas
 npm run install:founding5
-npm run update:personas   # pull latest & re-sync all 15 personas + CrewFlashMob
+npm run update:personas   # pull latest & re-sync all 16 personas + CrewFlashMob
 npm run personas:status   # check local checkouts, versions, and Crew registry
 ```
 
-Choose **All 15**, **Founding 5**, **any custom selection**, or an **interactive picker**:
+Choose **All 16**, **Founding 5**, **any custom selection**, or an **interactive picker**:
 
 ```bash
 node scripts/install-personas.js --all-personas
 node scripts/install-personas.js --founding-5
 node scripts/install-personas.js --preset executive
-node scripts/install-personas.js --persona neckbeard,edgelord,tinfoil --harness claude,codex,antigravity
-node scripts/install-personas.js --founding-5 --persona tinfoil,pacemaker
+node scripts/install-personas.js --persona neckbeard,edgelord,tinfoil,cipherpunk --harness claude,codex,antigravity
+node scripts/install-personas.js --founding-5 --persona tinfoil,cipherpunk,pacemaker
 node scripts/install-personas.js --interactive
 node scripts/install-personas.js --dry-run
 ```
 
-`scripts/install-personas.js` clones/updates the 15 public persona repositories under `openasocket/` (`NeckBeard`, `RainMaker`, `EdgeLord`, `PropellerHead`, `Hipster`, `HeadHoncho`, `InfraSmith`, `StoryTeller`, `CloutChaser`, `UserChamp`, `RedLine`, `MeasureUp`, `DealMaker`, `PaceMaker`, `TinFoil`) into `~/.local/share/crew-flashmob/repos` (or detects existing sibling checkouts alongside `CrewFlashMob`; override with `--repos-dir <path>` or `CREW_PERSONAS_DIR`) and runs each repo's `scripts/install-all.js`. It is 100% standalone and never requires the private `Crew` desktop repo.
+`scripts/install-personas.js` clones/updates the 16 public persona repositories under `openasocket/` (`NeckBeard`, `RainMaker`, `EdgeLord`, `PropellerHead`, `Hipster`, `HeadHoncho`, `InfraSmith`, `StoryTeller`, `CloutChaser`, `UserChamp`, `RedLine`, `MeasureUp`, `DealMaker`, `PaceMaker`, `TinFoil`, `CipherPunk`) into `~/.local/share/crew-flashmob/repos` (or detects existing sibling checkouts alongside `CrewFlashMob`; override with `--repos-dir <path>` or `CREW_PERSONAS_DIR`) and runs each repo's `scripts/install-all.js`. It is 100% standalone and never requires the private `Crew` desktop repo.
 
 ### Install CrewFlashMob Only
 
@@ -52,11 +52,11 @@ node scripts/install-all.js
 
 ```text
 --dry-run                             Inspect detected harnesses without writing files
---with-personas                       Also clone/update and sync all 15 public Crew personas (alias: --all-personas)
+--with-personas                       Also clone/update and sync all 16 public Crew personas (alias: --all-personas)
 --founding-5                          Sync the Founding 5 build squad (NeckBeard, RainMaker, EdgeLord, PropellerHead, Hipster)
 --preset <name>                       Select a preset (all, founding-5, executive, build, ops, growth); composable with --persona
 --persona <slug[,slug...]>            Sync specific public Crew persona(s) or preset (repeatable/CSV; alias: --personas)
--i, --interactive                     Interactively choose All 15, Founding 5, or a custom persona selection (TTY)
+-i, --interactive                     Interactively choose All 16, Founding 5, or a custom persona selection (TTY)
 --personas-only                       (install-personas.js) Skip CrewFlashMob itself; only sync selected personas
 --repos-dir <path>                    Directory for cloned public persona repos (env: CREW_PERSONAS_DIR)
 --status, --list                      (install-personas.js) Inspect local checkouts, versions, and registry status

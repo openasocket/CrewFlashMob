@@ -73,20 +73,20 @@ If the full `crew` Rust CLI is also installed on `PATH`, the skills interoperate
 git clone https://github.com/openasocket/CrewFlashMob.git && cd CrewFlashMob && node scripts/install-personas.js
 ```
 
-Choose **All 15**, the **Founding 5**, **any custom selection**, or an **interactive picker**:
+Choose **All 16**, the **Founding 5**, **any custom selection**, or an **interactive picker**:
 
 ```bash
-# All 15 public personas + CrewFlashMob (default)
+# All 16 public personas + CrewFlashMob (default)
 node scripts/install-personas.js --all-personas
 
 # Founding 5 build squad only (NeckBeard, RainMaker, EdgeLord, PropellerHead, Hipster)
 node scripts/install-personas.js --founding-5
 
 # Any custom selection (or combine a preset + extra personas)
-node scripts/install-personas.js --persona neckbeard,edgelord,tinfoil
-node scripts/install-personas.js --founding-5 --persona tinfoil,pacemaker --harness claude,codex,antigravity
+node scripts/install-personas.js --persona neckbeard,edgelord,tinfoil,cipherpunk
+node scripts/install-personas.js --founding-5 --persona tinfoil,cipherpunk,pacemaker --harness claude,codex,antigravity
 
-# Interactive TTY picker (All 15 / Founding 5 / Custom)
+# Interactive TTY picker (All 16 / Founding 5 / Custom)
 node scripts/install-personas.js --interactive
 
 # Update all installed personas, check status, or preview first
@@ -213,6 +213,7 @@ Each lane maps a plain-English business or engineering function to an installed 
 | **DealMaker** | **Sales & Revenue** — Produces sales collateral, pricing positioning, and deal enablement | `sales` | Writer | `dealmaker-reviewer` (`dealmaker`) |
 | **PaceMaker** | **Progress & Velocity Receipts** — Turns real git/project history into privacy-safe executive briefings | `progress` | Writer | `pacemaker-auditor` (`pacemaker-audit`) |
 | **TinFoil** | **Formal AppSec Verification** — Separates real exploitable risks from noisy scanner alerts (read-only) | `appsec` | Read-only | *(is the AppSec check)* |
+| **CipherPunk** | **Cryptography & Post-Quantum Readiness** — Audits classical/PQC crypto, budgets wire sizes, and implements agile hybrid KEM/DSA modules | `crypto` | Writer | `cipherpunk-verifier` (`cipherpunk-verify`) |
 
 ## Functional E2E Scenario Test Harness (Real Local Agents)
 

@@ -56,12 +56,13 @@ Run the deterministic planner and follow its output — do not invent a differen
 | `sales` | DealMaker | `dealmaker` | sales | yes | `dealmaker-reviewer` (`dealmaker`) |
 | `progress` | PaceMaker | `pacemaker` | progress | yes | `pacemaker-auditor` (`pacemaker-audit`) |
 | `appsec` | TinFoil | `tinfoil-audit` | audit | no | TinFoil is the formal AppSec verification check |
+| `crypto` | CipherPunk | `cipherpunk` | crypto | yes | `cipherpunk-verifier` (`cipherpunk-verify`) |
 
-Hipster checks experience only: UX, DX, and graphics. Marketing goes to CloutChaser, sales to DealMaker, support to UserChamp, code review to NeckBeard, progress receipts to PaceMaker, formal AppSec verification to TinFoil, and an adversarial pass to EdgeLord. `value`, `audit`, `policy`, and `appsec` are already the check, so they stay read-only and do not get a second checker. HeadHoncho is the coordinator posture, not a worker.
+Hipster checks experience only: UX, DX, and graphics. Marketing goes to CloutChaser, sales to DealMaker, support to UserChamp, code review to NeckBeard, progress receipts to PaceMaker, formal AppSec verification to TinFoil, cryptography & post-quantum readiness to CipherPunk, and an adversarial pass to EdgeLord. `value`, `audit`, `policy`, and `appsec` are already the check, so they stay read-only and do not get a second checker. HeadHoncho is the coordinator posture, not a worker.
 
 ## Session persona
 
-Use a session persona only when none of the fourteen lanes fit. Keep the official lane when it does fit.
+Use a session persona only when none of the fifteen lanes fit. Keep the official lane when it does fit.
 
 ```json
 "persona": {
@@ -72,7 +73,7 @@ Use a session persona only when none of the fourteen lanes fit. Keep the officia
 }
 ```
 
-The persona `id` matches the slice `id`. `basis` is one of the fourteen worker personas. `role` is `implement`, `review`, `audit`, `value`, or `decompose`. The version is `0.0.0-session`. Do not write the card into a persona repo, `crew-persona.json`, or the registry. Do not give it a URL. `review`, `audit`, and `value` stay read-only.
+The persona `id` matches the slice `id`. `basis` is one of the fifteen worker personas. `role` is `implement`, `review`, `audit`, `value`, or `decompose`. The version is `0.0.0-session`. Do not write the card into a persona repo, `crew-persona.json`, or the registry. Do not give it a URL. `review`, `audit`, and `value` stay read-only.
 
 ## Who checks
 

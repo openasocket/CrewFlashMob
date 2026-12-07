@@ -68,16 +68,18 @@ function writeMockPersonaRepo(baseDir, persona, opts = {}) {
   return { repoDir, logFile };
 }
 
-test('PUBLIC_PERSONAS contains all 15 public Crew personas and never private Crew or crew-bench', () => {
-  assert.equal(PUBLIC_PERSONAS.length, 15);
+test('PUBLIC_PERSONAS contains all 16 public Crew personas and never private Crew or crew-bench', () => {
+  assert.equal(PUBLIC_PERSONAS.length, 16);
   const ids = PUBLIC_PERSONAS.map((p) => p.id);
   const repos = PUBLIC_PERSONAS.map((p) => p.repo);
-  assert.equal(new Set(ids).size, 15);
-  assert.equal(new Set(repos).size, 15);
+  assert.equal(new Set(ids).size, 16);
+  assert.equal(new Set(repos).size, 16);
+  assert.equal(ids.includes('cipherpunk'), true, 'must include CipherPunk');
   for (const forbidden of ['crew', 'crew-bench', 'crewbench', 'flashmob', 'crewflashmob']) {
     assert.equal(ids.includes(forbidden), false, `must not include ${forbidden}`);
   }
   assert.equal(personaRepoUrl(PUBLIC_PERSONAS[0]), 'https://github.com/openasocket/NeckBeard.git');
+  assert.equal(isExpectedOriginUrl('https://github.com/openasocket/CipherPunk.git', { repo: 'CipherPunk' }), true);
   assert.equal(isExpectedOriginUrl('https://github.com/openasocket/TinFoil.git', { repo: 'TinFoil' }), true);
   assert.equal(isExpectedOriginUrl('git@github.com:openasocket/TinFoil.git', { repo: 'TinFoil' }), true);
   assert.equal(isExpectedOriginUrl('https://evil.example/openasocket/TinFoil.git', { repo: 'TinFoil' }), false);
@@ -326,19 +328,20 @@ test('installPersonas executes mock persona installers, forwards supported flags
 
 test('Founding 5, presets, custom composition, and interactive selection parsing work and fail closed', () => {
   assert.deepEqual([...FOUNDING_FIVE_IDS], ['neckbeard', 'rainmaker', 'edgelord', 'propellerhead', 'hipster']);
-  assert.equal(PERSONA_PRESETS.all.length, 15);
-  assert.equal(PERSONA_PRESETS.executive.length, 10);
+  assert.equal(PERSONA_PRESETS.all.length, 16);
+  assert.equal(PERSONA_PRESETS.executive.length, 11);
 
   // --founding-5 alone and composed with extra personas
   assert.deepEqual(parseCliArgs(['--founding-5']).personas, [...FOUNDING_FIVE_IDS]);
-  assert.deepEqual(parseCliArgs(['--founding5', '--persona', 'tinfoil,pacemaker']).personas, [
+  assert.deepEqual(parseCliArgs(['--founding5', '--persona', 'tinfoil,cipherpunk,pacemaker']).personas, [
     ...FOUNDING_FIVE_IDS,
     'tinfoil',
+    'cipherpunk',
     'pacemaker',
   ]);
-  assert.equal(parseCliArgs(['--all-personas']).personas.length, 15);
+  assert.equal(parseCliArgs(['--all-personas']).personas.length, 16);
   assert.deepEqual(parseCliArgs(['--preset', 'ops']).personas, ['infrasmith', 'userchamp', 'redline']);
-  assert.deepEqual(parsePersonaValues('founding-5,tinfoil'), [...FOUNDING_FIVE_IDS, 'tinfoil']);
+  assert.deepEqual(parsePersonaValues('founding-5,tinfoil,cipherpunk'), [...FOUNDING_FIVE_IDS, 'tinfoil', 'cipherpunk']);
   assert.throws(() => parsePresetValue('nope'), /Unknown preset/);
 
   // install-all.js --founding-5 & --preset imply --with-personas
@@ -351,8 +354,8 @@ test('Founding 5, presets, custom composition, and interactive selection parsing
   assert.deepEqual(allPreset.personas, ['storyteller', 'cloutchaser', 'measureup', 'dealmaker']);
 
   // Interactive selection parser supports 1-based indices, slugs, and presets, and rejects out-of-range
-  assert.deepEqual(parseInteractiveSelection('1, 3, 15'), ['neckbeard', 'edgelord', 'tinfoil']);
-  assert.deepEqual(parseInteractiveSelection('founding-5, tinfoil'), [...FOUNDING_FIVE_IDS, 'tinfoil']);
+  assert.deepEqual(parseInteractiveSelection('1, 3, 15, 16'), ['neckbeard', 'edgelord', 'tinfoil', 'cipherpunk']);
+  assert.deepEqual(parseInteractiveSelection('founding-5, tinfoil, cipherpunk'), [...FOUNDING_FIVE_IDS, 'tinfoil', 'cipherpunk']);
   assert.throws(() => parseInteractiveSelection('0'), /out of range/);
   assert.throws(() => parseInteractiveSelection('99'), /out of range/);
   assert.throws(() => parseInteractiveSelection('   '), /No personas selected/);

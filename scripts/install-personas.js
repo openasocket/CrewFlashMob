@@ -3,7 +3,7 @@
 /**
  * Public Crew Universe Personas Installer for CrewFlashMob (Zero-Dependency)
  *
- * Clones/updates all 15 public Crew persona repositories under openasocket/
+ * Clones/updates all 16 public Crew persona repositories under openasocket/
  * and syncs CrewFlashMob + every selected persona across all detected local
  * AI coding harnesses (Claude Code, OpenAI Codex, Antigravity CLI, Grok CLI,
  * Gemini CLI, Cursor, GitHub Copilot CLI, Pi / Oh My Pi, OpenCode).
@@ -51,7 +51,7 @@ const HARDENED_GIT_FLAGS = Object.freeze([
 ]);
 
 /**
- * Canonical roster of all 15 public Crew persona repositories.
+ * Canonical roster of all 16 public Crew persona repositories.
  * Private repos (`Crew`, `crew-bench`) are intentionally excluded.
  */
 const PUBLIC_PERSONAS = Object.freeze([
@@ -70,6 +70,7 @@ const PUBLIC_PERSONAS = Object.freeze([
   Object.freeze({ id: 'dealmaker', handle: 'DealMaker', repo: 'DealMaker', squad: 'growth', kind: 'universal' }),
   Object.freeze({ id: 'pacemaker', handle: 'PaceMaker', repo: 'PaceMaker', squad: 'delivery', kind: 'universal' }),
   Object.freeze({ id: 'tinfoil', handle: 'TinFoil', repo: 'TinFoil', squad: 'domaincraft', kind: 'domaincraft' }),
+  Object.freeze({ id: 'cipherpunk', handle: 'CipherPunk', repo: 'CipherPunk', squad: 'domaincraft', kind: 'domaincraft' }),
 ]);
 
 const PERSONA_BY_ID = new Map(PUBLIC_PERSONAS.map((p) => [p.id, p]));
@@ -274,18 +275,18 @@ function parseCliArgs(argv) {
 
 function formatUsage() {
   return [
-    'CrewFlashMob Public Personas Installer (CrewFlashMob + all 15 public Crew personas)',
+    'CrewFlashMob Public Personas Installer (CrewFlashMob + all 16 public Crew personas)',
     '',
     'Usage:',
     '  node scripts/install-personas.js [options]',
     '',
     'Persona Selection:',
-    '  --all-personas                      Install/sync all 15 public personas (default)',
+    '  --all-personas                      Install/sync all 16 public personas (default)',
     '  --founding-5                        Install/sync the Founding 5 (NeckBeard, RainMaker, EdgeLord, PropellerHead, Hipster)',
     `  --preset <name>                     Select a preset (${CANONICAL_PRESET_NAMES.join(', ')}); composable with --persona`,
     '  --persona <slug[,slug...]>          Select any persona(s) or preset (repeatable/CSV; alias: --personas)',
     `                                      Available: ${PUBLIC_PERSONAS.map((p) => p.id).join(', ')}`,
-    '  -i, --interactive                   Interactively choose All 15, Founding 5, or a custom selection (TTY)',
+    '  -i, --interactive                   Interactively choose All 16, Founding 5, or a custom selection (TTY)',
     '',
     'Options:',
     '  --install, --update, --pull         Clone/update public persona repos and sync harnesses (default)',
@@ -825,7 +826,7 @@ async function promptPersonaSelection({ input = process.stdin, output = process.
   const rl = readline.createInterface({ input, output });
   try {
     output.write('\nChoose which Crew personas to install:\n');
-    output.write('  [1] All 15 public personas (Recommended)\n');
+    output.write('  [1] All 16 public personas (Recommended)\n');
     output.write('  [2] Founding 5 (NeckBeard, RainMaker, EdgeLord, PropellerHead, Hipster)\n');
     output.write('  [3] Custom selection (pick any combination)\n\n');
     const choice = (await rl.question('Selection [1]: ')).trim() || '1';
@@ -842,7 +843,7 @@ async function promptPersonaSelection({ input = process.stdin, output = process.
         output.write(`  [${String(idx + 1).padStart(2)}] ${p.handle.padEnd(15)} (${p.id}, ${tag})\n`);
       });
       output.write('\n');
-      const custom = await rl.question('Enter numbers or slugs (comma-separated, e.g. 1,3,15 or neckbeard,edgelord,tinfoil): ');
+      const custom = await rl.question('Enter numbers or slugs (comma-separated, e.g. 1,3,16 or neckbeard,edgelord,cipherpunk): ');
       return parseInteractiveSelection(custom);
     }
     return parseInteractiveSelection(choice);

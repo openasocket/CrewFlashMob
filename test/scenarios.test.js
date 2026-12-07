@@ -45,9 +45,9 @@ function createBufferIo() {
   };
 }
 
-test('official progress (PaceMaker) and appsec (TinFoil) lanes enforce writer/verifier vs read-only contracts', () => {
+test('official progress (PaceMaker), appsec (TinFoil), and crypto (CipherPunk) lanes enforce writer/verifier vs read-only contracts', () => {
   const plan = planFlashmob({
-    name: 'pacemaker-tinfoil-check',
+    name: 'pacemaker-tinfoil-cipherpunk-check',
     host: 'antigravity',
     slices: [
       {
@@ -65,6 +65,14 @@ test('official progress (PaceMaker) and appsec (TinFoil) lanes enforce writer/ve
         owns: ['src/api.js'],
         writes: true,
         doneWhen: 'SARIF proof report covers every confirmed exposure',
+      },
+      {
+        id: 'pqc-envelope',
+        lane: 'crypto',
+        summary: 'Implement agile {v,alg,kid} X25519MLKEM768 envelope boundary',
+        owns: ['src/crypto/envelope.js'],
+        writes: true,
+        doneWhen: 'Round-trip, tamper, and downgrade-resistance KAT tests pass',
       },
     ],
   });
@@ -92,6 +100,18 @@ test('official progress (PaceMaker) and appsec (TinFoil) lanes enforce writer/ve
     0,
     'read-only appsec lane should not generate a redundant second verifier'
   );
+
+  const cipherpunk = plan.members.find((m) => m.handle === 'pqc-envelope');
+  assert.equal(cipherpunk.personaId, 'cipherpunk');
+  assert.equal(cipherpunk.skill, 'cipherpunk');
+  assert.equal(cipherpunk.writes, true);
+  assert.equal(cipherpunk.spawn, 'self');
+
+  const cipherpunkVerifier = plan.members.find((m) => m.kind === 'verifier' && m.handle === 'cipherpunk-verifier');
+  assert.ok(cipherpunkVerifier, 'CipherPunk writer slice should pair with cipherpunk-verifier');
+  assert.equal(cipherpunkVerifier.skill, 'cipherpunk-verify');
+  assert.equal(cipherpunkVerifier.writes, false);
+  assert.equal(cipherpunkVerifier.spawn, 'research');
 });
 
 test('all 6 FlashMob showcase scenarios pass plan validation, negative starter controls, and positive reference controls', async () => {
