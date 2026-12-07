@@ -1,0 +1,292 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { appendBoardPost } = require('../lib/flashmob');
+const {
+  MAX_REPORT_OUTPUT_BYTES,
+  EXECUTIVE_BUCKETS,
+  ORG_RISK_CATEGORIES,
+  planFullCrewAudit,
+  parseFindingsFromBoard,
+  aggregateCrewReport,
+  capAggregateReport,
+} = require('../lib/report-aggregate');
+const {
+  renderExecutiveSvgBundle,
+  renderExecutiveMarkdownReport,
+  renderExecutiveHtmlReport,
+} = require('../lib/report-visuals');
+const { runCli } = require('../bin/crew-flashmob');
+
+function buildTwoWaveSampleBoards() {
+  let b1 = '';
+  b1 = appendBoardPost(b1, 'acme-audit-w1', 1, 'coordinator', 'all', 'Wave 1 full-crew read-only audit started.');
+  b1 = appendBoardPost(
+    b1,
+    'acme-audit-w1',
+    2,
+    'tinfoil-audit',
+    'coordinator',
+    [
+      'FINDING | severity=critical | bucket=security | likelihood=high | impact=critical | risk=breach | title=Unauthenticated Admin Export Endpoint | location=src/api/admin.js:42 | evidence=Missing session check before streaming customer CSV | recommendation=Require admin RBAC middleware and audit logging',
+      'FINDING | severity=high | bucket=security | likelihood=medium | impact=high | risk=breach | title=Missing CSP Headers on Auth Callback | location=src/server/headers.js:18 | evidence=Inline script execution allowed on OAuth redirect | recommendation=Enforce strict nonce-based Content-Security-Policy',
+    ].join('\n')
+  );
+  b1 = appendBoardPost(
+    b1,
+    'acme-audit-w1',
+    3,
+    'edgelord-audit',
+    'coordinator',
+    // Independently corroborates TinFoil's finding on the same location/topic
+    'FINDING | severity=high | bucket=security | likelihood=high | impact=critical | risk=breach | title=Unauthenticated Admin Export Endpoint Bypass | location=src/api/admin.js:42 | evidence=Direct curl GET returned 200 OK with full table dump | recommendation=Fail closed with 401 when session cookie absent'
+  );
+  b1 = appendBoardPost(
+    b1,
+    'acme-audit-w1',
+    4,
+    'redline-audit',
+    'coordinator',
+    'FINDING | severity=high | bucket=security | likelihood=medium | impact=high | risk=compliance | title=Telemetry SDK Sends PII Without Consent | location=src/analytics/track.ts:88 | evidence=Email hash emitted prior to cookie banner acceptance | recommendation=Gate telemetry init behind explicit opt-in consent state'
+  );
+  b1 = appendBoardPost(
+    b1,
+    'acme-audit-w1',
+    5,
+    'neckbeard-audit',
+    'coordinator',
+    [
+      'FINDING | severity=critical | bucket=scalability | likelihood=high | impact=high | risk=outage | title=Unbounded Regex Backtracking in Search Parser | location=src/search/query.js:114 | evidence=25k char query hangs Node event loop for 12s | recommendation=Replace nested quantifier with linear indexOf tokenizer',
+      '```crew-finding',
+      JSON.stringify({
+        severity: 'medium',
+        bucket: 'scalability',
+        likelihood: 'medium',
+        impact: 'medium',
+        risk: 'outage',
+        title: 'Missing Connection Pool Timeout on Billing DB',
+        location: 'src/db/pool.js:19',
+        evidence: 'Default infinite wait queues requests during failover',
+        recommendation: 'Set statement_timeout and connectionTimeoutMillis to 5000ms',
+      }),
+      '```',
+    ].join('\n')
+  );
+
+  let b2 = '';
+  b2 = appendBoardPost(b2, 'acme-audit-w2', 1, 'coordinator', 'all', 'Wave 2 full-crew read-only audit started.');
+  b2 = appendBoardPost(
+    b2,
+    'acme-audit-w2',
+    2,
+    'hipster-audit',
+    'coordinator',
+    'FINDING | severity=high | bucket=usability | likelihood=high | impact=high | risk=churn | title=Checkout Primary CTA Hidden Below Fold on Mobile | location=src/ui/Checkout.tsx:210 | evidence=375px viewport requires 2 full scrolls to reach Pay button | recommendation=Pin sticky summary CTA footer on mobile viewports'
+  );
+  b2 = appendBoardPost(
+    b2,
+    'acme-audit-w2',
+    3,
+    'userchamp-audit',
+    'coordinator',
+    '- [MEDIUM] Opaque 500 Error Screen Drops Support Reference ID — Users see blank error modal with no correlation ID for support triage'
+  );
+  b2 = appendBoardPost(
+    b2,
+    'acme-audit-w2',
+    4,
+    'rainmaker-audit',
+    'coordinator',
+    'FINDING | severity=medium | bucket=product | likelihood=medium | impact=high | risk=revenue | title=Pricing Page Lacks Enterprise Self-Serve ROI Calculator | location=src/pages/Pricing.tsx:55 | evidence=Prospects drop off before booking demo due to unclear seat tiers | recommendation=Add transparent 3-tier estimator with clear upgrade trigger'
+  );
+
+  return { b1, b2 };
+}
+
+test('planFullCrewAudit batches all 15 worker personas into <= 8-slice read-only Antigravity 1x waves', () => {
+  const full = planFullCrewAudit({ name: 'acme-audit', host: 'antigravity', target: ['src', 'docs'] });
+  assert.equal(full.totalAgents, 15);
+  assert.equal(full.waveCount, 2);
+  assert.equal(full.waves[0].sliceCount, 8);
+  assert.equal(full.waves[1].sliceCount, 7);
+  assert.equal(full.buckets.length, 4);
+  for (const w of full.waves) {
+    assert.equal(w.plan.separateWorkingCopies, false);
+    for (const m of w.plan.members) {
+      if (m.kind === 'worker') {
+        assert.equal(m.writes, false);
+        assert.equal(m.spawn, 'research');
+      }
+    }
+  }
+
+  // Filtered audit (single bucket) fits in 1 wave
+  const secOnly = planFullCrewAudit({ name: 'sec-sweep', host: 'claude', buckets: ['security'] });
+  assert.equal(secOnly.waveCount, 1);
+  assert.equal(secOnly.totalAgents, 4);
+  assert.deepEqual(secOnly.waves[0].personas.sort(), ['cipherpunk', 'edgelord', 'redline', 'tinfoil']);
+
+  assert.throws(() => planFullCrewAudit({ name: 'bad', buckets: ['bogus'] }), /Unknown audit bucket/);
+  assert.throws(() => planFullCrewAudit({ name: 'bad', personas: ['bogus'] }), /Unknown worker persona/);
+});
+
+test('aggregateCrewReport parses multi-wave boards, attributes sources, deduplicates corroboration, and maps org risks', () => {
+  const { b1, b2 } = buildTwoWaveSampleBoards();
+  const parsed1 = parseFindingsFromBoard(b1);
+  assert.equal(parsed1.findings.length, 6);
+
+  const report = aggregateCrewReport({
+    boards: [b1, b2],
+    title: 'Acme Platform Full-Crew Executive Audit',
+    target: 'acme-web',
+  });
+
+  // 9 raw findings across 2 waves -> 8 unique (TinFoil + EdgeLord corroborated on admin export)
+  assert.equal(report.rawFindingCount, 9);
+  assert.equal(report.deduplicatedCount, 1);
+  assert.equal(report.findings.length, 8);
+  assert.equal(report.severityCounts.corroborated, 1);
+  assert.equal(report.severityCounts.critical, 2);
+  assert.equal(report.severityCounts.high, 3);
+  assert.equal(report.severityCounts.medium, 3);
+  assert.equal(report.buckets.length, EXECUTIVE_BUCKETS.length);
+  assert.equal(report.orgRisks.length, ORG_RISK_CATEGORIES.length);
+
+  // Corroborated critical finding should rank #1 with both EdgeLord and TinFoil attributed
+  const top = report.findings[0];
+  assert.equal(top.id, 'F-01');
+  assert.equal(top.corroborated, true);
+  assert.equal(top.severity, 'critical');
+  assert.deepEqual(top.sources.map((s) => s.displayName), ['EdgeLord', 'TinFoil']);
+
+  // Verify every bucket has accurate counts and source attribution
+  const byBucket = Object.fromEntries(report.buckets.map((b) => [b.id, b]));
+  assert.equal(byBucket.security.counts.total, 3);
+  assert.equal(byBucket.scalability.counts.total, 2);
+  assert.equal(byBucket.usability.counts.total, 2);
+  assert.equal(byBucket.product.counts.total, 1);
+  assert.ok(byBucket.security.sources.includes('TinFoil'));
+  assert.ok(byBucket.security.sources.includes('EdgeLord'));
+  assert.ok(byBucket.security.sources.includes('RedLine'));
+
+  // Verify org risks captured breach, compliance, outage, churn, revenue
+  const byRisk = Object.fromEntries(report.orgRisks.map((r) => [r.id, r]));
+  assert.equal(byRisk.breach.counts.total, 2);
+  assert.equal(byRisk.compliance.counts.total, 1);
+  assert.equal(byRisk.outage.counts.total, 2);
+  assert.equal(byRisk.churn.counts.total, 2);
+  assert.equal(byRisk.revenue.counts.total, 1);
+});
+
+test('executive SVG charts, Markdown, and offline HTML escape untrusted input and render cleanly in light/dark themes', () => {
+  let evilBoard = '';
+  evilBoard = appendBoardPost(
+    evilBoard,
+    'xss-test',
+    1,
+    'tinfoil-audit',
+    'coordinator',
+    'FINDING | severity=critical | bucket=security | risk=breach | title=<script>alert(1)</script> & SQLi | location=src/a.js:1 | evidence=<b>raw</b> | recommendation=Escape & parameterize'
+  );
+  const report = aggregateCrewReport({ boards: [evilBoard], title: 'Audit <script>x</script> & Co' });
+
+  for (const theme of ['light', 'dark']) {
+    const svgs = renderExecutiveSvgBundle(report, theme);
+    assert.deepEqual(Object.keys(svgs).sort(), [
+      'org-risk-map.svg',
+      'risk-matrix.svg',
+      'risk-scorecard.svg',
+      'source-attribution.svg',
+    ]);
+    for (const [name, svg] of Object.entries(svgs)) {
+      assert.ok(svg.startsWith('<svg '), `${name} missing opening <svg>`);
+      assert.ok(svg.endsWith('</svg>'), `${name} missing closing </svg>`);
+      assert.ok(!svg.includes('<script>'), `${name} failed to escape <script>`);
+      const withoutXmlns = svg.replace('http://www.w3.org/2000/svg', '');
+      assert.ok(!withoutXmlns.includes('http://') && !withoutXmlns.includes('https://'), `${name} must not embed external URLs`);
+    }
+  }
+
+  const html = renderExecutiveHtmlReport(report, { theme: 'light' });
+  assert.ok(html.startsWith('<!DOCTYPE html>'));
+  assert.ok(!html.includes('<script>alert(1)</script>'));
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(html.includes('TinFoil'));
+
+  const md = renderExecutiveMarkdownReport(report, { assetsRelDir: './charts' });
+  assert.ok(md.includes('![Executive Risk Scorecard](./charts/risk-scorecard.svg)'));
+  assert.ok(md.includes('**TinFoil**'));
+  assert.ok(md.includes('Built with The Crew'));
+});
+
+test('CLI audit-plan and report enforce <= 8 KiB JSON cap, write atomic artifacts, and fail closed on symlinks/traversal', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-exec-report-'));
+  try {
+    const { b1, b2 } = buildTwoWaveSampleBoards();
+    const b1Path = path.join(tmpDir, 'w1-board.md');
+    const b2Path = path.join(tmpDir, 'w2-board.md');
+    fs.writeFileSync(b1Path, b1, 'utf8');
+    fs.writeFileSync(b2Path, b2, 'utf8');
+
+    const planRes = runCli(['audit-plan', '--name', 'acme-audit', '--host', 'antigravity', '--json'], { cwd: tmpDir, env: {} });
+    assert.equal(planRes.ok, true);
+    assert.equal(planRes.data.totalAgents, 15);
+    assert.equal(planRes.data.waveCount, 2);
+
+    const repRes = runCli(
+      [
+        'report',
+        '--cwd', tmpDir,
+        '--boards', 'w1-board.md,w2-board.md',
+        '--title', 'Acme Executive Report',
+        '--out', 'exec-report.md',
+        '--html', 'exec-briefing.html',
+        '--assets-dir', 'exec-charts',
+        '--json',
+      ],
+      { cwd: tmpDir, env: {} }
+    );
+    assert.equal(repRes.ok, true);
+    assert.ok(Buffer.byteLength(repRes.stdout, 'utf8') <= MAX_REPORT_OUTPUT_BYTES);
+    assert.ok(fs.existsSync(path.join(tmpDir, 'exec-report.md')));
+    assert.ok(fs.existsSync(path.join(tmpDir, 'exec-briefing.html')));
+    assert.ok(fs.existsSync(path.join(tmpDir, 'exec-charts', 'risk-scorecard.svg')));
+    assert.ok(fs.existsSync(path.join(tmpDir, 'exec-charts', 'risk-matrix.svg')));
+    assert.ok(fs.existsSync(path.join(tmpDir, 'exec-charts', 'source-attribution.svg')));
+    assert.ok(fs.existsSync(path.join(tmpDir, 'exec-charts', 'org-risk-map.svg')));
+
+    // Path traversal & symlink output fail closed
+    assert.throws(
+      () => runCli(['report', '--cwd', tmpDir, '--boards', 'w1-board.md', '--out', '../escape.md'], { cwd: tmpDir, env: {} }),
+      /path traversal/i
+    );
+    const symBoard = path.join(tmpDir, 'sym-board.md');
+    fs.symlinkSync(b1Path, symBoard);
+    assert.throws(
+      () => runCli(['report', '--cwd', tmpDir, '--boards', 'sym-board.md'], { cwd: tmpDir, env: {} }),
+      /symlink/i
+    );
+
+    // 140-finding stress test stays strictly <= 8192 UTF-8 bytes
+    let hugeBoard = '';
+    const hugeLines = [];
+    for (let i = 1; i <= 140; i += 1) {
+      hugeLines.push(
+        `FINDING | severity=medium | bucket=scalability | risk=outage | title=ModuleAlpha${i} QueueSaturation${i} WorkerPool${i} | location=src/mod_${i}.js:${i} | evidence=Repeated bottleneck ${i} | recommendation=Optimize loop ${i}`
+      );
+    }
+    hugeBoard = appendBoardPost(hugeBoard, 'stress-audit', 1, 'neckbeard-audit', 'coordinator', hugeLines.join('\n'));
+    const stressReport = aggregateCrewReport({ boards: [hugeBoard] });
+    const capped = capAggregateReport(stressReport, MAX_REPORT_OUTPUT_BYTES);
+    assert.ok(Buffer.byteLength(JSON.stringify(capped), 'utf8') <= MAX_REPORT_OUTPUT_BYTES);
+    assert.equal(capped.truncated, true);
+    assert.ok(capped.omittedFindings > 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

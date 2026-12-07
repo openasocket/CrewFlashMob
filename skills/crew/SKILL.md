@@ -21,9 +21,11 @@ Inspect the first argument or user intent and follow the matching skill:
    - Validate the plan, seed `.crew/flashmob/<name>/board.md`, launch workers in waves, run read-only persona checkers, route any fixes to the owning worker only, and summarize what landed.
 3. **`status` (`/crew status`):**
    - Run `crew-flashmob status` (auto-detecting installed personas across harnesses + `$CREW_CONFIG_DIR/registry/personas`, active `.crew/flashmob/*/board.md` boards, and the detected runtime harness) and report concisely.
-4. **Ensemble activation verbs (`on`, `off`, `enable`, `disable`, `lite`, `full`, `paranoid`):**
+4. **`report` (`/crew report [goal or target]`):**
+   - Run `crew-flashmob audit-plan --json` to batch installed Crew personas into read-only waves (`<= 8` slices/wave, `writes: false`), run each wave so agents post structured `FINDING | ...` lines to `board.md`, then run `crew-flashmob report --boards <p1,p2> --out <md> --html <html> --assets-dir <dir>` to aggregate bucketed findings with source attribution and executive SVG/HTML risk visuals.
+5. **Ensemble activation verbs (`on`, `off`, `enable`, `disable`, `lite`, `full`, `paranoid`):**
    - Defer to the installed Crew personas' session activation hooks (`hooks/activation.js`); do not start a flashmob.
-5. **General multi-persona request (no explicit subcommand):**
+6. **General multi-persona request (no explicit subcommand):**
    - If the task is exploratory or risky, plan first (`skills/crew-plan/SKILL.md`) and ask for go-ahead.
    - If the user explicitly asked to execute in parallel across personas, run `skills/crew-flashmob/SKILL.md`.
 

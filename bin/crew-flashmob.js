@@ -57,6 +57,62 @@ const {
   resolveCrewConfigDir,
 } = require('../lib/fs-safe');
 
+let reportAggregateMod = null;
+function loadReportAggregate() {
+  if (!reportAggregateMod) {
+    reportAggregateMod = require('../lib/report-aggregate');
+  }
+  return reportAggregateMod;
+}
+
+let reportVisualsMod = null;
+function loadReportVisuals() {
+  if (!reportVisualsMod) {
+    reportVisualsMod = require('../lib/report-visuals');
+  }
+  return reportVisualsMod;
+}
+
+function formatAuditPlanHuman(auditPlan) {
+  const lines = [
+    `Full-Crew Audit Plan: ${auditPlan.name} (host=${auditPlan.host}, agents=${auditPlan.totalAgents}, waves=${auditPlan.waveCount})`,
+    `  Target: ${auditPlan.target.join(', ')}`,
+    `  Buckets: ${auditPlan.buckets.map((b) => `${b.label} (${b.personas.length})`).join(' · ')}`,
+    `  Finding Format: ${auditPlan.findingFormat}`,
+  ];
+  for (const w of auditPlan.waves) {
+    lines.push(`  Wave ${w.wave} (${w.flashmob}, ${w.sliceCount} read-only slices -> ${w.boardPath}): ${w.personas.join(', ')}`);
+  }
+  lines.push(`  Aggregate & Visualize: crew-flashmob report --boards ${auditPlan.boardPaths.join(',')} --out audit-report.md --html audit-report.html --assets-dir audit-charts`);
+  return lines.join('\n');
+}
+
+function formatAggregateReportHuman(report, outputs = null) {
+  const c = report.severityCounts || { critical: 0, high: 0, medium: 0, low: 0, total: 0, corroborated: 0 };
+  const lines = [
+    `${report.title}`,
+    `  Readiness: ${report.readinessScore}/100 (Grade ${report.riskGrade} · ${report.overallPosture}) | Findings: ${c.total} (crit=${c.critical}, high=${c.high}, med=${c.medium}, low=${c.low}, corroborated=${c.corroborated}) | Agents: ${report.agentCount}`,
+    '  Buckets:',
+  ];
+  for (const b of report.buckets || []) {
+    const src = b.sources && b.sources.length > 0 ? ` [${b.sources.join(', ')}]` : '';
+    lines.push(`    - ${b.label}: ${b.counts.total} finding(s), readiness=${b.readinessScore}/100 (${b.posture})${src}`);
+  }
+  lines.push('  Organizational Risks:');
+  for (const r of report.orgRisks || []) {
+    if (r.counts.total === 0) continue;
+    lines.push(`    - ${r.label}: ${r.posture} (${r.counts.total} linked, exposure=${r.exposureWeight})`);
+  }
+  if (outputs) {
+    if (outputs.markdownPath) lines.push(`  Markdown Report: ${outputs.markdownPath}`);
+    if (outputs.htmlPath) lines.push(`  Executive HTML Briefing: ${outputs.htmlPath}`);
+    if (outputs.svgFiles && outputs.svgFiles.length > 0) {
+      lines.push(`  SVG Visualizations (${outputs.svgFiles.length}): ${outputs.svgFiles.join(', ')}`);
+    }
+  }
+  return lines.join('\n');
+}
+
 const MAX_STDIN_BYTES = 256 * 1024;
 const MAX_BOARD_BYTES = 512 * 1024;
 const MAX_PLAN_BYTES = 512 * 1024;
@@ -603,6 +659,10 @@ function formatUsage() {
     '                               Recommend slice sizing and cross-family reviewer pairing (<= 8 KiB)',
     '  telemetry export --out <p> [--db <p>] [--flashmob <slug>] [--persona <id>] [--format json|ndjson] [--cwd <d>] [--json]',
     '                               Atomically export full telemetry dataset to --out',
+    '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--json]',
+    '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave)',
+    '  report --boards <p1,p2,...> [--title <t>] [--target <t>] [--out <md>] [--html <html>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
+    '                               Aggregate wave boards into 4-bucket executive report + SVG/HTML risk visuals (<= 8 KiB JSON)',
     '  doctor [--cwd <d>] [--enclave] [--json]',
     '                               Read-only readiness & Antigravity 1x drift check (<= 8 KiB)',
     '  status [--json] [--cwd <d>]  List installed Crew personas, detected harness, and active boards',
@@ -1203,6 +1263,140 @@ function runCli(argv, io = {}) {
     }
 
     throw new Error(`Unknown telemetry subcommand: ${sub || '(missing)'}`);
+  }
+
+  if (cmd === 'audit-plan') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'audit-plan',
+      booleans: ['--json'],
+      values: ['--name', '--host', '--target', '--buckets', '--personas'],
+    });
+    const asJson = flags.has('--json');
+    const { planFullCrewAudit } = loadReportAggregate();
+    const splitCsv = (val) =>
+      typeof val === 'string' && val.trim()
+        ? val.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+    const auditPlan = planFullCrewAudit({
+      name: flags.get('--name'),
+      host: flags.get('--host'),
+      target: splitCsv(flags.get('--target')),
+      buckets: splitCsv(flags.get('--buckets')),
+      personas: splitCsv(flags.get('--personas')),
+      env,
+    });
+    return {
+      ok: true,
+      stdout: asJson ? `${JSON.stringify(auditPlan, null, 2)}\n` : `${formatAuditPlanHuman(auditPlan)}\n`,
+      data: auditPlan,
+    };
+  }
+
+  if (cmd === 'report') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'report',
+      booleans: ['--json'],
+      values: ['--boards', '--title', '--target', '--out', '--html', '--assets-dir', '--theme', '--cwd'],
+      allowFreeTextValues: ['--title', '--target'],
+    });
+    const asJson = flags.has('--json');
+    const boardsRaw = flags.get('--boards');
+    if (!boardsRaw || !boardsRaw.trim()) {
+      throw new Error('Missing required --boards <path1,path2,...>');
+    }
+    const boardPaths = boardsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    if (boardPaths.length === 0) {
+      throw new Error('Missing required --boards <path1,path2,...>');
+    }
+    const themeRaw = (flags.get('--theme') || 'light').trim().toLowerCase();
+    if (themeRaw !== 'light' && themeRaw !== 'dark') {
+      throw new Error(`Invalid --theme "${themeRaw}": expected light or dark`);
+    }
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    const {
+      MAX_REPORT_OUTPUT_BYTES,
+      aggregateCrewReport,
+      capAggregateReport,
+    } = loadReportAggregate();
+    const {
+      renderExecutiveSvgBundle,
+      renderExecutiveMarkdownReport,
+      renderExecutiveHtmlReport,
+    } = loadReportVisuals();
+
+    const fullReport = aggregateCrewReport({
+      boards: boardPaths,
+      title: flags.get('--title'),
+      target: flags.get('--target'),
+      cwd: resolvedCwd,
+    });
+
+    const resolveSafeOutput = (rawOut, label) => {
+      if (typeof rawOut !== 'string' || !rawOut.trim() || rawOut.includes('\0')) {
+        throw new Error(`Invalid ${label} path`);
+      }
+      if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawOut)) {
+        throw new Error(`Refusing path traversal in ${label}: ${rawOut}`);
+      }
+      const absTarget = path.isAbsolute(rawOut) ? path.resolve(rawOut) : path.resolve(resolvedCwd, rawOut);
+      assertNoAncestorSymlinks(absTarget, label);
+      assertNotSymlinkIfExists(absTarget, label);
+      return absTarget;
+    };
+
+    const outputs = { markdownPath: null, htmlPath: null, assetsDir: null, svgFiles: [] };
+    const assetsDirFlag = flags.get('--assets-dir');
+    let resolvedAssetsDir = null;
+    if (assetsDirFlag !== undefined) {
+      resolvedAssetsDir = resolveSafeOutput(assetsDirFlag, '--assets-dir');
+      fs.mkdirSync(resolvedAssetsDir, { recursive: true });
+      const svgs = renderExecutiveSvgBundle(fullReport, themeRaw);
+      for (const [filename, svgText] of Object.entries(svgs)) {
+        const svgTarget = path.join(resolvedAssetsDir, filename);
+        assertNoAncestorSymlinks(svgTarget, 'SVG visualization', resolvedAssetsDir);
+        writeAtomicNoFollow(svgTarget, `${svgText}\n`, 'SVG visualization', 0o600, resolvedAssetsDir);
+        outputs.svgFiles.push(path.relative(resolvedCwd, svgTarget) || filename);
+      }
+      outputs.assetsDir = path.relative(resolvedCwd, resolvedAssetsDir) || assetsDirFlag;
+    }
+
+    const outFlag = flags.get('--out');
+    if (outFlag !== undefined) {
+      const resolvedOut = resolveSafeOutput(outFlag, '--out');
+      const assetsRelDir = resolvedAssetsDir
+        ? path.relative(path.dirname(resolvedOut), resolvedAssetsDir).split(path.sep).join('/') || '.'
+        : null;
+      const md = renderExecutiveMarkdownReport(fullReport, { assetsRelDir });
+      writeAtomicNoFollow(resolvedOut, md, 'Markdown report', 0o600);
+      outputs.markdownPath = path.relative(resolvedCwd, resolvedOut) || outFlag;
+    }
+
+    const htmlFlag = flags.get('--html');
+    if (htmlFlag !== undefined) {
+      const resolvedHtml = resolveSafeOutput(htmlFlag, '--html');
+      const html = renderExecutiveHtmlReport(fullReport, { theme: themeRaw });
+      writeAtomicNoFollow(resolvedHtml, html, 'HTML executive briefing', 0o600);
+      outputs.htmlPath = path.relative(resolvedCwd, resolvedHtml) || htmlFlag;
+    }
+
+    const capped = capAggregateReport(
+      fullReport,
+      asJson ? MAX_REPORT_OUTPUT_BYTES - 1 : MAX_REPORT_OUTPUT_BYTES
+    );
+    const hasWrittenOutputs = Boolean(outputs.markdownPath || outputs.htmlPath || outputs.svgFiles.length > 0);
+    const payload = hasWrittenOutputs ? { ...capped, outputs } : capped;
+    const finalPayload =
+      asJson && Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_REPORT_OUTPUT_BYTES - 1
+        ? capped
+        : payload;
+
+    return {
+      ok: true,
+      stdout: asJson
+        ? `${JSON.stringify(finalPayload)}\n`
+        : `${formatAggregateReportHuman(fullReport, hasWrittenOutputs ? outputs : null)}\n`,
+      data: finalPayload,
+    };
   }
 
   if (cmd === 'doctor') {
