@@ -8,10 +8,13 @@ const path = require('node:path');
 
 const { appendBoardPost } = require('../lib/flashmob');
 const {
+  CREW_WINS_SCHEMA,
   MAX_REPORT_OUTPUT_BYTES,
   EXECUTIVE_BUCKETS,
   ORG_RISK_CATEGORIES,
   evaluateRiskSurfaceGrid,
+  extractVerifiableAgentWins,
+  formatWinsJsonl,
   loadGraphBlastIndex,
   planFullCrewAudit,
   parseFindingsFromBoard,
@@ -430,6 +433,92 @@ test('propeller-graph takes precedence over rustygraphify, computes cross-bucket
     const symGraph = path.join(tmpDir, 'sym-graph.json');
     fs.symlinkSync(secretFile, symGraph);
     assert.throws(() => loadGraphBlastIndex({ cwd: tmpDir, graphPath: 'sym-graph.json' }), /symlink/i);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('verifiable agent wins ledger enforces strict proof-first VVUs (unverified = 0 VV), zero double-counting, and atomic --wins-out export', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-wins-ledger-'));
+  try {
+    let board = '';
+    board = appendBoardPost(
+      board,
+      'hq-audit',
+      1,
+      'tinfoil-audit',
+      'coordinator',
+      [
+        'FINDING | severity=critical | bucket=security | likelihood=high | impact=critical | risk=breach | title=Missing Session Auth on Billing Export | location=src/billing/export.js:31 | evidence=Direct GET returns 200 with customer PII | recommendation=Require session middleware',
+        // Unverified claim (missing evidence) must score strictly 0.00 VV
+        'FINDING | severity=high | bucket=security | likelihood=high | impact=high | risk=breach | title=Unproven Speculative Header Issue | location=src/headers.js:4',
+      ].join('\n')
+    );
+    board = appendBoardPost(
+      board,
+      'hq-audit',
+      2,
+      'neckbeard-audit',
+      'coordinator',
+      'FINDING | severity=high | bucket=scalability | likelihood=high | impact=high | risk=outage | title=Missing Session Auth on Billing Export Stream | location=src/billing/export.js:31 | evidence=Unbounded stream exhausts worker heap | recommendation=Stream paginated chunks'
+    );
+
+    const boardPath = path.join(tmpDir, 'hq-board.md');
+    fs.writeFileSync(boardPath, board, 'utf8');
+
+    const report = aggregateCrewReport({
+      boards: [boardPath],
+      cwd: tmpDir,
+      target: '/Users/secret-home/dev/acme-payments',
+    });
+    const vw = report.verifiableWins;
+    assert.equal(vw.schema, CREW_WINS_SCHEMA);
+    // Project basename sanitized — never leaks host path
+    assert.equal(vw.project, 'acme-payments');
+    assert.ok(!JSON.stringify(vw).includes('/Users/secret-home'));
+
+    // 2 verified wins (TinFoil + NeckBeard sharing F-01), 1 unverified quarantined at 0 VV
+    assert.equal(vw.verifiedCount, 2);
+    assert.equal(vw.unverifiedCount, 1);
+
+    const unverifiedWin = vw.wins.find((w) => w.title.includes('Unproven'));
+    assert.equal(unverifiedWin.verified, false);
+    assert.equal(unverifiedWin.vvu, 0);
+
+    // Zero double-counting: sum of individual win VVUs === sum of perAgentValue VVUs === totalVerifiedVvu === F-01 effectiveRiskMass
+    const sumWins = Math.round(vw.wins.reduce((s, w) => s + w.vvu, 0) * 100) / 100;
+    const sumAgents = Math.round(vw.perAgentValue.reduce((s, a) => s + a.totalVvu, 0) * 100) / 100;
+    assert.equal(sumWins, vw.totalVerifiedVvu);
+    assert.equal(sumAgents, vw.totalVerifiedVvu);
+    assert.equal(vw.totalVerifiedVvu, report.findings[0].effectiveRiskMass);
+
+    // Every win carries deterministic winId + 64-hex SHA-256 digest
+    for (const w of vw.wins) {
+      assert.match(w.winId, /^win_[0-9a-f]{16}$/);
+      assert.match(w.proof.contentSha256, /^[0-9a-f]{64}$/);
+      assert.equal(w.proof.proofType, 'flashmob_board');
+      assert.ok(w.proof.proofRef.startsWith('hq-audit#'));
+    }
+
+    // CLI --wins-out writes valid JSONL atomically and fails closed on path traversal
+    const cliRes = runCli(
+      ['report', '--cwd', tmpDir, '--boards', 'hq-board.md', '--target', 'acme-payments', '--wins-out', 'crew-wins.jsonl', '--json'],
+      { cwd: tmpDir, env: {} }
+    );
+    assert.equal(cliRes.ok, true);
+    const jsonlRaw = fs.readFileSync(path.join(tmpDir, 'crew-wins.jsonl'), 'utf8');
+    const parsedLines = jsonlRaw.trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(parsedLines.length, 3);
+    assert.deepEqual(
+      parsedLines.map((w) => ({ winId: w.winId, vvu: w.vvu, verified: w.verified, project: w.project })),
+      vw.wins.map((w) => ({ winId: w.winId, vvu: w.vvu, verified: w.verified, project: w.project }))
+    );
+    assert.equal(formatWinsJsonl(extractVerifiableAgentWins(report, { cwd: tmpDir, project: 'acme-payments' })), formatWinsJsonl(vw));
+
+    assert.throws(
+      () => runCli(['report', '--cwd', tmpDir, '--boards', 'hq-board.md', '--wins-out', '../escape.jsonl'], { cwd: tmpDir, env: {} }),
+      /path traversal/i
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -111,9 +111,14 @@ function formatAggregateReportHuman(report, outputs = null) {
     lines.push(`  Risk Surface: V=${Number(rs.totalVolume || 0).toFixed(2)}, peakZ=${Number(rs.maxZ || 0).toFixed(2)}, graph=${gSrc}${gMeta}`);
     lines.push(`  Remediation ROI: fixing top ${roi.topK} (${(roi.topFixes || []).map((f) => f.id).join(', ') || 'none'}) collapses ${Number(roi.deltaPercent || 0).toFixed(1)}% of risk surface (Grade ${report.riskGrade} -> ${roi.projectedRiskGrade}, ${report.readinessScore} -> ${roi.projectedReadinessScore}/100)`);
   }
+  if (report.verifiableWins) {
+    const vw = report.verifiableWins;
+    lines.push(`  Verifiable VVUs: ${Number(vw.totalVerifiedVvu || 0).toFixed(2)} VV (${vw.verifiedCount} verified win(s), ${vw.unverifiedCount} unverified quarantined at 0 VV)`);
+  }
   if (outputs) {
     if (outputs.markdownPath) lines.push(`  Markdown Report: ${outputs.markdownPath}`);
     if (outputs.htmlPath) lines.push(`  Executive HTML Briefing: ${outputs.htmlPath}`);
+    if (outputs.winsPath) lines.push(`  Verifiable Wins Ledger (${outputs.winsFormat || 'jsonl'}): ${outputs.winsPath}`);
     if (outputs.svgFiles && outputs.svgFiles.length > 0) {
       lines.push(`  SVG Visualizations (${outputs.svgFiles.length}): ${outputs.svgFiles.join(', ')}`);
     }
@@ -669,8 +674,8 @@ function formatUsage() {
     '                               Atomically export full telemetry dataset to --out',
     '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--json]',
     '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave)',
-    '  report --boards <p1,p2,...> [--title <t>] [--target <t>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
-    '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML risk visuals (<= 8 KiB JSON)',
+    '  report --boards <p1,p2,...> [--title <t>] [--target <t>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
+    '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML risk visuals + crew.verifiable-wins.v1 ledger (<= 8 KiB JSON)',
     '  doctor [--cwd <d>] [--enclave] [--json]',
     '                               Read-only readiness & Antigravity 1x drift check (<= 8 KiB)',
     '  status [--json] [--cwd <d>]  List installed Crew personas, detected harness, and active boards',
@@ -1304,7 +1309,7 @@ function runCli(argv, io = {}) {
     const flags = parseCommandFlags(args, {
       commandName: 'report',
       booleans: ['--json', '--build-graph'],
-      values: ['--boards', '--title', '--target', '--graph', '--out', '--html', '--assets-dir', '--theme', '--cwd'],
+      values: ['--boards', '--title', '--target', '--graph', '--out', '--html', '--wins-out', '--assets-dir', '--theme', '--cwd'],
       allowFreeTextValues: ['--title', '--target'],
     });
     const asJson = flags.has('--json');
@@ -1326,6 +1331,7 @@ function runCli(argv, io = {}) {
       MAX_REPORT_OUTPUT_BYTES,
       aggregateCrewReport,
       capAggregateReport,
+      formatWinsJsonl,
     } = loadReportAggregate();
     const {
       renderExecutiveSvgBundle,
@@ -1356,7 +1362,7 @@ function runCli(argv, io = {}) {
       return absTarget;
     };
 
-    const outputs = { markdownPath: null, htmlPath: null, assetsDir: null, svgFiles: [] };
+    const outputs = { markdownPath: null, htmlPath: null, winsPath: null, winsFormat: null, assetsDir: null, svgFiles: [] };
     const assetsDirFlag = flags.get('--assets-dir');
     let resolvedAssetsDir = null;
     if (assetsDirFlag !== undefined) {
@@ -1391,11 +1397,23 @@ function runCli(argv, io = {}) {
       outputs.htmlPath = path.relative(resolvedCwd, resolvedHtml) || htmlFlag;
     }
 
+    const winsOutFlag = flags.get('--wins-out');
+    if (winsOutFlag !== undefined) {
+      const resolvedWins = resolveSafeOutput(winsOutFlag, '--wins-out');
+      const isJson = resolvedWins.toLowerCase().endsWith('.json');
+      const winsPayload = isJson
+        ? `${JSON.stringify(fullReport.verifiableWins, null, 2)}\n`
+        : formatWinsJsonl(fullReport.verifiableWins);
+      writeAtomicNoFollow(resolvedWins, winsPayload, 'Verifiable wins ledger', 0o600);
+      outputs.winsPath = path.relative(resolvedCwd, resolvedWins) || winsOutFlag;
+      outputs.winsFormat = isJson ? 'json' : 'jsonl';
+    }
+
     const capped = capAggregateReport(
       fullReport,
       asJson ? MAX_REPORT_OUTPUT_BYTES - 1 : MAX_REPORT_OUTPUT_BYTES
     );
-    const hasWrittenOutputs = Boolean(outputs.markdownPath || outputs.htmlPath || outputs.svgFiles.length > 0);
+    const hasWrittenOutputs = Boolean(outputs.markdownPath || outputs.htmlPath || outputs.winsPath || outputs.svgFiles.length > 0);
     const payload = hasWrittenOutputs ? { ...capped, outputs } : capped;
     const finalPayload =
       asJson && Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_REPORT_OUTPUT_BYTES - 1
