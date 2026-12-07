@@ -206,6 +206,8 @@ test('multi-theme README and Crew UI brand assets exist and are non-empty', () =
     'assets/badge-dark.svg',
     'assets/seal.png',
     'assets/seal.svg',
+    'assets/seal-light.png',
+    'assets/seal-light.svg',
     'assets/seal-dark.png',
     'assets/seal-dark.svg',
     'assets/icons/favicon-16x16.png',

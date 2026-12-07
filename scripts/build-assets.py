@@ -531,93 +531,185 @@ def wrap_svg_with_png(png_img: Image.Image, width: int, height: int, title: str,
     )
 
 
+def _star4_points(cx: float, cy: float, r_outer: float, r_inner: float) -> list[tuple[float, float]]:
+    pts = []
+    for i in range(8):
+        ang = -math.pi / 2 + i * (math.pi / 4)
+        r = r_outer if i % 2 == 0 else r_inner
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    return pts
+
+
+def _rosette_points(cx: float, cy: float, r_outer: float, notches: int, tooth_depth: float) -> list[tuple[float, float]]:
+    pts = []
+    total = notches * 2
+    r_inner = r_outer - tooth_depth
+    for i in range(total):
+        ang = -math.pi / 2 + i * (2 * math.pi / total)
+        r = r_outer if i % 2 == 0 else r_inner
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    return pts
+
+
 def build_seal_png(sticker_img: Image.Image, theme: str = "gallery") -> Image.Image:
-    W, H = 660, 316
+    """Build canonical 512x512 serrated tax-stamp verification medallion (2x supersampled)."""
+    S = 2  # 2x supersampling -> 1024x1024 downsampled to 512x512 via LANCZOS
+    W = H = 512 * S
+    cx = cy = 256 * S
+
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    header_text = "COORDINATED & VERIFIED WITH CREWFLASHMOB"
-    headline = "FLASHMOB PARALLEL BOARD VERIFIED"
-    checks = [
-        "✓ Disjoint Ownership: fail-closed path & case fences",
-        "✓ Independent Verifiers: 1 read-only checker per 4 slices",
-        "✓ Shared Board Log: idempotent monotonic board.md codec",
-        "✓ Cross-Harness Safe: 9 harnesses · 1x Antigravity mode",
-    ]
-    pill_text = "VERIFIED: DISJOINT  ·  VERIFIED 1:4  ·  1X BOARD"
-    footer_left = "crew-flashmob / coordinator"
-    footer_right = "·  Parallel multi-persona execution without collision"
-
     if theme == "gallery":
-        card_outer_bg = (250, 246, 238, 255)
-        card_inner_bg = (244, 239, 229, 255)
-        outer_border = (28, 25, 23, 255)
-        inner_border = (200, 75, 49, 150)
-        header_bg = (232, 224, 210, 255)
-        header_col = (28, 25, 23, 255)
-        dot_col = (200, 75, 49, 255)
-        head_col = (28, 25, 23, 255)
-        check_mark_col = (31, 122, 83, 255)
-        check_text_col = (55, 48, 43, 255)
-        pill_bg = (250, 244, 234, 255)
-        pill_col = (200, 75, 49, 255)
-        divider_col = (200, 190, 175, 255)
-        foot_left_col = (29, 78, 216, 255)
-        foot_right_col = (105, 95, 86, 255)
+        ground = (250, 246, 238, 255)      # #FAF6EE Gallery Daylight
+        surface = (242, 236, 225, 255)     # #F2ECE1 Warm Parchment
+        ink = (24, 21, 18, 255)            # #181512 Espresso Ink
+        accent = (200, 75, 49, 255)        # #C84B31 Terracotta
+        accent2 = (31, 122, 83, 255)       # #1F7A53 Studio Sage
+        ribbon_fill = (185, 56, 34, 255)   # #B93822 Deep Terracotta (WCAG AA >= 5.3:1 w/ #FFF)
+        rim_outline = (24, 21, 18, 64)
     else:
-        card_outer_bg = (24, 20, 18, 255)
-        card_inner_bg = (31, 26, 23, 255)
-        outer_border = (217, 119, 6, 255)
-        inner_border = (52, 211, 153, 130)
-        header_bg = (42, 34, 29, 255)
-        header_col = (251, 191, 36, 255)
-        dot_col = (249, 115, 22, 255)
-        head_col = (245, 239, 230, 255)
-        check_mark_col = (52, 211, 153, 255)
-        check_text_col = (214, 205, 194, 255)
-        pill_bg = (38, 31, 24, 255)
-        pill_col = (251, 191, 36, 255)
-        divider_col = (75, 64, 56, 255)
-        foot_left_col = (96, 165, 250, 255)
-        foot_right_col = (156, 144, 134, 255)
+        ground = (20, 17, 15, 255)         # #14110F Studio Espresso
+        surface = (31, 26, 23, 255)        # #1F1A17 Roasted Walnut
+        ink = (245, 239, 230, 255)         # #F5EFE6 Warm Cream
+        accent = (217, 119, 6, 255)        # #D97706 Tube-Amp Amber
+        accent2 = (52, 211, 153, 255)      # #34D399 Signal Emerald
+        ribbon_fill = (180, 83, 9, 255)    # #B45309 Burnished Amber (WCAG AA >= 5.0:1 w/ #FFF)
+        rim_outline = (245, 239, 230, 55)
 
-    draw.rounded_rectangle([2, 2, W - 3, H - 3], radius=24, fill=card_outer_bg, outline=outer_border, width=3)
-    draw.rounded_rectangle([8, 8, W - 9, H - 9], radius=20, fill=card_inner_bg, outline=inner_border, width=1)
+    # 1. Outer 36-tooth serrated tax-stamp rosette
+    rosette = _rosette_points(cx, cy, 238 * S, 36, 16 * S)
+    draw.polygon(rosette, fill=accent)
 
-    draw.rounded_rectangle([14, 14, W - 15, 56], radius=14, fill=header_bg)
-    f_header = load_mono_font(15, bold=True)
-    f_head = load_mono_font(18, bold=True)
-    f_check = load_mono_font(12, bold=False)
-    f_pill = load_mono_font(13, bold=True)
-    f_foot_b = load_mono_font(13, bold=True)
-    f_foot = load_mono_font(12, bold=False)
+    # 2. Inner verification ring band
+    r_band = 210 * S
+    draw.ellipse([cx - r_band, cy - r_band, cx + r_band, cy + r_band], fill=ground)
 
-    draw.text((24, 27), header_text, fill=header_col, font=f_header)
-    draw.ellipse([W - 48, 25, W - 28, 45], fill=dot_col)
+    r_ring1 = 203 * S
+    draw.ellipse([cx - r_ring1, cy - r_ring1, cx + r_ring1, cy + r_ring1], outline=accent2, width=5 * S)
 
-    char_size = 160
+    r_ring2 = 182 * S
+    draw.ellipse([cx - r_ring2, cy - r_ring2, cx + r_ring2, cy + r_ring2], outline=accent, width=int(2.5 * S))
+
+    # 3. 6 perimeter 4-point stars along the open left/right verification ring arcs
+    #    (2, 3, 4, 8, 9, 10 o'clock — never clipped by top or bottom banners)
+    for i in (0, 1, 5, 6, 7, 11):
+        ang = i * (2 * math.pi / 12)
+        sx = cx + math.cos(ang) * (192.5 * S)
+        sy = cy + math.sin(ang) * (192.5 * S)
+        star_col = accent2 if i in (0, 6) else accent
+        draw.polygon(_star4_points(sx, sy, 8.0 * S, 2.8 * S), fill=star_col)
+
+    # 4. Centerpiece circular portrait medallion
+    med_cx, med_cy = cx, 256 * S
+    r_med = 156 * S
+    draw.ellipse(
+        [med_cx - r_med, med_cy - r_med, med_cx + r_med, med_cy + r_med],
+        fill=surface,
+    )
+
+    # Clip canonical comic-ink ensemble sticker cleanly inside inner circle and alpha-composite
+    # over the themed `surface` fill so dark mode keeps its rich dark walnut medallion backdrop.
+    r_clip = 150 * S
+    portrait_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    char_size = int(280 * S)
     char_resized = sticker_img.resize((char_size, char_size), Image.Resampling.LANCZOS)
-    img.alpha_composite(char_resized, (16, 74))
+    px = int(med_cx - char_size // 2)
+    py = int(med_cy - char_size // 2 + 4 * S)
+    portrait_layer.alpha_composite(char_resized, (px, py))
 
-    rx = 184
-    draw.text((rx, 72), headline, fill=head_col, font=f_head)
+    clip_mask = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(clip_mask).ellipse(
+        [med_cx - r_clip, med_cy - r_clip, med_cx + r_clip, med_cy + r_clip],
+        fill=255,
+    )
+    r_ch, g_ch, b_ch, a_ch = portrait_layer.split()
+    clipped_alpha = Image.composite(a_ch, Image.new("L", (W, H), 0), clip_mask)
+    clipped_portrait = Image.merge("RGBA", (r_ch, g_ch, b_ch, clipped_alpha))
+    img.alpha_composite(clipped_portrait)
 
-    cy = 106
-    for line in checks:
-        draw.text((rx, cy), line[:1], fill=check_mark_col, font=f_check)
-        draw.text((rx + 14, cy), line[1:], fill=check_text_col, font=f_check)
-        cy += 25
+    # Crisp medallion rim + subtle inner hairline
+    draw.ellipse(
+        [med_cx - r_med, med_cy - r_med, med_cx + r_med, med_cy + r_med],
+        outline=accent,
+        width=int(4.5 * S),
+    )
+    r_inner_rim = 149 * S
+    draw.ellipse(
+        [med_cx - r_inner_rim, med_cy - r_inner_rim, med_cx + r_inner_rim, med_cy + r_inner_rim],
+        outline=rim_outline,
+        width=int(1.5 * S),
+    )
 
-    pill_box = [rx, 212, W - 24, 250]
-    draw.rounded_rectangle(pill_box, radius=10, fill=pill_bg, outline=pill_col, width=2)
-    draw.text((rx + 14, 224), pill_text, fill=pill_col, font=f_pill)
+    # 5. Top identity pill: CREWFLASHMOB · COORDINATOR
+    top_w, top_h = 306 * S, 40 * S
+    top_x = cx - top_w // 2
+    top_y = 54 * S
+    draw.rounded_rectangle(
+        [top_x, top_y, top_x + top_w, top_y + top_h],
+        radius=20 * S,
+        fill=ground,
+        outline=accent,
+        width=3 * S,
+    )
+    f_top = load_mono_font(15 * S, bold=True)
+    top_label = "CREWFLASHMOB · COORDINATOR"
+    tb = draw.textbbox((0, 0), top_label, font=f_top)
+    tw, th = tb[2] - tb[0], tb[3] - tb[1]
+    draw.text(
+        (cx - tw / 2 - tb[0], top_y + (top_h - th) / 2 - tb[1]),
+        top_label,
+        fill=ink,
+        font=f_top,
+    )
 
-    draw.line([(24, 270), (W - 24, 270)], fill=divider_col, width=1)
-    draw.text((24, 283), footer_left, fill=foot_left_col, font=f_foot_b)
-    fb = draw.textbbox((24, 283), footer_left, font=f_foot_b)
-    draw.text((fb[2] + 8, 284), footer_right, fill=foot_right_col, font=f_foot)
+    # 6. Bottom verification ribbon pill: [check] 3-GATE VERIFIED [4-point star]
+    bot_w, bot_h = 312 * S, 44 * S
+    bot_x = cx - bot_w // 2
+    bot_y = 406 * S
+    draw.rounded_rectangle(
+        [bot_x, bot_y, bot_x + bot_w, bot_y + bot_h],
+        radius=22 * S,
+        fill=ribbon_fill,
+        outline=ground,
+        width=int(3.5 * S),
+    )
+    f_bot = load_mono_font(16 * S, bold=True)
+    bot_label = "3-GATE VERIFIED"
+    bb = draw.textbbox((0, 0), bot_label, font=f_bot)
+    bw, bh = bb[2] - bb[0], bb[3] - bb[1]
+    check_w = 14 * S
+    star_w = 14 * S
+    gap = 11 * S
+    total_w = check_w + gap + bw + gap + star_w
+    start_x = cx - total_w / 2
+    mid_y = bot_y + bot_h / 2
 
-    return img
+    # Vector checkmark (left)
+    ck_x = start_x
+    draw.line(
+        [
+            (ck_x, mid_y + 1 * S),
+            (ck_x + 4.5 * S, mid_y + 5.5 * S),
+            (ck_x + 13 * S, mid_y - 5.5 * S),
+        ],
+        fill=(255, 255, 255, 255),
+        width=int(2.8 * S),
+        joint="curve",
+    )
+    # Centered label
+    text_x = start_x + check_w + gap
+    draw.text(
+        (text_x - bb[0], mid_y - bh / 2 - bb[1]),
+        bot_label,
+        fill=(255, 255, 255, 255),
+        font=f_bot,
+    )
+    # Vector 4-point star (right)
+    star_cx = text_x + bw + gap + star_w / 2
+    draw.polygon(_star4_points(star_cx, mid_y, 7.2 * S, 2.5 * S), fill=(255, 255, 255, 255))
+
+    return img.resize((512, 512), Image.Resampling.LANCZOS)
 
 
 def build_app_icon(sticker_dark: Image.Image, style: int = 1, size: int = 1024) -> Image.Image:
@@ -781,31 +873,29 @@ def main():
         encoding="utf-8",
     )
 
-    # 4. Adaptive light/dark verification seal cards (PNG + SVG)
+    # 4. Canonical 512x512 serrated tax-stamp verification medallions (Light default + explicit Light/Dark PNG + SVG)
     s_light = build_seal_png(emblem_sticker, theme="gallery")
     s_dark = build_seal_png(emblem_sticker, theme="espresso")
     s_light.save(ASSETS / "seal.png")
+    s_light.save(ASSETS / "seal-light.png")
     s_dark.save(ASSETS / "seal-dark.png")
-    (ASSETS / "seal.svg").write_text(
-        wrap_svg_with_png(
-            s_light,
-            380,
-            182,
-            "Coordinated & Verified with CrewFlashMob — Parallel Board Verified",
-            "Coordinated and Verified with CrewFlashMob: Disjoint Ownership, Verified 1:4, Idempotent Board",
-        ),
-        encoding="utf-8",
+    seal_light_svg = wrap_svg_with_png(
+        s_light,
+        512,
+        512,
+        "CrewFlashMob Verification Seal — 3-Gate Parallel Board Verified (Light)",
+        "CrewFlashMob Coordinator 512x512 serrated verification seal: Disjoint Ownership, Verified 1:4, Idempotent Board",
     )
-    (ASSETS / "seal-dark.svg").write_text(
-        wrap_svg_with_png(
-            s_dark,
-            380,
-            182,
-            "Coordinated & Verified with CrewFlashMob — Parallel Board Verified",
-            "Coordinated and Verified with CrewFlashMob: Disjoint Ownership, Verified 1:4, Idempotent Board",
-        ),
-        encoding="utf-8",
+    seal_dark_svg = wrap_svg_with_png(
+        s_dark,
+        512,
+        512,
+        "CrewFlashMob Verification Seal — 3-Gate Parallel Board Verified (Dark)",
+        "CrewFlashMob Coordinator 512x512 serrated verification seal: Disjoint Ownership, Verified 1:4, Idempotent Board",
     )
+    (ASSETS / "seal.svg").write_text(seal_light_svg, encoding="utf-8")
+    (ASSETS / "seal-light.svg").write_text(seal_light_svg, encoding="utf-8")
+    (ASSETS / "seal-dark.svg").write_text(seal_dark_svg, encoding="utf-8")
 
     # 5. Multi-size icon suite (Gallery Daylight default + Studio Espresso dark variant)
     master_icon = build_app_icon(emblem_sticker, style=args.icon, size=1024)
