@@ -11,6 +11,8 @@ const {
   MAX_REPORT_OUTPUT_BYTES,
   EXECUTIVE_BUCKETS,
   ORG_RISK_CATEGORIES,
+  evaluateRiskSurfaceGrid,
+  loadGraphBlastIndex,
   planFullCrewAudit,
   parseFindingsFromBoard,
   aggregateCrewReport,
@@ -198,15 +200,19 @@ test('executive SVG charts, Markdown, and offline HTML escape untrusted input an
   for (const theme of ['light', 'dark']) {
     const svgs = renderExecutiveSvgBundle(report, theme);
     assert.deepEqual(Object.keys(svgs).sort(), [
+      'corroboration-matrix.svg',
       'org-risk-map.svg',
+      'remediation-roi.svg',
       'risk-matrix.svg',
       'risk-scorecard.svg',
+      'risk-surface.svg',
       'source-attribution.svg',
     ]);
     for (const [name, svg] of Object.entries(svgs)) {
       assert.ok(svg.startsWith('<svg '), `${name} missing opening <svg>`);
       assert.ok(svg.endsWith('</svg>'), `${name} missing closing </svg>`);
       assert.ok(!svg.includes('<script>'), `${name} failed to escape <script>`);
+      assert.ok(!svg.includes('style="'), `${name} must not use inline style="" attributes`);
       const withoutXmlns = svg.replace('http://www.w3.org/2000/svg', '');
       assert.ok(!withoutXmlns.includes('http://') && !withoutXmlns.includes('https://'), `${name} must not embed external URLs`);
     }
@@ -256,6 +262,9 @@ test('CLI audit-plan and report enforce <= 8 KiB JSON cap, write atomic artifact
     assert.ok(fs.existsSync(path.join(tmpDir, 'exec-report.md')));
     assert.ok(fs.existsSync(path.join(tmpDir, 'exec-briefing.html')));
     assert.ok(fs.existsSync(path.join(tmpDir, 'exec-charts', 'risk-scorecard.svg')));
+    assert.ok(fs.existsSync(path.join(tmpDir, 'exec-charts', 'corroboration-matrix.svg')));
+    assert.ok(fs.existsSync(path.join(tmpDir, 'exec-charts', 'risk-surface.svg')));
+    assert.ok(fs.existsSync(path.join(tmpDir, 'exec-charts', 'remediation-roi.svg')));
     assert.ok(fs.existsSync(path.join(tmpDir, 'exec-charts', 'risk-matrix.svg')));
     assert.ok(fs.existsSync(path.join(tmpDir, 'exec-charts', 'source-attribution.svg')));
     assert.ok(fs.existsSync(path.join(tmpDir, 'exec-charts', 'org-risk-map.svg')));
@@ -286,6 +295,141 @@ test('CLI audit-plan and report enforce <= 8 KiB JSON cap, write atomic artifact
     assert.ok(Buffer.byteLength(JSON.stringify(capped), 'utf8') <= MAX_REPORT_OUTPUT_BYTES);
     assert.equal(capped.truncated, true);
     assert.ok(capped.omittedFindings > 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('propeller-graph takes precedence over rustygraphify, computes cross-bucket C_f, blast B_f, Gaussian Z(x,y), and remediation ROI', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-graph-surface-'));
+  try {
+    // 1. Cross-bucket corroboration board: TinFoil (security) + EdgeLord (security) + NeckBeard (scalability)
+    // all independently converge on src/api/admin.js:42
+    let board = '';
+    board = appendBoardPost(
+      board,
+      'surface-audit',
+      1,
+      'tinfoil-audit',
+      'coordinator',
+      'FINDING | severity=critical | bucket=security | likelihood=high | impact=critical | risk=breach | title=Unauthenticated Admin Export Endpoint | location=src/api/admin.js:42 | evidence=No RBAC check | recommendation=Add RBAC middleware'
+    );
+    board = appendBoardPost(
+      board,
+      'surface-audit',
+      2,
+      'edgelord-audit',
+      'coordinator',
+      'FINDING | severity=high | bucket=security | likelihood=high | impact=critical | risk=breach | title=Unauthenticated Admin Export Endpoint Bypass | location=src/api/admin.js:42 | evidence=Curl 200 dump | recommendation=Fail closed 401'
+    );
+    board = appendBoardPost(
+      board,
+      'surface-audit',
+      3,
+      'neckbeard-audit',
+      'coordinator',
+      'FINDING | severity=high | bucket=scalability | likelihood=high | impact=high | risk=outage | title=Unauthenticated Admin Export Endpoint Unbounded Stream | location=src/api/admin.js:42 | evidence=Full table stream OOMs worker | recommendation=Paginate export stream'
+    );
+    board = appendBoardPost(
+      board,
+      'surface-audit',
+      4,
+      'hipster-audit',
+      'coordinator',
+      'FINDING | severity=medium | bucket=usability | likelihood=medium | impact=medium | risk=churn | title=Sticky Cart Button Overlap on Mobile | location=src/ui/Cart.tsx:18 | evidence=Overlaps promo field | recommendation=Add bottom safe padding'
+    );
+
+    // Baseline (no graph): B_f = 1.0
+    const noGraphReport = aggregateCrewReport({ boards: [board], cwd: tmpDir });
+    assert.equal(noGraphReport.riskSurface.graph.source, 'none');
+    const f1NoGraph = noGraphReport.findings[0];
+    assert.equal(f1NoGraph.sources.length, 3);
+    assert.equal(f1NoGraph.distinctBuckets, 2);
+    assert.equal(f1NoGraph.crossBucketCorroborated, true);
+    assert.equal(f1NoGraph.blastMultiplier, 1);
+    // C_f = 1 + 0.35*ln(3) + 0.20*(2-1) ≈ 1.585
+    const expectedC = Math.round((1 + 0.35 * Math.log(3) + 0.20) * 1000) / 1000;
+    assert.equal(f1NoGraph.corroborationMultiplier, expectedC);
+    // R_f = 4 * 0.85 * 4 * C_f * 1.0
+    const expectedMassNoGraph = Math.round(4 * 0.85 * 4 * (1 + 0.35 * Math.log(3) + 0.20) * 100) / 100;
+    assert.equal(f1NoGraph.effectiveRiskMass, expectedMassNoGraph);
+
+    // 2. RustyGraphify fallback when only rustygraphify-out/graph.json exists
+    const rustyDir = path.join(tmpDir, 'rustygraphify-out');
+    fs.mkdirSync(rustyDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(rustyDir, 'graph.json'),
+      JSON.stringify({
+        identity_version: 2,
+        nodes: [
+          { id: 'v2:src/api/admin.js', source_file: 'src/api/admin.js' },
+          { id: 'v2:src/routes/a.js', source_file: 'src/routes/a.js' },
+          { id: 'v2:src/routes/b.js', source_file: 'src/routes/b.js' },
+          { id: 'v2:src/routes/c.js', source_file: 'src/routes/c.js' },
+        ],
+        edges: [
+          { source: 'v2:src/routes/a.js', target: 'v2:src/api/admin.js', relation: 'imports' },
+          { source: 'v2:src/routes/b.js', target: 'v2:src/api/admin.js', relation: 'imports' },
+          { source: 'v2:src/routes/c.js', target: 'v2:src/api/admin.js', relation: 'calls' },
+        ],
+      }),
+      'utf8'
+    );
+
+    const rustyReport = aggregateCrewReport({ boards: [board], cwd: tmpDir });
+    assert.equal(rustyReport.riskSurface.graph.source, 'rustygraphify');
+    assert.equal(rustyReport.findings[0].fanIn, 3);
+    assert.equal(
+      rustyReport.findings[0].blastMultiplier,
+      Math.round((1 + 0.15 * Math.log(4)) * 1000) / 1000
+    );
+
+    // 3. Bundled 25-language propeller-graph (.propellerhead-graph/graph.json) takes priority over rustygraphify
+    const pgDir = path.join(tmpDir, '.propellerhead-graph');
+    fs.mkdirSync(pgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pgDir, 'graph.json'),
+      JSON.stringify({
+        schema: 'propellerhead.code-graph.v1',
+        nodes: [
+          { id: 'src/api/admin.js', file: 'src/api/admin.js', language: 'javascript', fan_in: 12, fan_out: 2 },
+          { id: 'src/ui/Cart.tsx', file: 'src/ui/Cart.tsx', language: 'typescript', fan_in: 1, fan_out: 3 },
+        ],
+        edges: [
+          { from: 'src/app.ts', to: 'src/api/admin.js', relation: 'imports', weight: 1 },
+        ],
+      }),
+      'utf8'
+    );
+
+    const pgReport = aggregateCrewReport({ boards: [board], cwd: tmpDir });
+    assert.equal(pgReport.riskSurface.graph.source, 'propeller-graph');
+    assert.equal(pgReport.riskSurface.graph.matchedFindings, 2);
+    assert.equal(pgReport.riskSurface.graph.maxFanIn, 12);
+    assert.equal(pgReport.findings[0].fanIn, 12);
+    const expectedB = Math.round((1 + 0.15 * Math.log(13)) * 1000) / 1000;
+    assert.equal(pgReport.findings[0].blastMultiplier, expectedB);
+    assert.ok(pgReport.findings[0].effectiveRiskMass > rustyReport.findings[0].effectiveRiskMass);
+
+    // Gaussian superposition check: two co-located findings sum constructively
+    const singleGrid = evaluateRiskSurfaceGrid([{ x: 0, y: 3, mass: 10 }]);
+    const doubleGrid = evaluateRiskSurfaceGrid([{ x: 0, y: 3, mass: 10 }, { x: 0, y: 3, mass: 10 }]);
+    assert.ok(Math.abs(doubleGrid.maxZ - singleGrid.maxZ * 2) < 0.05);
+
+    // Remediation ROI collapses risk surface and lifts readiness
+    const roi = pgReport.riskSurface.remediationRoi;
+    assert.equal(roi.topK, 2);
+    assert.equal(roi.deltaPercent, 100);
+    assert.equal(roi.projectedReadinessScore, 100);
+    assert.equal(roi.projectedRiskGrade, 'A');
+    assert.equal(roi.envelope.axes.length, 5);
+
+    // Symlinked graph fails closed
+    const secretFile = path.join(tmpDir, 'outside.json');
+    fs.writeFileSync(secretFile, '{"nodes":[],"edges":[]}', 'utf8');
+    const symGraph = path.join(tmpDir, 'sym-graph.json');
+    fs.symlinkSync(secretFile, symGraph);
+    assert.throws(() => loadGraphBlastIndex({ cwd: tmpDir, graphPath: 'sym-graph.json' }), /symlink/i);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -103,6 +103,14 @@ function formatAggregateReportHuman(report, outputs = null) {
     if (r.counts.total === 0) continue;
     lines.push(`    - ${r.label}: ${r.posture} (${r.counts.total} linked, exposure=${r.exposureWeight})`);
   }
+  if (report.riskSurface && report.riskSurface.remediationRoi) {
+    const rs = report.riskSurface;
+    const roi = rs.remediationRoi;
+    const gSrc = rs.graph ? rs.graph.source : 'none';
+    const gMeta = rs.graph && rs.graph.matchedFindings > 0 ? ` (${rs.graph.matchedFindings} matched, maxFanIn=${rs.graph.maxFanIn})` : '';
+    lines.push(`  Risk Surface: V=${Number(rs.totalVolume || 0).toFixed(2)}, peakZ=${Number(rs.maxZ || 0).toFixed(2)}, graph=${gSrc}${gMeta}`);
+    lines.push(`  Remediation ROI: fixing top ${roi.topK} (${(roi.topFixes || []).map((f) => f.id).join(', ') || 'none'}) collapses ${Number(roi.deltaPercent || 0).toFixed(1)}% of risk surface (Grade ${report.riskGrade} -> ${roi.projectedRiskGrade}, ${report.readinessScore} -> ${roi.projectedReadinessScore}/100)`);
+  }
   if (outputs) {
     if (outputs.markdownPath) lines.push(`  Markdown Report: ${outputs.markdownPath}`);
     if (outputs.htmlPath) lines.push(`  Executive HTML Briefing: ${outputs.htmlPath}`);
@@ -661,8 +669,8 @@ function formatUsage() {
     '                               Atomically export full telemetry dataset to --out',
     '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--json]',
     '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave)',
-    '  report --boards <p1,p2,...> [--title <t>] [--target <t>] [--out <md>] [--html <html>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
-    '                               Aggregate wave boards into 4-bucket executive report + SVG/HTML risk visuals (<= 8 KiB JSON)',
+    '  report --boards <p1,p2,...> [--title <t>] [--target <t>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
+    '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML risk visuals (<= 8 KiB JSON)',
     '  doctor [--cwd <d>] [--enclave] [--json]',
     '                               Read-only readiness & Antigravity 1x drift check (<= 8 KiB)',
     '  status [--json] [--cwd <d>]  List installed Crew personas, detected harness, and active boards',
@@ -1295,11 +1303,12 @@ function runCli(argv, io = {}) {
   if (cmd === 'report') {
     const flags = parseCommandFlags(args, {
       commandName: 'report',
-      booleans: ['--json'],
-      values: ['--boards', '--title', '--target', '--out', '--html', '--assets-dir', '--theme', '--cwd'],
+      booleans: ['--json', '--build-graph'],
+      values: ['--boards', '--title', '--target', '--graph', '--out', '--html', '--assets-dir', '--theme', '--cwd'],
       allowFreeTextValues: ['--title', '--target'],
     });
     const asJson = flags.has('--json');
+    const buildGraph = flags.has('--build-graph');
     const boardsRaw = flags.get('--boards');
     if (!boardsRaw || !boardsRaw.trim()) {
       throw new Error('Missing required --boards <path1,path2,...>');
@@ -1328,7 +1337,10 @@ function runCli(argv, io = {}) {
       boards: boardPaths,
       title: flags.get('--title'),
       target: flags.get('--target'),
+      graphPath: flags.get('--graph'),
+      buildGraph,
       cwd: resolvedCwd,
+      env,
     });
 
     const resolveSafeOutput = (rawOut, label) => {
