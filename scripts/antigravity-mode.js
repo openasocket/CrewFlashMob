@@ -160,6 +160,38 @@ function applyAntigravityPluginMode(pluginDir, mode = 'skills', stopDir = null) 
   };
 }
 
+/**
+ * Strictly O(N) removal of all `[startMarker .. endMarker]` blocks (including an
+ * optional single surrounding newline on each side), replacing each with `\n`.
+ * Avoids regex `[\s\S]*?` backtracking when `startMarker` repeats without an end.
+ */
+function stripMarkedBlocks(text, startMarker, endMarker) {
+  const src = String(text || '');
+  let out = '';
+  let pos = 0;
+  while (pos < src.length) {
+    const startIdx = src.indexOf(startMarker, pos);
+    if (startIdx === -1) {
+      out += src.slice(pos);
+      break;
+    }
+    const endIdx = src.indexOf(endMarker, startIdx + startMarker.length);
+    if (endIdx === -1) {
+      out += src.slice(pos);
+      break;
+    }
+    const sliceEnd = startIdx > pos && src[startIdx - 1] === '\n' ? startIdx - 1 : startIdx;
+    out += src.slice(pos, sliceEnd);
+    out += '\n';
+    let nextPos = endIdx + endMarker.length;
+    if (nextPos < src.length && src[nextPos] === '\n') {
+      nextPos += 1;
+    }
+    pos = nextPos;
+  }
+  return out;
+}
+
 function syncAntigravityDiscoveryBridge(pluginDir, mode = 'skills', stopDir = null) {
   const normalized = normalizeAntigravityMode(mode, '--antigravity-mode');
   assertNoAncestorSymlinks(pluginDir, 'Antigravity plugin dir', stopDir);
@@ -182,11 +214,9 @@ function syncAntigravityDiscoveryBridge(pluginDir, mode = 'skills', stopDir = nu
     ? readRegularFileBounded(rulesMdPath, MAX_CONFIG_BYTES, 'Antigravity discovery bridge AGENTS.md', stopDir)
     : '';
 
-  const blockRe = new RegExp(
-    `\\n?${AGY_BRIDGE_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${AGY_BRIDGE_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n?`,
-    'g'
-  );
-  const stripped = existing.replace(blockRe, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const stripped = stripMarkedBlocks(existing, AGY_BRIDGE_START, AGY_BRIDGE_END)
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
   const body = buildAntigravityDiscoveryBridgeBody(normalized);
   const next = stripped ? `${stripped}\n\n${body}\n` : `${body}\n`;
 
@@ -212,11 +242,9 @@ function syncAntigravityGlobalRule(home, mode = 'skills', stopDir = null) {
     ? readRegularFileBounded(geminiMdPath, MAX_CONFIG_BYTES, 'Antigravity GEMINI.md', stopDir)
     : '';
 
-  const blockRe = new RegExp(
-    `\\n?${AGY_RULE_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${AGY_RULE_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n?`,
-    'g'
-  );
-  const stripped = existing.replace(blockRe, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const stripped = stripMarkedBlocks(existing, AGY_RULE_START, AGY_RULE_END)
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 
   let next;
   if (normalized === 'agents') {

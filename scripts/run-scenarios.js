@@ -172,7 +172,23 @@ function normalizeResult(scenario, raw) {
   };
 }
 
-function copyTreeNoSymlinks(srcDir, dstDir) {
+const MAX_COPY_DEPTH = 32;
+
+function copyTreeNoSymlinks(srcDir, dstDir, depth = 0, visitedDirs = new Set()) {
+  if (depth > MAX_COPY_DEPTH) {
+    throw new Error(`Refusing scenario copy beyond safe depth (${MAX_COPY_DEPTH}): ${srcDir}`);
+  }
+  const srcRootSt = fs.lstatSync(srcDir);
+  if (srcRootSt.isSymbolicLink() || !srcRootSt.isDirectory()) {
+    throw new Error(`Refusing non-directory or symlink scenario source: ${srcDir}`);
+  }
+  if (typeof srcRootSt.ino === 'number' && srcRootSt.ino !== 0) {
+    const dirId = `${srcRootSt.dev}:${srcRootSt.ino}`;
+    if (visitedDirs.has(dirId)) {
+      throw new Error(`Refusing directory cycle during scenario copy: ${srcDir}`);
+    }
+    visitedDirs.add(dirId);
+  }
   assertNotSymlinkIfExists(dstDir, 'scenario destination directory');
   fs.mkdirSync(dstDir, { recursive: true });
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
@@ -188,7 +204,7 @@ function copyTreeNoSymlinks(srcDir, dstDir) {
       if (dstSt && !dstSt.isDirectory()) {
         throw new Error(`Destination path exists and is not a directory: ${dstPath}`);
       }
-      copyTreeNoSymlinks(srcPath, dstPath);
+      copyTreeNoSymlinks(srcPath, dstPath, depth + 1, visitedDirs);
     } else if (st.isFile()) {
       if (dstSt && dstSt.isDirectory()) {
         throw new Error(`Destination path exists and is a directory: ${dstPath}`);
@@ -262,7 +278,11 @@ function formatRunTimestamp(now = new Date()) {
 
 function resolveDefaultE2eOutRoot(cwd, harnessTag) {
   const baseDir = path.join(path.resolve(cwd), 'crew-flashmob-e2e-runs');
-  const safeTag = String(harnessTag || 'auto').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || 'run';
+  const safeTag =
+    String(harnessTag || 'auto')
+      .replace(/[^a-z0-9_-]+/gi, '-')
+      .replace(/^-+/, '')
+      .replace(/(?<!-)-+$/, '') || 'run';
   const stamp = `${formatRunTimestamp()}-${safeTag}`;
   let candidate = path.join(baseDir, stamp);
   let suffix = 2;

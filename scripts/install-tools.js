@@ -651,14 +651,14 @@ function redactInstallReport(report, env = process.env) {
   const seen = new Set();
   const addPrefix = (raw) => {
     if (typeof raw !== 'string' || !raw.trim()) return;
-    const trimmed = raw.trim().replace(/[\\/]+$/, '');
+    const trimmed = raw.trim().replace(/(?<![\\/])[\\/]+$/, '');
     if (!trimmed || trimmed === '/' || trimmed === '\\') return;
     if (!seen.has(trimmed)) {
       seen.add(trimmed);
       prefixes.push(trimmed);
     }
     try {
-      const real = fs.realpathSync(trimmed).replace(/[\\/]+$/, '');
+      const real = fs.realpathSync(trimmed).replace(/(?<![\\/])[\\/]+$/, '');
       if (real && real !== '/' && real !== '\\' && !seen.has(real)) {
         seen.add(real);
         prefixes.push(real);

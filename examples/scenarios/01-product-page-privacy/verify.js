@@ -46,12 +46,37 @@ function readTextIfExists(filePath) {
   }
 }
 
+function stripDelimitedBlocksCaseInsensitive(text, openToken, closeToken) {
+  const src = String(text || '');
+  const lower = src.toLowerCase();
+  const openLower = openToken.toLowerCase();
+  const closeLower = closeToken.toLowerCase();
+  let out = '';
+  let pos = 0;
+  while (pos < src.length) {
+    const startIdx = lower.indexOf(openLower, pos);
+    if (startIdx === -1) {
+      out += src.slice(pos);
+      break;
+    }
+    const endIdx = lower.indexOf(closeLower, startIdx + openLower.length);
+    if (endIdx === -1) {
+      out += src.slice(pos);
+      break;
+    }
+    out += src.slice(pos, startIdx) + ' ';
+    pos = endIdx + closeLower.length;
+  }
+  return out;
+}
+
 function stripHtml(html) {
-  return String(html || '')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<[^>]+>/g, ' ')
+  let out = String(html || '');
+  out = stripDelimitedBlocksCaseInsensitive(out, '<script', '</script>');
+  out = stripDelimitedBlocksCaseInsensitive(out, '<style', '</style>');
+  out = stripDelimitedBlocksCaseInsensitive(out, '<!--', '-->');
+  return out
+    .replace(/<[^<>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&ldquo;|&rdquo;|&quot;/gi, '"')
@@ -143,10 +168,10 @@ function parseSignupContract(signupJs) {
   }
   const monthsMatch =
     signupJs.match(/RETENTION_MONTHS\s*=\s*(\d+)/) ||
-    signupJs.match(/(\d+)\s*[-\s]?months?/i);
+    signupJs.match(/(?<!\d)(\d+)(?:\s+(?:-\s*)?|-\s*)?months?/i);
   const contactMatch =
     signupJs.match(/PRIVACY_CONTACT\s*=\s*['"]([^'"]+@[^'"]+)['"]/) ||
-    signupJs.match(/([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i);
+    signupJs.match(/(?<![a-z0-9._%+-])([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i);
 
   return {
     exists: true,
@@ -421,10 +446,19 @@ function verifyHipster(html, cssRaw) {
   // 4. Thumb-friendly tap targets (>= 44px)
   const tapHeights = [];
   const tooSmallHeights = [];
-  const ruleRe = /([^{}]+)\{([^{}]+)\}/g;
-  while ((m = ruleRe.exec(css)) !== null) {
-    const selector = m[1].replace(/\s+/g, ' ').trim();
-    const body = m[2];
+  const cssStr = String(css || '');
+  let cssPos = 0;
+  while (cssPos < cssStr.length) {
+    const openBrace = cssStr.indexOf('{', cssPos);
+    if (openBrace === -1) break;
+    const closeBrace = cssStr.indexOf('}', openBrace + 1);
+    if (closeBrace === -1) break;
+    const prevClose = cssStr.lastIndexOf('}', openBrace - 1);
+    const selStart = Math.max(cssPos, prevClose + 1);
+    const selector = cssStr.slice(selStart, openBrace).replace(/\s+/g, ' ').trim();
+    const body = cssStr.slice(openBrace + 1, closeBrace);
+    cssPos = closeBrace + 1;
+    if (!selector || body.includes('{')) continue;
     if (/\b(button|input|\.cta-btn)\b/i.test(selector)) {
       const hRe = /(?:min-)?height\s*:\s*(\d+(?:\.\d+)?)px\b/gi;
       let hm;
