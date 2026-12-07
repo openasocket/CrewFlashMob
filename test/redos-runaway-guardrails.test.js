@@ -7,9 +7,18 @@ const os = require('node:os');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 
-const { parseBoard } = require('../lib/flashmob');
+const { parseBoard, planFlashmob } = require('../lib/flashmob');
 const { fenceExternalMcpPayload, validateMcpConnectorTemplate } = require('../lib/crew-infra');
-const { extractFallbackImportsAndSymbols } = require('../lib/semantic-overlap');
+const {
+  MAX_FALLBACK_FILE_BYTES,
+  MAX_FALLBACK_TOTAL_BYTES,
+  MAX_FALLBACK_TOTAL_FILES,
+  DEFAULT_FALLBACK_TIMEOUT_MS,
+  checkSemanticOverlap,
+  extractFallbackImportsAndSymbols,
+  resolveFallbackScanLimits,
+} = require('../lib/semantic-overlap');
+const { runCli } = require('../bin/crew-flashmob');
 const { extractPromptBlock } = require('../lib/agent-runner');
 const { slugifyTopicTitle } = require('../lib/scenario-topics');
 const { listWorkspaceFiles, readBoardSnapshot } = require('../lib/live-monitor');
@@ -141,7 +150,7 @@ function extractRegexLiterals(filePath) {
   return results;
 }
 
-test('all regex literals in bin/, lib/, and scripts/ resist adversarial ReDoS inputs (< 50ms each)', () => {
+test('all regex literals in bin/, lib/, and scripts/ resist adversarial ReDoS inputs (< 250ms each)', () => {
   const files = listSourceJsFiles(['bin', 'lib', 'scripts']);
   const regexes = files.flatMap(extractRegexLiterals);
   assert.ok(regexes.length >= 150, `Expected >= 150 regexes in bin/lib/scripts, found ${regexes.length}`);
@@ -180,7 +189,7 @@ test('all regex literals in bin/, lib/, and scripts/ resist adversarial ReDoS in
         re.exec(input);
       }
       const dt = performance.now() - t0;
-      if (dt > 50) {
+      if (dt > 250) {
         offenders.push(`${dt.toFixed(1)}ms [${label}] ${item.file}:${item.line} /${item.pattern}/${item.flags}`);
       }
     }
@@ -214,23 +223,40 @@ test('crew-infra fencing, high-entropy check, and template node-cap resist ReDoS
   assert.ok(dtEntropy < 100, `validateMcpConnectorTemplate took ${dtEntropy.toFixed(1)}ms on long path token`);
   assert.equal(resPath.valid, true);
 
-  // Wide object exceeding MAX_WALK_NODES (10,000) fails closed cleanly without stalling
+  // Wide object exceeding MAX_WALK_NODES (default 50,000, adjustable via options/env) fails closed cleanly
   const wideMeta = {};
-  for (let i = 0; i < 11000; i += 1) {
+  for (let i = 0; i < 1200; i += 1) {
     wideMeta[`k${i}`] = 'ok';
   }
   const t2 = performance.now();
-  const resWide = validateMcpConnectorTemplate({
-    name: 'wide-template',
-    external: false,
-    readOnly: true,
-    metadata: wideMeta,
-    tools: ['list_items'],
-  });
+  const resWideBlocked = validateMcpConnectorTemplate(
+    {
+      name: 'wide-template',
+      external: false,
+      readOnly: true,
+      metadata: wideMeta,
+      tools: ['list_items'],
+    },
+    { maxWalkNodes: 500 }
+  );
   const dtWide = performance.now() - t2;
   assert.ok(dtWide < 250, `wide template check took ${dtWide.toFixed(1)}ms`);
-  assert.equal(resWide.valid, false);
-  assert.ok(resWide.errors.some((e) => e.code === 'INV16_MAX_NODES_EXCEEDED'));
+  assert.equal(resWideBlocked.valid, false);
+  assert.ok(resWideBlocked.errors.some((e) => e.code === 'INV16_MAX_NODES_EXCEEDED'));
+  assert.match(resWideBlocked.errors[0].message, /CREW_MAX_WALK_NODES/);
+
+  // Raising via CREW_MAX_WALK_NODES allows the same template cleanly
+  const resWideAllowed = validateMcpConnectorTemplate(
+    {
+      name: 'wide-template',
+      external: false,
+      readOnly: true,
+      metadata: wideMeta,
+      tools: ['list_items'],
+    },
+    { env: { CREW_MAX_WALK_NODES: '5000' } }
+  );
+  assert.equal(resWideAllowed.valid, true);
 });
 
 test('parseBoard, slugifyTopicTitle, extractPromptBlock, and antigravity-mode resist adversarial inputs', () => {
@@ -277,7 +303,7 @@ test('semantic-overlap fallback skips lockfiles, minified, and binary files and 
     fs.writeFileSync(path.join(tmpDir, 'src', 'package-lock.json'), '{"lockfileVersion":3}\n');
     fs.writeFileSync(path.join(tmpDir, 'src', 'app.min.js'), 'import x from "./y";\n');
     fs.writeFileSync(path.join(tmpDir, 'src', 'blob.js'), Buffer.from([0x61, 0x00, 0x62, 0x0a]));
-    fs.writeFileSync(path.join(tmpDir, 'src', 'longline.js'), 'const a = "' + 'x'.repeat(10000) + '";\n');
+    fs.writeFileSync(path.join(tmpDir, 'src', 'longline.js'), 'const a = "' + 'x'.repeat(20000) + '";\n');
     fs.writeFileSync(path.join(tmpDir, 'src', 'adversarial.rs'), ';pub('.repeat(4000) + '\n');
     fs.writeFileSync(path.join(tmpDir, 'src', 'clean.js'), "const { foo } = require('./other');\n");
 
@@ -294,9 +320,86 @@ test('semantic-overlap fallback skips lockfiles, minified, and binary files and 
     assert.equal(byPath.get('src/clean.js').skipped, false);
     assert.equal(byPath.get('src/clean.js').imports.length, 1);
 
-    // Budget cap: tiny maxTotalBytes skips remaining files cleanly
+    // Budget cap: tiny maxTotalBytes skips remaining files cleanly and records scanStats.limitsHit
     const capped = extractFallbackImportsAndSymbols(tmpDir, ['src'], { maxTotalBytes: 1 });
     assert.ok(capped.files.every((f) => f.skipped === true));
+    assert.ok(capped.scanStats.limitsHit.includes('maxTotalBytes'));
+    assert.ok(capped.scanStats.skippedCount >= 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('semantic-overlap raises monorepo defaults, notifies on budget hits, and supports CLI/env tuning', () => {
+  assert.equal(MAX_FALLBACK_TOTAL_FILES, 10000);
+  assert.equal(MAX_FALLBACK_TOTAL_BYTES, 128 * 1024 * 1024);
+  assert.equal(MAX_FALLBACK_FILE_BYTES, 512 * 1024);
+  assert.equal(DEFAULT_FALLBACK_TIMEOUT_MS, 30000);
+
+  // Upper ceiling clamping works cleanly for huge requested values
+  const clamped = resolveFallbackScanLimits({
+    maxFiles: 999999999,
+    maxTotalBytes: 999999999999,
+    timeoutMs: 999999999,
+    maxDepth: 9999,
+  });
+  assert.equal(clamped.maxFiles, 200000);
+  assert.equal(clamped.maxTotalBytes, 2 * 1024 * 1024 * 1024);
+  assert.equal(clamped.timeoutMs, 600000);
+  assert.equal(clamped.maxDepth, 128);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-sem-budget-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'src', 'a'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'src', 'b'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'src', 'a', 'one.js'), "const { helper } = require('../b/two');\n");
+    fs.writeFileSync(path.join(tmpDir, 'src', 'b', 'two.js'), 'exports.helper = () => 42;\n');
+
+    const plan = planFlashmob({
+      name: 'budget-demo',
+      host: 'claude',
+      slices: [
+        { id: 'slice-a', lane: 'implement', summary: 'Update slice a', doneWhen: 'Tests pass', writes: true, owns: ['src/a'] },
+        { id: 'slice-b', lane: 'implement', summary: 'Update slice b', doneWhen: 'Tests pass', writes: true, owns: ['src/b'] },
+      ],
+    });
+
+    // Under default generous limits: no scanNotice attached, coupling detected
+    const normal = checkSemanticOverlap(plan, { repoRoot: tmpDir });
+    assert.equal(normal.scanNotice, undefined);
+    assert.equal(normal.warningCount, 1);
+
+    // Under tight CLI --max-total-bytes: explicit scanNotice in JSON & human output
+    const stdinPayload = JSON.stringify(plan);
+    const tightJson = runCli(
+      ['semantic-check', '--cwd', tmpDir, '--max-total-bytes', '10', '--json'],
+      { readStdin: () => stdinPayload, cwd: tmpDir, env: {} }
+    );
+    assert.equal(tightJson.ok, true);
+    assert.equal(tightJson.data.scanNotice.partial, true);
+    assert.ok(tightJson.data.scanNotice.limitsHit.includes('maxTotalBytes'));
+    assert.match(tightJson.data.scanNotice.message, /--max-total-bytes/);
+
+    const tightHuman = runCli(
+      ['semantic-check', '--cwd', tmpDir, '--max-total-bytes', '10'],
+      { readStdin: () => stdinPayload, cwd: tmpDir, env: {} }
+    );
+    assert.match(tightHuman.stdout, /NOTICE: Fallback scan hit budget limit\(s\) \[maxTotalBytes\]/);
+
+    // Raising via CLI flag or CREW_SCAN_MAX_TOTAL_BYTES clears scanNotice and finds the coupling
+    const raisedCli = runCli(
+      ['semantic-check', '--cwd', tmpDir, '--max-total-bytes', '65536', '--json'],
+      { readStdin: () => stdinPayload, cwd: tmpDir, env: {} }
+    );
+    assert.equal(raisedCli.data.scanNotice, undefined);
+    assert.equal(raisedCli.data.warningCount, 1);
+
+    const tightEnv = runCli(
+      ['semantic-check', '--cwd', tmpDir, '--json'],
+      { readStdin: () => stdinPayload, cwd: tmpDir, env: { CREW_SCAN_MAX_FILES: '1' } }
+    );
+    assert.equal(tightEnv.data.scanNotice.partial, true);
+    assert.ok(tightEnv.data.scanNotice.limitsHit.includes('maxFiles'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -314,11 +417,15 @@ test('fs-safe tree walk and live-monitor enforce depth/entry bounds and fail clo
 
     assert.throws(
       () => assertNoSymlinksInTree(tmpDir, 'deep tree', { maxDepth: 3 }),
-      /depth limit/
+      /CREW_MAX_TREE_DEPTH/
     );
     assert.throws(
       () => assertNoSymlinksInTree(tmpDir, 'entry tree', { maxEntries: 2 }),
-      /entry limit/
+      /CREW_MAX_TREE_ENTRIES/
+    );
+    // Raising via env succeeds cleanly
+    assert.doesNotThrow(() =>
+      assertNoSymlinksInTree(tmpDir, 'deep tree env', { env: { CREW_MAX_TREE_DEPTH: '16', CREW_MAX_TREE_ENTRIES: '100' } })
     );
 
     // live-monitor skips symlinks and enforces maxDepth

@@ -172,11 +172,24 @@ function normalizeResult(scenario, raw) {
   };
 }
 
-const MAX_COPY_DEPTH = 32;
+const MAX_COPY_DEPTH = 64;
+const CEILING_COPY_DEPTH = 256;
 
-function copyTreeNoSymlinks(srcDir, dstDir, depth = 0, visitedDirs = new Set()) {
-  if (depth > MAX_COPY_DEPTH) {
-    throw new Error(`Refusing scenario copy beyond safe depth (${MAX_COPY_DEPTH}): ${srcDir}`);
+function resolveCopyMaxDepth(env = process.env) {
+  if (env && env.CREW_MAX_TREE_DEPTH !== undefined && String(env.CREW_MAX_TREE_DEPTH).trim() !== '') {
+    const parsed = Number(String(env.CREW_MAX_TREE_DEPTH).trim());
+    if (Number.isInteger(parsed) && parsed > 0) {
+      return Math.min(parsed, CEILING_COPY_DEPTH);
+    }
+  }
+  return MAX_COPY_DEPTH;
+}
+
+function copyTreeNoSymlinks(srcDir, dstDir, depth = 0, visitedDirs = new Set(), maxDepth = resolveCopyMaxDepth()) {
+  if (depth > maxDepth) {
+    throw new Error(
+      `Refusing scenario copy beyond safe depth (${maxDepth}): ${srcDir} (raise via CREW_MAX_TREE_DEPTH, max ${CEILING_COPY_DEPTH})`
+    );
   }
   const srcRootSt = fs.lstatSync(srcDir);
   if (srcRootSt.isSymbolicLink() || !srcRootSt.isDirectory()) {
@@ -204,7 +217,7 @@ function copyTreeNoSymlinks(srcDir, dstDir, depth = 0, visitedDirs = new Set()) 
       if (dstSt && !dstSt.isDirectory()) {
         throw new Error(`Destination path exists and is not a directory: ${dstPath}`);
       }
-      copyTreeNoSymlinks(srcPath, dstPath, depth + 1, visitedDirs);
+      copyTreeNoSymlinks(srcPath, dstPath, depth + 1, visitedDirs, maxDepth);
     } else if (st.isFile()) {
       if (dstSt && dstSt.isDirectory()) {
         throw new Error(`Destination path exists and is a directory: ${dstPath}`);

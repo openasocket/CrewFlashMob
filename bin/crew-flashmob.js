@@ -288,8 +288,13 @@ function discoverActiveBoards(cwd = process.cwd()) {
 
 function formatSemanticReportHuman(report) {
   const warnings = Array.isArray(report.warnings) ? report.warnings : [];
+  const noticeLine =
+    report.scanNotice && report.scanNotice.partial && report.scanNotice.message
+      ? `  NOTICE: ${report.scanNotice.message}`
+      : null;
   if (report.warningCount === 0 && warnings.length === 0) {
-    return `Semantic Warnings: none (source=${report.source}, slices=${report.writerSlicesChecked})`;
+    const base = `Semantic Warnings: none (source=${report.source}, slices=${report.writerSlicesChecked})`;
+    return noticeLine ? `${base}\n${noticeLine}` : base;
   }
   const headerParts = [
     `source=${report.source}`,
@@ -301,6 +306,9 @@ function formatSemanticReportHuman(report) {
     headerParts.push(`omitted=${report.omittedCount}`);
   }
   const lines = [`Semantic Warnings: (${headerParts.join(', ')})`];
+  if (noticeLine) {
+    lines.push(noticeLine);
+  }
   for (const w of warnings) {
     const arrow = w.kind === 'direct-edge' ? '->' : '<->';
     const left = w.leftPath ? `@${w.leftSlice} (${w.leftPath})` : `@${w.leftSlice}`;
@@ -573,9 +581,11 @@ function formatUsage() {
     '',
     'Commands:',
     '  plan [--json] [--host <id>] [--semantic-check] [--graph <p>] [--cwd <d>] [--out <p>]',
+    '       [--timeout-ms <ms>] [--max-files <n>] [--max-total-bytes <n>] [--max-file-bytes <n>] [--max-depth <n>]',
     '                               Validate a JSON FlashmobRequest on stdin (optional semantic check)',
     '  mob plan [options]           Alias for `plan`',
-    '  semantic-check [--cwd <d>] [--graph <p>] [--out <p>] [--json]',
+    '  semantic-check [--cwd <d>] [--graph <p>] [--out <p>] [--timeout-ms <ms>] [--max-files <n>]',
+    '                 [--max-total-bytes <n>] [--max-file-bytes <n>] [--max-depth <n>] [--json]',
     '                               Check cross-slice coupling for a plan or request on stdin (<= 8 KiB)',
     '  verify-diff --handle <m|all> [--base <ref>] [--cwd <d>] [--plan <p>] [--json]',
     '                               Audit git diff ownership & read-only verifier guarantee (<= 8 KiB)',
@@ -717,20 +727,48 @@ function runCli(argv, io = {}) {
     };
   }
 
+  const parseOptionalPositiveIntFlag = (flags, flagName) => {
+    const raw = flags.get(flagName);
+    if (raw === undefined) return undefined;
+    if (!/^\d+$/.test(raw)) {
+      throw new Error(`Invalid ${flagName} "${raw}": expected positive integer`);
+    }
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+      throw new Error(`Invalid ${flagName} "${raw}": expected positive integer`);
+    }
+    return parsed;
+  };
+
   if (cmd === 'plan') {
     const flags = parseCommandFlags(args, {
       commandName: 'plan',
       booleans: ['--json', '--semantic-check'],
-      values: ['--host', '--graph', '--cwd', '--out'],
+      values: ['--host', '--graph', '--cwd', '--out', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
+      numericValues: ['--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
     });
     const asJson = flags.has('--json');
     const cliHost = flags.get('--host') ?? null;
     const graphPath = flags.get('--graph');
     const cwd = flags.get('--cwd') || process.cwd();
     const outPath = flags.get('--out');
+    const timeoutMs = parseOptionalPositiveIntFlag(flags, '--timeout-ms');
+    const maxFiles = parseOptionalPositiveIntFlag(flags, '--max-files');
+    const maxTotalBytes = parseOptionalPositiveIntFlag(flags, '--max-total-bytes');
+    const maxFileBytes = parseOptionalPositiveIntFlag(flags, '--max-file-bytes');
+    const maxDepth = parseOptionalPositiveIntFlag(flags, '--max-depth');
+    const hasScanTuneFlag =
+      timeoutMs !== undefined ||
+      maxFiles !== undefined ||
+      maxTotalBytes !== undefined ||
+      maxFileBytes !== undefined ||
+      maxDepth !== undefined;
     const shouldRunSemanticCheck = flags.has('--semantic-check') || graphPath !== undefined;
     if (outPath !== undefined && !shouldRunSemanticCheck) {
       throw new Error('Flag --out for plan requires --semantic-check or --graph');
+    }
+    if (hasScanTuneFlag && !shouldRunSemanticCheck) {
+      throw new Error('Scan flags (--timeout-ms/--max-files/--max-total-bytes/--max-file-bytes/--max-depth) for plan require --semantic-check or --graph');
     }
     if (cliHost !== null) {
       detectRuntimeHarness(env, cliHost);
@@ -758,8 +796,14 @@ function runCli(argv, io = {}) {
           ...plan,
           semanticWarnings: checkSemanticOverlap(plan, {
             cwd,
+            env,
             graphPath,
             outPath,
+            timeoutMs,
+            maxFiles,
+            maxTotalBytes,
+            maxFileBytes,
+            maxDepth,
             maxBytes: MAX_SEMANTIC_OUTPUT_BYTES,
           }),
         }
@@ -775,12 +819,18 @@ function runCli(argv, io = {}) {
     const flags = parseCommandFlags(args, {
       commandName: 'semantic-check',
       booleans: ['--json'],
-      values: ['--cwd', '--graph', '--out'],
+      values: ['--cwd', '--graph', '--out', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
+      numericValues: ['--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
     });
     const asJson = flags.has('--json');
     const cwd = flags.get('--cwd') || process.cwd();
     const graphPath = flags.get('--graph');
     const outPath = flags.get('--out');
+    const timeoutMs = parseOptionalPositiveIntFlag(flags, '--timeout-ms');
+    const maxFiles = parseOptionalPositiveIntFlag(flags, '--max-files');
+    const maxTotalBytes = parseOptionalPositiveIntFlag(flags, '--max-total-bytes');
+    const maxFileBytes = parseOptionalPositiveIntFlag(flags, '--max-file-bytes');
+    const maxDepth = parseOptionalPositiveIntFlag(flags, '--max-depth');
     const raw = readStdin();
     if (Buffer.byteLength(raw, 'utf8') > MAX_STDIN_BYTES) {
       throw new Error(`Input exceeds ${MAX_STDIN_BYTES} byte limit`);
@@ -794,8 +844,14 @@ function runCli(argv, io = {}) {
     const plan = resolvePlanInput(parsed, env, 'stdin');
     const report = checkSemanticOverlap(plan, {
       cwd,
+      env,
       graphPath,
       outPath,
+      timeoutMs,
+      maxFiles,
+      maxTotalBytes,
+      maxFileBytes,
+      maxDepth,
       maxBytes: asJson ? MAX_SEMANTIC_OUTPUT_BYTES - 1 : MAX_SEMANTIC_OUTPUT_BYTES,
     });
     return {
