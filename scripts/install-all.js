@@ -1336,16 +1336,53 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
   ) {
     delete extraMarketplaces[LEGACY_GHOST_ID];
   }
+
+  // Wire CrewFlashMob zero-token CLI statusLine & Stop/SessionEnd telemetry hooks
+  // safely: migrates legacy NeckBeard statusline, never clobbers custom user bars.
+  let statusBarNote = '';
+  if (!opts.noStatusBar) {
+    const statusScript = path.join(cacheDir, 'hooks', 'crew-statusline.js');
+    const telemetryHookScript = path.join(cacheDir, 'hooks', 'crew-telemetry-hook.js');
+    const existingStatusCmd = isPlainObject(settings.statusLine) && typeof settings.statusLine.command === 'string'
+      ? settings.statusLine.command
+      : '';
+    const canManageStatusLine =
+      !settings.statusLine ||
+      existingStatusCmd.includes('crew-statusline.js') ||
+      existingStatusCmd.includes('neckbeard') ||
+      existingStatusCmd.includes('statusline.sh');
+    if (canManageStatusLine) {
+      settings.statusLine = {
+        type: 'command',
+        command: `node "${statusScript}" --harness claude`,
+      };
+      statusBarNote = ' + statusLine & zero-token hooks';
+    }
+
+    const hooksObj = ensureOptionalPlainObjectField(settings, 'hooks', 'Claude settings.json');
+    for (const [evtName, evtArg] of [['Stop', 'stop'], ['SessionEnd', 'session-end']]) {
+      const existingArr = Array.isArray(hooksObj[evtName]) ? hooksObj[evtName] : [];
+      const hookCmd = `node "${telemetryHookScript}" --harness claude --event ${evtArg}`;
+      const cleaned = existingArr.filter((entry) => {
+        if (!isPlainObject(entry) || !Array.isArray(entry.hooks)) return true;
+        return !entry.hooks.some((h) => isPlainObject(h) && typeof h.command === 'string' && h.command.includes('crew-telemetry-hook.js'));
+      });
+      cleaned.push({
+        hooks: [{ type: 'command', command: hookCmd }],
+      });
+      hooksObj[evtName] = cleaned;
+    }
+  }
   writeAtomicNoFollow(settingsFile, `${JSON.stringify(settings, null, 2)}\n`, 'Claude settings.json', 0o600, stopDir);
 
   const skillsDir = path.join(claudeRoot, 'skills');
-  let note = 'plugin-only';
+  let note = `plugin-only${statusBarNote}`;
   if (opts.mirrorSkills) {
     syncStandaloneSkillsDir(skillsDir, 'Claude skills dir', 'claude', stopDir);
-    note = 'plugin + mirrored skills';
+    note = `plugin + mirrored skills${statusBarNote}`;
   } else {
     const pruned = pruneDuplicateStandaloneSkills(skillsDir, 'Claude skills dir', stopDir);
-    if (pruned > 0) note = `plugin-only (pruned ${pruned} duplicate skills)`;
+    if (pruned > 0) note = `plugin-only${statusBarNote} (pruned ${pruned} duplicate skills)`;
   }
 
   return { id: 'claude', harness: 'Claude Code', detected: true, action: `synced ${note} -> v${version}` };
@@ -1394,6 +1431,18 @@ function syncCodex(binPath, home, version, opts) {
     const subSt = assertNoSymlinksInTree(subPath, `Codex cache entry ${sub}`);
     if (sub !== version && subSt && subSt.isDirectory()) {
       fs.rmSync(subPath, { recursive: true, force: true });
+    }
+  }
+
+  // Safely wire zero-token Codex notify telemetry hook when no custom top-level notify exists
+  if (!opts.noStatusBar) {
+    const codexHookScript = path.join(cacheDir, 'hooks', 'crew-telemetry-hook.js').replace(/\\/g, '/');
+    const notifyLine = `notify = ["node", "${codexHookScript}", "--harness", "codex", "--event", "notify"]`;
+    const existingNotifyMatch = /^notify\s*=\s*([^\n]+)$/m.exec(toml);
+    if (!existingNotifyMatch) {
+      toml = `${notifyLine}\n${toml ? `\n${toml}` : ''}`;
+    } else if (existingNotifyMatch[1].includes('crew-telemetry-hook.js') || existingNotifyMatch[1].includes('neckbeard')) {
+      toml = toml.replace(/^notify\s*=\s*[^\n]+$/m, notifyLine);
     }
   }
 
@@ -1667,6 +1716,8 @@ function parseCliArgs(argv) {
     autoPull: true,
     linkBin: true,
     mirrorSkills: false,
+    skipDashboard: false,
+    noStatusBar: false,
     withPersonas: false,
     interactive: false,
     personas: [],
@@ -1682,6 +1733,8 @@ function parseCliArgs(argv) {
     else if (arg === '--no-pull') opts.autoPull = false;
     else if (arg === '--no-bin-link') opts.linkBin = false;
     else if (arg === '--mirror-skills') opts.mirrorSkills = true;
+    else if (arg === '--skip-dashboard') opts.skipDashboard = true;
+    else if (arg === '--no-status-bar') opts.noStatusBar = true;
     else if (arg === '--with-personas' || arg === '--all-personas') opts.withPersonas = true;
     else if (arg === '--founding-5' || arg === '--founding5') {
       const { FOUNDING_FIVE_IDS } = require('./install-personas');
@@ -1796,6 +1849,8 @@ function syncAllHarnesses(options = {}) {
   const autoPull = options.autoPull !== false && !dryRun;
   const linkBin = options.linkBin !== false;
   const mirrorSkills = Boolean(options.mirrorSkills);
+  const skipDashboard = Boolean(options.skipDashboard);
+  const noStatusBar = Boolean(options.noStatusBar);
   const home = getHomeDir(env);
   const antigravityMode = resolveAntigravityMode(options, env);
   const selected = normalizeSelectedHarnesses(options.harnesses);
@@ -1819,7 +1874,7 @@ function syncAllHarnesses(options = {}) {
     opencode: include('opencode') ? (findBinaryOnPath('opencode', env) || findBinaryOnPath('kilo', env)) : null,
   };
 
-  const opts = { env, dryRun, antigravityMode, linkBin, mirrorSkills };
+  const opts = { env, dryRun, antigravityMode, linkBin, mirrorSkills, noStatusBar };
   const results = [];
   if (include('claude')) {
     results.push(runHarnessSyncIsolated('claude', () => syncClaudeCode(bins.claude, home, version, commitSha, opts)));
@@ -1852,6 +1907,25 @@ function syncAllHarnesses(options = {}) {
   const cliBin = installLocalBinShims(home, opts);
   const registry = registerCrewPresence({ env, dryRun });
 
+  // Build standalone Crew HQ HTML dashboard + zero-token status-cache.json
+  let dashboard = { path: null, action: dryRun ? 'would build Crew HQ dashboard.html' : 'skipped' };
+  if (!dryRun && !skipDashboard) {
+    try {
+      const { resolveTelemetryDir, ensureSafeTelemetryDir, collectCrewHqSnapshot } = require('../lib/hq-telemetry');
+      const { renderCrewHqDashboardHtml } = require('../lib/hq-dashboard');
+      const telemetryDir = resolveTelemetryDir(env);
+      ensureSafeTelemetryDir(telemetryDir);
+      const snapshot = collectCrewHqSnapshot({ env, home, telemetryDir, cwd: ROOT });
+      const htmlPath = path.join(telemetryDir, 'dashboard.html');
+      assertNoAncestorSymlinks(htmlPath, 'Crew HQ dashboard HTML', telemetryDir);
+      assertNotSymlinkIfExists(htmlPath, 'Crew HQ dashboard HTML');
+      writeAtomicNoFollow(htmlPath, renderCrewHqDashboardHtml(snapshot, { theme: 'dark' }), 'Crew HQ dashboard HTML', 0o600, telemetryDir);
+      dashboard = { path: htmlPath, action: `built ${htmlPath}` };
+    } catch (err) {
+      dashboard = { path: null, action: `skipped (${err && err.message ? err.message : 'unavailable'})` };
+    }
+  }
+
   return {
     pluginId: PLUGIN_ID,
     version,
@@ -1864,6 +1938,7 @@ function syncAllHarnesses(options = {}) {
     skills: SKILL_SLUGS,
     cliBin,
     registry,
+    dashboard,
     results,
   };
 }
@@ -1887,6 +1962,9 @@ function formatSyncReport(report) {
   lines.push(`  CLI shims          : ${report.cliBin.action}`);
   if (report.registry) {
     lines.push(`  Crew registry      : ${report.registry.action}`);
+  }
+  if (report.dashboard && report.dashboard.action) {
+    lines.push(`  Crew HQ dashboard  : ${report.dashboard.action}`);
   }
   return lines.join('\n');
 }

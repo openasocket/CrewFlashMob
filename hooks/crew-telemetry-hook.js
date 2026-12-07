@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * Zero-token CrewFlashMob local telemetry hook receiver.
+ * Invoked on Claude Code Stop/SessionEnd, Codex CLI notify, or Antigravity hooks.
+ * Updates local SQLite session cache + status-cache.json with ZERO LLM tokens
+ * and exits 0 cleanly so it never blocks an interactive CLI session.
+ */
+
+const fs = require('fs');
+const { ingestHookEvent } = require('../lib/hq-telemetry');
+
+function readBoundedEventPayload(argv) {
+  // Codex `notify` passes event JSON as the final CLI argument
+  for (let i = argv.length - 1; i >= 0; i -= 1) {
+    const tok = String(argv[i] || '').trim();
+    if (tok.startsWith('{') && tok.length <= 262144) {
+      try {
+        return JSON.parse(tok);
+      } catch {}
+    }
+  }
+  try {
+    if (process.stdin.isTTY) return {};
+    const buf = Buffer.allocUnsafe(262144);
+    const n = fs.readSync(0, buf, 0, buf.length, null);
+    if (n <= 0) return {};
+    const raw = buf.subarray(0, n).toString('utf8').trim();
+    if (!raw.startsWith('{')) return {};
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+try {
+  const args = process.argv.slice(2);
+  let harness = 'claude';
+  let event = 'stop';
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--harness' && args[i + 1]) {
+      harness = args[i + 1];
+      i += 1;
+    } else if (args[i] === '--event' && args[i + 1]) {
+      event = args[i + 1];
+      i += 1;
+    }
+  }
+  const payload = readBoundedEventPayload(args);
+  ingestHookEvent(payload, {
+    harness,
+    event,
+    cwd: (payload && payload.cwd) || process.cwd(),
+    env: process.env,
+  });
+} catch {
+  // Fail-open on hook execution so we never interrupt user turns
+}
+process.exit(0);

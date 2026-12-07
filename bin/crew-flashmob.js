@@ -73,6 +73,30 @@ function loadReportVisuals() {
   return reportVisualsMod;
 }
 
+let hqTelemetryMod = null;
+function loadHqTelemetry() {
+  if (!hqTelemetryMod) {
+    hqTelemetryMod = require('../lib/hq-telemetry');
+  }
+  return hqTelemetryMod;
+}
+
+let hqDashboardMod = null;
+function loadHqDashboard() {
+  if (!hqDashboardMod) {
+    hqDashboardMod = require('../lib/hq-dashboard');
+  }
+  return hqDashboardMod;
+}
+
+let statusBarMod = null;
+function loadStatusBar() {
+  if (!statusBarMod) {
+    statusBarMod = require('../lib/status-bar');
+  }
+  return statusBarMod;
+}
+
 function formatAuditPlanHuman(auditPlan) {
   const lines = [
     `Full-Crew Audit Plan: ${auditPlan.name} (host=${auditPlan.host}, agents=${auditPlan.totalAgents}, waves=${auditPlan.waveCount})`,
@@ -676,6 +700,16 @@ function formatUsage() {
     '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave)',
     '  report --boards <p1,p2,...> [--title <t>] [--target <t>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
     '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML risk visuals + crew.verifiable-wins.v1 ledger (<= 8 KiB JSON)',
+    '  dashboard [--out <html>] [--theme dark|light] [--cwd <d>] [--json]',
+    '                               Build standalone Crew HQ & Command Center HTML dashboard + SQLite telemetry cache (zero LLM tokens, <= 8 KiB JSON)',
+    '  statusbar [--harness claude|codex|antigravity|auto] [--format ansi|plain|json] [--cwd <d>]',
+    '                               Render instant zero-token CLI status bar from local status-cache.json',
+    '  wins record [--file <p>] [--cwd <d>] [--json]',
+    '                               Verify & append crew.verifiable-wins.v1 JSON/JSONL records from stdin (unverified = 0.00 VV)',
+    '  wins list [--file <p>] [--persona <id>] [--cwd <d>] [--json]',
+    '                               List verified per-agent Wins & VVUs (<= 8 KiB JSON)',
+    '  hook-ingest [--event <name>] [--harness claude|codex|antigravity] [--cwd <d>] [--json]',
+    '                               Zero-token local hook receiver updating SQLite telemetry & status-cache.json from stdin',
     '  doctor [--cwd <d>] [--enclave] [--json]',
     '                               Read-only readiness & Antigravity 1x drift check (<= 8 KiB)',
     '  status [--json] [--cwd <d>]  List installed Crew personas, detected harness, and active boards',
@@ -1426,6 +1460,196 @@ function runCli(argv, io = {}) {
         ? `${JSON.stringify(finalPayload)}\n`
         : `${formatAggregateReportHuman(fullReport, hasWrittenOutputs ? outputs : null)}\n`,
       data: finalPayload,
+    };
+  }
+
+  if (cmd === 'dashboard') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'dashboard',
+      booleans: ['--json'],
+      values: ['--out', '--theme', '--title', '--cwd'],
+      allowFreeTextValues: ['--title'],
+    });
+    const asJson = flags.has('--json');
+    const themeRaw = (flags.get('--theme') || 'dark').trim().toLowerCase();
+    if (themeRaw !== 'light' && themeRaw !== 'dark') {
+      throw new Error(`Invalid --theme "${themeRaw}": expected light or dark`);
+    }
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    const {
+      MAX_HQ_OUTPUT_BYTES,
+      resolveTelemetryDir,
+      ensureSafeTelemetryDir,
+      collectCrewHqSnapshot,
+      capHqSnapshot,
+    } = loadHqTelemetry();
+    const { renderCrewHqDashboardHtml } = loadHqDashboard();
+
+    const telemetryDir = resolveTelemetryDir(env);
+    ensureSafeTelemetryDir(telemetryDir);
+    const snapshot = collectCrewHqSnapshot({ cwd: resolvedCwd, env, telemetryDir });
+    const html = renderCrewHqDashboardHtml(snapshot, { theme: themeRaw, title: flags.get('--title') });
+
+    const outFlag = flags.get('--out');
+    let outPath = path.join(telemetryDir, 'dashboard.html');
+    let stopDir = telemetryDir;
+    if (outFlag !== undefined) {
+      if (typeof outFlag !== 'string' || !outFlag.trim() || outFlag.includes('\0')) {
+        throw new Error('Invalid --out path');
+      }
+      if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(outFlag)) {
+        throw new Error(`Refusing path traversal in --out: ${outFlag}`);
+      }
+      outPath = path.isAbsolute(outFlag) ? path.resolve(outFlag) : path.resolve(resolvedCwd, outFlag);
+      stopDir = null;
+    }
+    assertNoAncestorSymlinks(outPath, 'dashboard HTML', stopDir);
+    assertNotSymlinkIfExists(outPath, 'dashboard HTML');
+    writeAtomicNoFollow(outPath, html, 'dashboard HTML', 0o600, stopDir);
+
+    const capped = capHqSnapshot(snapshot, asJson ? MAX_HQ_OUTPUT_BYTES - 1 : MAX_HQ_OUTPUT_BYTES);
+    const p = snapshot.portfolio || {};
+    const displayOut = path.isAbsolute(outFlag || '') ? outPath : (path.relative(resolvedCwd, outPath) || 'dashboard.html');
+    const humanLines = [
+      `CrewFlashMob HQ Dashboard Ready (${snapshot.cacheBackend})`,
+      `  HTML Dashboard : ${outPath}`,
+      `  Economics      : $${Number(p.costUsd || 0).toFixed(2)} spend · $${Number(p.cacheSavingsUsd || 0).toFixed(2)} cache saved (${Number(p.cacheHitPct || 0).toFixed(1)}% hit) · ${p.sessions || 0} sessions / ${p.turns || 0} turns`,
+      `  Verified Value : ${Number(p.totalVerifiedVvu || 0).toFixed(2)} VV (${p.verifiedWins || 0} verified wins, ${p.unverifiedWins || 0} quarantined at 0 VV) · ${Number(p.deliveryPaceVvPerHr || 0).toFixed(1)} VV/hr`,
+      `  Crew Roster    : ${snapshot.installedAgentCount || 0} / ${(snapshot.agents || []).length} installed`,
+    ];
+    return {
+      ok: true,
+      stdout: asJson ? `${JSON.stringify({ ...capped, dashboardFile: displayOut })}\n` : `${humanLines.join('\n')}\n`,
+      data: { ...capped, dashboardPath: outPath },
+    };
+  }
+
+  if (cmd === 'statusbar') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'statusbar',
+      booleans: ['--json'],
+      values: ['--harness', '--format', '--cwd'],
+    });
+    const format = flags.has('--json') ? 'json' : (flags.get('--format') || 'ansi');
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    const { renderStatusBar } = loadStatusBar();
+    const res = renderStatusBar({
+      harness: flags.get('--harness') || 'auto',
+      format,
+      cwd: resolvedCwd,
+      env,
+    });
+    return {
+      ok: true,
+      stdout: res.text,
+      data: res.data,
+    };
+  }
+
+  if (cmd === 'wins') {
+    const sub = args.shift();
+    if (sub === 'record') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'wins record',
+        booleans: ['--json'],
+        values: ['--file', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const rawIn = readStdin(MAX_STDIN_BYTES).trim();
+      if (!rawIn) {
+        throw new Error('Missing JSON or JSONL win payload on stdin');
+      }
+      const records = [];
+      if (rawIn.startsWith('[') || (rawIn.startsWith('{') && !rawIn.includes('\n'))) {
+        const parsed = JSON.parse(rawIn);
+        if (Array.isArray(parsed)) records.push(...parsed);
+        else if (parsed && Array.isArray(parsed.wins)) records.push(...parsed.wins);
+        else records.push(parsed);
+      } else {
+        for (const line of rawIn.split('\n')) {
+          const t = line.trim();
+          if (t.startsWith('{')) records.push(JSON.parse(t));
+        }
+      }
+      const { recordVerifiableWins } = loadHqTelemetry();
+      const res = recordVerifiableWins(records, {
+        winsFile: flags.get('--file'),
+        cwd: resolvedCwd,
+        env,
+      });
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(res)}\n`
+          : `Recorded ${res.added} win(s) (${res.verifiedAdded} verified, ${res.quarantinedAdded} quarantined at 0 VV, ${res.duplicates} dup skipped) · Total: ${res.totalVerifiedVvu.toFixed(2)} VV\n`,
+        data: res,
+      };
+    }
+
+    if (sub === 'list') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'wins list',
+        booleans: ['--json'],
+        values: ['--file', '--persona', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { MAX_HQ_OUTPUT_BYTES, resolveTelemetryDir, readWinsFromFile } = loadHqTelemetry();
+      const targetFile = flags.get('--file')
+        ? path.resolve(resolvedCwd, flags.get('--file'))
+        : path.join(resolveTelemetryDir(env), 'wins.jsonl');
+      let list = readWinsFromFile(targetFile);
+      const personaFilter = (flags.get('--persona') || '').trim().toLowerCase();
+      if (personaFilter) {
+        list = list.filter((w) => w.personaId === personaFilter || w.displayName.toLowerCase() === personaFilter);
+      }
+      const totalVerifiedVvu = Math.round(list.reduce((s, w) => s + (w.verified ? w.vvu : 0), 0) * 100) / 100;
+      const verifiedCount = list.filter((w) => w.verified).length;
+      const unverifiedCount = list.length - verifiedCount;
+      let shown = list;
+      let truncated = false;
+      while (shown.length > 0 && Buffer.byteLength(JSON.stringify({ totalVerifiedVvu, verifiedCount, unverifiedCount, truncated, wins: shown }), 'utf8') > MAX_HQ_OUTPUT_BYTES - 64) {
+        shown = shown.slice(0, Math.floor(shown.length / 2));
+        truncated = true;
+      }
+      const payload = { totalVerifiedVvu, verifiedCount, unverifiedCount, truncated, wins: shown };
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(payload)}\n`
+          : `Verifiable Wins: ${verifiedCount} verified (${totalVerifiedVvu.toFixed(2)} VV), ${unverifiedCount} quarantined (0 VV)\n${shown.map((w) => `  - [${w.verified ? `${w.vvu.toFixed(2)} VV` : '0.00 VV QUARANTINED'}] ${w.displayName}: ${w.title} (${w.proof.proofRef})`).join('\n')}\n`,
+        data: payload,
+      };
+    }
+
+    throw new Error(`Unknown wins subcommand: ${sub || '(missing)'} (expected record or list)`);
+  }
+
+  if (cmd === 'hook-ingest') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'hook-ingest',
+      booleans: ['--json'],
+      values: ['--event', '--harness', '--cwd'],
+    });
+    const asJson = flags.has('--json');
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    let evt = {};
+    try {
+      const rawIn = readStdin(MAX_STDIN_BYTES).trim();
+      if (rawIn.startsWith('{')) evt = JSON.parse(rawIn);
+    } catch {}
+    const { ingestHookEvent } = loadHqTelemetry();
+    const res = ingestHookEvent(evt, {
+      event: flags.get('--event') || 'hook',
+      harness: flags.get('--harness') || 'claude',
+      cwd: resolvedCwd,
+      env,
+    });
+    return {
+      ok: true,
+      stdout: asJson ? `${JSON.stringify(res)}\n` : `Ingested hook (${res.backend}): sessionUpdated=${res.sessionUpdated}, winsRecorded=${res.winsRecorded}, totalVV=${res.totalVerifiedVvu}\n`,
+      data: res,
     };
   }
 

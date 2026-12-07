@@ -1,0 +1,381 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+const { appendBoardPost } = require('../lib/flashmob');
+const {
+  MAX_HQ_OUTPUT_BYTES,
+  scanLocalHarnessSessions,
+  recordVerifiableWins,
+  collectCrewHqSnapshot,
+  ingestHookEvent,
+} = require('../lib/hq-telemetry');
+const { renderCrewHqDashboardHtml } = require('../lib/hq-dashboard');
+const { renderStatusBar } = require('../lib/status-bar');
+const { syncAllHarnesses } = require('../scripts/install-all');
+const { runCli } = require('../bin/crew-flashmob');
+
+function seedSyntheticHarnesses(tmpHome, tmpRepo) {
+  // 1. Claude Code transcript
+  const claudeProj = path.join(tmpHome, '.claude', 'projects', '-Users-tester-dev-acme-app');
+  fs.mkdirSync(claudeProj, { recursive: true });
+  fs.writeFileSync(
+    path.join(claudeProj, 'sess-1.jsonl'),
+    [
+      JSON.stringify({
+        timestamp: '2026-12-07T10:00:00.000Z',
+        cwd: '/Users/secret-tester/dev/acme-app',
+        message: {
+          model: 'claude-sonnet-4-6',
+          content: 'Running /tinfoil security audit on auth routes',
+          usage: { input_tokens: 12000, output_tokens: 2500, cache_read_input_tokens: 48000, cache_creation_input_tokens: 4000 },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-07T10:05:00.000Z',
+        cwd: '/Users/secret-tester/dev/acme-app',
+        message: {
+          model: 'claude-sonnet-4-6',
+          content: 'Verified fix with @neckbeard',
+          usage: { input_tokens: 8000, output_tokens: 1800, cache_read_input_tokens: 52000 },
+        },
+      }),
+    ].join('\n') + '\n',
+    'utf8'
+  );
+
+  // 2. Codex CLI transcript
+  const codexDir = path.join(tmpHome, '.codex', 'sessions', '2026', '12', '07');
+  fs.mkdirSync(codexDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(codexDir, 'rollout-1.jsonl'),
+    JSON.stringify({
+      timestamp: '2026-12-07T11:00:00.000Z',
+      payload: {
+        cwd: '/Users/secret-tester/dev/billing-svc',
+        model: 'gpt-5',
+        usage: { input_tokens: 15000, output_tokens: 3000, cached_input_tokens: 30000 },
+      },
+      content: 'Checked @propellerhead module boundaries',
+    }) + '\n',
+    'utf8'
+  );
+
+  // 3. Antigravity transcript
+  const agyDir = path.join(tmpHome, '.gemini', 'antigravity-cli', 'brain', 'conv-1', '.system_generated', 'logs');
+  fs.mkdirSync(agyDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(agyDir, 'transcript.jsonl'),
+    JSON.stringify({
+      created_at: '2026-12-07T12:00:00.000Z',
+      model: 'gemini-2.5-pro',
+      input_tokens: 10000,
+      output_tokens: 4000,
+      cache_read_tokens: 40000,
+      content: 'Coordinating @hipster UX review',
+    }) + '\n',
+    'utf8'
+  );
+
+  // 4. Local VIBES (.ai-audit/) & flashmob audit board in tmpRepo
+  const vibesDir = path.join(tmpRepo, '.ai-audit');
+  fs.mkdirSync(vibesDir, { recursive: true });
+  fs.writeFileSync(path.join(vibesDir, 'manifest.json'), JSON.stringify({ entries: { e1: {}, e2: {} } }), 'utf8');
+  fs.writeFileSync(
+    path.join(vibesDir, 'annotations.jsonl'),
+    JSON.stringify({ file_path: 'src/auth.js', assurance_level: 'verified', risk_score: 7.4 }) + '\n',
+    'utf8'
+  );
+
+  const boardDir = path.join(tmpRepo, '.crew', 'flashmob', 'hq-wave');
+  fs.mkdirSync(boardDir, { recursive: true });
+  let board = '';
+  board = appendBoardPost(
+    board,
+    'hq-wave',
+    1,
+    'tinfoil-audit',
+    'coordinator',
+    'FINDING | severity=critical | bucket=security | likelihood=high | impact=critical | risk=breach | title=Missing RBAC Check on Export <script>alert(1)</script> | location=src/auth.js:12 | evidence=Direct GET dumps all customer rows without session cookie | recommendation=Require admin middleware'
+  );
+  board = appendBoardPost(
+    board,
+    'hq-wave',
+    2,
+    'neckbeard-audit',
+    'coordinator',
+    'FINDING | severity=high | bucket=scalability | likelihood=high | impact=high | risk=outage | title=Missing RBAC Check on Export Unbounded Stream | location=src/auth.js:12 | evidence=Streams entire table into heap causing OOM | recommendation=Use paginated cursor stream'
+  );
+  fs.writeFileSync(path.join(boardDir, 'board.md'), board, 'utf8');
+}
+
+test('standalone multi-harness collector ingests Claude/Codex/Antigravity with incremental SQLite cache, zero home leaks, and proof-first VVUs', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-hq-collect-'));
+  try {
+    const tmpHome = path.join(tmpRoot, 'home');
+    const tmpRepo = path.join(tmpRoot, 'acme-app');
+    const crewCfg = path.join(tmpRoot, 'crew-cfg');
+    fs.mkdirSync(tmpHome, { recursive: true });
+    fs.mkdirSync(tmpRepo, { recursive: true });
+    const env = { HOME: tmpHome, CREW_CONFIG_DIR: crewCfg };
+
+    seedSyntheticHarnesses(tmpHome, tmpRepo);
+
+    // First scan parses all 3 transcripts fresh
+    const scan1 = scanLocalHarnessSessions({ env, home: tmpHome });
+    assert.equal(scan1.sessions.length, 3);
+    assert.equal(scan1.parsedFresh, 3);
+    assert.equal(scan1.cacheHits, 0);
+
+    // Second scan hits cache 100% (0 re-parsed files)
+    const scan2 = scanLocalHarnessSessions({ env, home: tmpHome });
+    assert.equal(scan2.sessions.length, 3);
+    assert.equal(scan2.parsedFresh, 0);
+    assert.equal(scan2.cacheHits, 3);
+
+    // Record 1 verified external win + 1 unverified claim (must score strictly 0.00 VV)
+    const recRes = recordVerifiableWins(
+      [
+        {
+          personaId: 'hipster',
+          project: '/Users/secret-tester/dev/acme-app',
+          category: 'ux_improvement',
+          severity: 'high',
+          title: 'Sticky Checkout CTA Lifted Mobile Conversion',
+          location: 'src/ui/Checkout.tsx:44',
+          evidence: 'Playwright 375px viewport test passed with CTA above fold',
+          verified: true,
+          vvu: 6.5,
+          proof: { proofType: 'test_gate', proofRef: 'playwright#checkout-mobile' },
+        },
+        {
+          personaId: 'rainmaker',
+          project: 'acme-app',
+          title: 'Unverified Hand-Waved Claim Without Evidence',
+          evidence: '',
+          verified: true, // must be downgraded to false & 0 VV due to missing evidence
+          vvu: 999,
+          proof: { proofType: 'artifact', proofRef: '' },
+        },
+      ],
+      { env, cwd: tmpRepo }
+    );
+    assert.equal(recRes.added, 2);
+    assert.equal(recRes.verifiedAdded, 1);
+    assert.equal(recRes.quarantinedAdded, 1);
+    assert.equal(recRes.totalVerifiedVvu, 6.5);
+
+    // Re-recording the exact same wins deduplicates cleanly (zero double-counting)
+    const dupRes = recordVerifiableWins(
+      [
+        {
+          personaId: 'hipster',
+          project: 'acme-app',
+          category: 'ux_improvement',
+          severity: 'high',
+          title: 'Sticky Checkout CTA Lifted Mobile Conversion',
+          location: 'src/ui/Checkout.tsx:44',
+          evidence: 'Playwright 375px viewport test passed with CTA above fold',
+          verified: true,
+          vvu: 6.5,
+          proof: { proofType: 'test_gate', proofRef: 'playwright#checkout-mobile' },
+        },
+      ],
+      { env, cwd: tmpRepo }
+    );
+    assert.equal(dupRes.added, 0);
+    assert.equal(dupRes.duplicates, 1);
+    assert.equal(dupRes.totalVerifiedVvu, 6.5);
+
+    // Full snapshot combines all 3 harnesses + VIBES + board wins + external wins
+    const snap = collectCrewHqSnapshot({ env, home: tmpHome, cwd: tmpRepo });
+    assert.equal(snap.portfolio.sessions, 3);
+    assert.ok(snap.portfolio.costUsd > 0);
+    assert.ok(snap.portfolio.cacheSavingsUsd > 0);
+    assert.ok(snap.portfolio.cacheHitPct > 50);
+    assert.equal(snap.vibes.present, true);
+    assert.equal(snap.vibes.annotations, 1);
+    assert.equal(snap.agents.length, 16);
+    assert.equal(snap.portfolio.unverifiedWins, 1);
+    assert.ok(snap.portfolio.verifiedWins >= 2);
+    assert.ok(snap.portfolio.totalVerifiedVvu > 6.5);
+
+    // Privacy invariant: zero raw host paths leaked into snapshot
+    const serialized = JSON.stringify({ ...snap, latestAuditReport: null });
+    assert.ok(!serialized.includes('/Users/secret-tester'));
+    assert.ok(!serialized.includes(tmpHome));
+
+    // HTML Dashboard renders standalone offline, escapes XSS, embeds zero external URLs
+    const html = renderCrewHqDashboardHtml(snap, { theme: 'dark' });
+    assert.ok(html.startsWith('<!DOCTYPE html>'));
+    assert.ok(!html.includes('<script>alert(1)</script>'));
+    assert.ok(html.includes('Crew HQ'));
+    assert.ok(html.includes('corroboration-matrix') || html.includes('Cross-Agent Corroboration Matrix'));
+    const strippedXmlns = html.replace(/http:\/\/www\.w3\.org\/2000\/svg/g, '');
+    assert.ok(!strippedXmlns.includes('http://') && !strippedXmlns.includes('https://'), 'HTML dashboard must be 100% offline with zero external URLs');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('zero-token hook-ingest, instant statusbar, dashboard CLI, and wins CLI enforce <= 8 KiB cap and fail closed on symlinks', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-hq-cli-'));
+  try {
+    const tmpHome = path.join(tmpRoot, 'home');
+    const tmpRepo = path.join(tmpRoot, 'repo');
+    const crewCfg = path.join(tmpRoot, 'crew-cfg');
+    fs.mkdirSync(tmpHome, { recursive: true });
+    fs.mkdirSync(tmpRepo, { recursive: true });
+    const env = { HOME: tmpHome, CREW_CONFIG_DIR: crewCfg };
+
+    // 1. Zero-token hook-ingest with embedded verified win + usage
+    const hookRes = ingestHookEvent(
+      {
+        session_id: 'hook-sess-1',
+        cwd: tmpRepo,
+        model: 'claude-sonnet-4-6',
+        turns: 2,
+        duration_ms: 42000,
+        usage: { input_tokens: 5000, output_tokens: 1500, cache_read_input_tokens: 20000 },
+        win: {
+          personaId: 'tinfoil',
+          project: 'repo',
+          category: 'security_finding',
+          severity: 'high',
+          title: 'Blocked SSRF Redirect Loop in Webhook Fetcher',
+          location: 'src/webhooks.js:77',
+          evidence: 'Regression test confirmed private 169.254.169.254 IP rejected',
+          verified: true,
+          vvu: 9.25,
+          proof: { proofType: 'guard_block', proofRef: 'guard#ssrf-77' },
+        },
+      },
+      { env, harness: 'claude', event: 'stop', cwd: tmpRepo }
+    );
+    assert.equal(hookRes.ok, true);
+    assert.equal(hookRes.sessionUpdated, true);
+    assert.equal(hookRes.winsRecorded, 1);
+    assert.equal(hookRes.totalVerifiedVvu, 9.25);
+
+    // 2. Instant zero-token statusbar across Claude, Codex, and Antigravity
+    for (const h of ['claude', 'codex', 'antigravity']) {
+      const bar = renderStatusBar({ env, harness: h, format: 'plain', cwd: tmpRepo });
+      assert.ok(bar.text.includes('9.3 VV') || bar.text.includes('9.2 VV') || bar.text.includes('9.25 VV'));
+      assert.ok(bar.text.includes('1 wins'));
+    }
+
+    // Subprocess check of hooks/crew-statusline.js with live Claude stdin JSON
+    const liveOut = execFileSync(
+      process.execPath,
+      [path.join(__dirname, '..', 'hooks', 'crew-statusline.js'), '--harness', 'claude', '--format', 'plain'],
+      {
+        env,
+        input: JSON.stringify({
+          cwd: tmpRepo,
+          model: { display_name: 'Sonnet 4.6' },
+          cost: { total_cost_usd: 0.42 },
+          context_window: { used_percentage: 31 },
+        }),
+        encoding: 'utf8',
+      }
+    );
+    assert.ok(liveOut.includes('Sonnet 4.6'));
+    assert.ok(liveOut.includes('ctx 31%'));
+    assert.ok(liveOut.includes('$0.42 live'));
+
+    // 3. CLI `dashboard --json` writes dashboard.html atomically and stays <= 8192 bytes
+    const dashRes = runCli(['dashboard', '--cwd', tmpRepo, '--json'], { cwd: tmpRepo, env });
+    assert.equal(dashRes.ok, true);
+    assert.ok(Buffer.byteLength(dashRes.stdout, 'utf8') <= MAX_HQ_OUTPUT_BYTES);
+    assert.ok(fs.existsSync(path.join(crewCfg, 'telemetry', 'dashboard.html')));
+
+    // Path traversal on --out fails closed
+    assert.throws(
+      () => runCli(['dashboard', '--cwd', tmpRepo, '--out', '../evil.html'], { cwd: tmpRepo, env }),
+      /path traversal/i
+    );
+
+    // 4. CLI `wins record` and `wins list --json`
+    const winsRec = runCli(
+      ['wins', 'record', '--cwd', tmpRepo, '--json'],
+      {
+        cwd: tmpRepo,
+        env,
+        readStdin: () =>
+          JSON.stringify({
+            personaId: 'cipherpunk',
+            project: 'repo',
+            title: 'Upgraded Legacy SHA-1 HMAC to SHA-256',
+            evidence: 'Verified via crypto-audit unit test suite (14/14 pass)',
+            verified: true,
+            vvu: 8.0,
+            proof: { proofType: 'test_gate', proofRef: 'test/hmac.test.js' },
+          }),
+      }
+    );
+    assert.equal(winsRec.ok, true);
+    assert.equal(winsRec.data.added, 1);
+    assert.equal(winsRec.data.totalVerifiedVvu, 17.25);
+
+    const winsList = runCli(['wins', 'list', '--persona', 'cipherpunk', '--cwd', tmpRepo, '--json'], { cwd: tmpRepo, env });
+    assert.equal(winsList.ok, true);
+    assert.equal(winsList.data.verifiedCount, 1);
+    assert.equal(winsList.data.totalVerifiedVvu, 8);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('install-all migrates legacy NeckBeard statusline to CrewFlashMob, wires zero-token hooks & dashboard, and preserves custom user statuslines', () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-hq-install-'));
+  try {
+    const crewCfg = path.join(tmpHome, 'crew-cfg');
+    const env = { HOME: tmpHome, CREW_CONFIG_DIR: crewCfg, PATH: '' };
+
+    // Case A: Legacy NeckBeard statusline in Claude settings.json -> safely migrated to CrewFlashMob
+    fs.mkdirSync(path.join(tmpHome, '.claude', 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpHome, '.claude', 'settings.json'),
+      JSON.stringify({ statusLine: { type: 'command', command: 'bash ~/.claude/plugins/neckbeard/hooks/statusline.sh' } }, null, 2),
+      'utf8'
+    );
+    fs.mkdirSync(path.join(tmpHome, '.codex'), { recursive: true });
+    fs.writeFileSync(path.join(tmpHome, '.codex', 'config.toml'), '', 'utf8');
+
+    const resA = syncAllHarnesses({ env, autoPull: false, linkBin: false, harnesses: ['claude', 'codex'] });
+    const claudeSettingsA = JSON.parse(fs.readFileSync(path.join(tmpHome, '.claude', 'settings.json'), 'utf8'));
+    assert.ok(claudeSettingsA.statusLine.command.includes('crew-statusline.js'));
+    assert.ok(Array.isArray(claudeSettingsA.hooks.Stop));
+    assert.ok(claudeSettingsA.hooks.Stop.some((e) => e.hooks.some((h) => h.command.includes('crew-telemetry-hook.js'))));
+
+    const codexTomlA = fs.readFileSync(path.join(tmpHome, '.codex', 'config.toml'), 'utf8');
+    assert.ok(codexTomlA.includes('crew-telemetry-hook.js'));
+    assert.ok(resA.dashboard && resA.dashboard.path && fs.existsSync(resA.dashboard.path));
+
+    // Case B: Custom user statusLine & custom Codex notify MUST NEVER be overwritten
+    fs.writeFileSync(
+      path.join(tmpHome, '.claude', 'settings.json'),
+      JSON.stringify({ statusLine: { type: 'command', command: 'my-custom-prompt-bar --fast' } }, null, 2),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpHome, '.codex', 'config.toml'),
+      'notify = ["my-custom-notifier"]\n',
+      'utf8'
+    );
+
+    syncAllHarnesses({ env, autoPull: false, linkBin: false, skipDashboard: true, harnesses: ['claude', 'codex'] });
+    const claudeSettingsB = JSON.parse(fs.readFileSync(path.join(tmpHome, '.claude', 'settings.json'), 'utf8'));
+    assert.equal(claudeSettingsB.statusLine.command, 'my-custom-prompt-bar --fast');
+    const codexTomlB = fs.readFileSync(path.join(tmpHome, '.codex', 'config.toml'), 'utf8');
+    assert.ok(codexTomlB.includes('notify = ["my-custom-notifier"]'));
+    assert.ok(!codexTomlB.includes('crew-telemetry-hook.js'));
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
