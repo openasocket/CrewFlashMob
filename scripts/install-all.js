@@ -48,6 +48,7 @@ const {
   bundleItemsForHarness,
   harnessUsesOpenAiYaml,
 } = require('../lib/harness');
+const { claimGraphOwnership } = require('../lib/graph-owner');
 
 const ROOT = path.resolve(__dirname, '..');
 const PLUGIN_ID = 'crew-flashmob';
@@ -1906,6 +1907,16 @@ function syncAllHarnesses(options = {}) {
 
   const cliBin = installLocalBinShims(home, opts);
   const registry = registerCrewPresence({ env, dryRun });
+  let graphOwnership = { claimed: false, dryRun, action: 'skipped' };
+  try {
+    graphOwnership = claimGraphOwnership({ env, version, dryRun });
+  } catch (err) {
+    graphOwnership = {
+      claimed: false,
+      dryRun,
+      action: `skipped (${err && err.message ? err.message : 'unavailable'})`,
+    };
+  }
 
   // Build standalone Crew HQ HTML dashboard + zero-token status-cache.json
   let dashboard = { path: null, action: dryRun ? 'would build Crew HQ dashboard.html' : 'skipped' };
@@ -1938,6 +1949,7 @@ function syncAllHarnesses(options = {}) {
     skills: SKILL_SLUGS,
     cliBin,
     registry,
+    graphOwnership,
     dashboard,
     results,
   };
@@ -1962,6 +1974,9 @@ function formatSyncReport(report) {
   lines.push(`  CLI shims          : ${report.cliBin.action}`);
   if (report.registry) {
     lines.push(`  Crew registry      : ${report.registry.action}`);
+  }
+  if (report.graphOwnership && report.graphOwnership.action) {
+    lines.push(`  Graph ownership    : ${report.graphOwnership.action}`);
   }
   if (report.dashboard && report.dashboard.action) {
     lines.push(`  Crew HQ dashboard  : ${report.dashboard.action}`);

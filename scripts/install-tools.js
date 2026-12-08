@@ -4,7 +4,7 @@
  * CrewFlashMob Cross-Platform Local CLI Tool Installer (macOS / Linux / Windows).
  *
  * Explicit, user-invoked installer for optional local CLI companions:
- *   - propeller-graph (`propeller-graph`, category: graph)
+ *   - crew-graph      (`crew-graph`,      category: graph)
  *   - sloptimize      (`st`,              category: context)
  *   - jq              (`jq`,              category: telemetry)
  *   - sqlite3         (`sqlite3`,         category: telemetry)
@@ -114,13 +114,13 @@ function isAbsoluteForPlatform(dirPath, platform) {
 }
 
 const TOOL_CATALOG = Object.freeze({
-  'propeller-graph': Object.freeze({
-    id: 'propeller-graph',
-    name: 'PropellerGraph',
+  'crew-graph': Object.freeze({
+    id: 'crew-graph',
+    name: 'CrewGraph',
     category: 'graph',
-    binaries: Object.freeze(['propeller-graph']),
-    description: 'Pure-Rust 25-language code-graph builder (AGPL-3.0-only) producing .propellerhead-graph/graph.json',
-    homepage: 'https://github.com/openasocket/PropellerHead',
+    binaries: Object.freeze(['crew-graph']),
+    description: 'Standalone pure-Rust 25-language code-graph builder (AGPL-3.0-only) producing .crew/graph.json',
+    homepage: 'https://github.com/openasocket/crew-graph',
   }),
   sloptimize: Object.freeze({
     id: 'sloptimize',
@@ -150,19 +150,19 @@ const TOOL_CATALOG = Object.freeze({
 
 // Each strategy specifies a package manager key and a strict argv array (`shell: false`).
 const TOOL_INSTALL_RECIPES = Object.freeze({
-  'propeller-graph': Object.freeze({
-    homepage: 'https://github.com/openasocket/PropellerHead',
+  'crew-graph': Object.freeze({
+    homepage: 'https://github.com/openasocket/crew-graph',
     darwin: Object.freeze([
       Object.freeze({
         manager: 'cargo',
         args: Object.freeze([
           'install',
           '--git',
-          'https://github.com/openasocket/PropellerHead.git',
+          'https://github.com/openasocket/crew-graph.git',
           '--locked',
-          'propeller-graph',
+          'crew-graph',
         ]),
-        note: 'Builds propeller-graph (25 languages, zero C deps) from source into ~/.cargo/bin (requires Rust 1.80+).',
+        note: 'Builds crew-graph (25 languages, zero C deps) into ~/.cargo/bin; prebuilt SHA-256-verified binaries are also available at https://github.com/openasocket/crew-graph/releases/latest.',
       }),
     ]),
     linux: Object.freeze([
@@ -171,11 +171,11 @@ const TOOL_INSTALL_RECIPES = Object.freeze({
         args: Object.freeze([
           'install',
           '--git',
-          'https://github.com/openasocket/PropellerHead.git',
+          'https://github.com/openasocket/crew-graph.git',
           '--locked',
-          'propeller-graph',
+          'crew-graph',
         ]),
-        note: 'Builds propeller-graph (25 languages, zero C deps) from source into ~/.cargo/bin (requires Rust 1.80+).',
+        note: 'Builds crew-graph (25 languages, zero C deps) into ~/.cargo/bin; prebuilt SHA-256-verified binaries are also available at https://github.com/openasocket/crew-graph/releases/latest.',
       }),
     ]),
     win32: Object.freeze([
@@ -184,11 +184,11 @@ const TOOL_INSTALL_RECIPES = Object.freeze({
         args: Object.freeze([
           'install',
           '--git',
-          'https://github.com/openasocket/PropellerHead.git',
+          'https://github.com/openasocket/crew-graph.git',
           '--locked',
-          'propeller-graph',
+          'crew-graph',
         ]),
-        note: 'Builds propeller-graph (25 languages, zero C deps) from source into %USERPROFILE%\\.cargo\\bin (requires Rust 1.80+).',
+        note: 'Builds crew-graph (25 languages, zero C deps) into %USERPROFILE%\\.cargo\\bin; prebuilt SHA-256-verified binaries are also available at https://github.com/openasocket/crew-graph/releases/latest.',
       }),
     ]),
   }),

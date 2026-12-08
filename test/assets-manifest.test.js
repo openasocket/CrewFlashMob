@@ -107,7 +107,7 @@ test('crew-persona.json tooling metadata declares strictly repo-contained relati
   const resolvedInstaller = assertSafeRepoRelativeRegularFile(toolInstaller.script, 'tooling.toolInstaller.script');
   assert.equal(require.resolve(resolvedInstaller), fs.realpathSync(resolvedInstaller), 'tooling.toolInstaller.script must resolve cleanly');
   assert.deepEqual(toolInstaller.checkArgs, ['--check', '--json']);
-  assert.deepEqual(toolInstaller.tools, ['propeller-graph', 'sloptimize', 'jq', 'sqlite3']);
+  assert.deepEqual(toolInstaller.tools, ['crew-graph', 'sloptimize', 'jq', 'sqlite3']);
   for (const toolId of toolInstaller.tools) {
     assert.equal(
       Object.prototype.hasOwnProperty.call(TOOL_CATALOG, toolId),

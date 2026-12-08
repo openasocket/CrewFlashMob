@@ -97,6 +97,14 @@ function loadStatusBar() {
   return statusBarMod;
 }
 
+let graphOwnerMod = null;
+function loadGraphOwner() {
+  if (!graphOwnerMod) {
+    graphOwnerMod = require('../lib/graph-owner');
+  }
+  return graphOwnerMod;
+}
+
 function formatAuditPlanHuman(auditPlan) {
   const lines = [
     `Full-Crew Audit Plan: ${auditPlan.name} (host=${auditPlan.host}, agents=${auditPlan.totalAgents}, waves=${auditPlan.waveCount})`,
@@ -644,7 +652,7 @@ function formatDoctorHuman(report) {
   const graphMeta = g.present
     ? `${g.status} (${g.bytes} B, age=${g.ageSeconds}s)`
     : `${g.status}${g.reason ? ` (${g.reason})` : ''}`;
-  lines.push(`  Graph (${g.path || '.propellerhead-graph/graph.json'}): ${graphMeta}`);
+  lines.push(`  Graph (${g.path || '.crew/graph.json'}): ${graphMeta}`);
 
   const telemetryMeta = t.present
     ? `${t.status} (${t.bytes} B, backend=${t.backend})`
@@ -1650,6 +1658,63 @@ function runCli(argv, io = {}) {
       ok: true,
       stdout: asJson ? `${JSON.stringify(res)}\n` : `Ingested hook (${res.backend}): sessionUpdated=${res.sessionUpdated}, winsRecorded=${res.winsRecorded}, totalVV=${res.totalVerifiedVvu}\n`,
       data: res,
+    };
+  }
+
+  if (cmd === 'graph') {
+    const sub = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : 'status';
+    const subArgs = args[0] && !args[0].startsWith('-') ? args.slice(1) : args;
+    if (!['status', 'build', 'refresh', 'claim'].includes(sub)) {
+      throw new Error(`Unknown graph subcommand: ${sub} (expected: status, build, refresh, claim)`);
+    }
+    const flags = parseCommandFlags(subArgs, {
+      commandName: `graph ${sub}`,
+      booleans: ['--json', '--force'],
+      values: ['--cwd'],
+    });
+    const asJson = flags.has('--json');
+    const force = flags.has('--force');
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    const {
+      claimGraphOwnership,
+      getGraphOwnershipStatus,
+      runFlashmobGraphBuild,
+    } = loadGraphOwner();
+
+    if (sub === 'claim') {
+      const res = claimGraphOwnership({ env });
+      return {
+        ok: true,
+        stdout: asJson ? `${JSON.stringify(res)}\n` : `Graph ownership: ${res.action}\n`,
+        data: res,
+      };
+    }
+
+    if (sub === 'build' || sub === 'refresh') {
+      const res = runFlashmobGraphBuild({ cwd: resolvedCwd, force, env });
+      return {
+        ok: res.ok,
+        exitCode: res.ok ? 0 : 1,
+        stdout: asJson
+          ? `${JSON.stringify(res)}\n`
+          : res.ok
+            ? `CrewFlashMob graph (${res.owner}): ${res.nodeCount ?? '?'} nodes, ${res.edgeCount ?? '?'} edges -> ${res.graphPath}\n`
+            : `CrewFlashMob graph failed: ${res.error}\n`,
+        data: res,
+      };
+    }
+
+    const status = getGraphOwnershipStatus({ cwd: resolvedCwd, env });
+    const lines = [
+      `CrewFlashMob Graph Ownership: ${status.ownedByFlashmob ? 'owned by crew-flashmob' : (status.globalOwner.owner || 'unclaimed (solo-persona mode)')}`,
+      `  Owner Marker : ${status.globalOwner.ownerFile} (${status.globalOwner.exists ? `owner=${status.globalOwner.owner}` : 'not set'})`,
+      `  Binary       : ${status.binary.name} (${status.binary.available ? 'available' : 'missing; install via `node scripts/install-tools.js --tools crew-graph`'})`,
+      `  Repo Graph   : ${status.repoGraph.path} (${status.repoGraph.present ? `source=${status.repoGraph.source}, owner=${status.repoGraph.owner || 'unknown'}, nodes=${status.repoGraph.nodeCount ?? '?'}, edges=${status.repoGraph.edgeCount ?? '?'}` : 'absent'})`,
+    ];
+    return {
+      ok: true,
+      stdout: asJson ? `${JSON.stringify(status)}\n` : `${lines.join('\n')}\n`,
+      data: status,
     };
   }
 
