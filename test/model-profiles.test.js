@@ -1,0 +1,190 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const {
+  parseModelIdentity,
+  saveUserModelProfile,
+  resetUserModelProfile,
+  resolveEffectiveModelProfile,
+  recordModelRun,
+  summarizeModelPerformance,
+} = require('../lib/model-profiles');
+const { runCli } = require('../bin/crew-flashmob');
+const { buildE2ePrompt } = require('../lib/agent-runner');
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test('parseModelIdentity classifies frontier, standard, and local models with versions', () => {
+  const opus = parseModelIdentity('claude-opus-4-6', 'claude');
+  assert.equal(opus.provider, 'anthropic');
+  assert.equal(opus.modelFamily, 'claude-opus');
+  assert.equal(opus.modelVersion, '4.6');
+  assert.equal(opus.tier, 'frontier');
+
+  const gpt5 = parseModelIdentity('gpt-5.4', 'codex');
+  assert.equal(gpt5.provider, 'openai');
+  assert.equal(gpt5.modelFamily, 'gpt-5');
+  assert.equal(gpt5.modelVersion, '5.4');
+  assert.equal(gpt5.tier, 'frontier');
+
+  const haiku = parseModelIdentity('claude-haiku-4-5', 'claude');
+  assert.equal(haiku.modelFamily, 'claude-haiku');
+  assert.equal(haiku.tier, 'standard');
+
+  const local = parseModelIdentity('ollama/qwen2.5-coder:14b', '');
+  assert.equal(local.provider, 'local');
+  assert.equal(local.tier, 'local');
+});
+
+test('per-model profile overrides resolve exact > family > builtin and fail closed on symlinks', (t) => {
+  const tmpHome = makeTempDir('cfm-mp-home-');
+  const cfgDir = path.join(tmpHome, 'crew-cfg');
+  t.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: tmpHome, CREW_CONFIG_DIR: cfgDir };
+
+  // Built-in frontier default recommends single-freehand for 2 slices (< 3)
+  const def2 = resolveEffectiveModelProfile({ env, model: 'claude-opus-4-6', harness: 'claude', sliceCount: 2 });
+  assert.equal(def2.profile.promptWeight, 'lean');
+  assert.equal(def2.recommendedTopology, 'single-freehand');
+
+  // For 4 slices (>= 3), recommends flashmob-lean
+  const def4 = resolveEffectiveModelProfile({ env, model: 'claude-opus-4-6', harness: 'claude', sliceCount: 4 });
+  assert.equal(def4.recommendedTopology, 'flashmob-lean');
+
+  // User override on exact model ID takes precedence
+  saveUserModelProfile(
+    'claude-opus-4-6',
+    { promptWeight: 'guided', preferSingleBelowSlices: 4, boardCeremony: 'off', customGuidance: 'Always run npm test.' },
+    { env }
+  );
+  const custom = resolveEffectiveModelProfile({ env, model: 'claude-opus-4-6', harness: 'claude', sliceCount: 3 });
+  assert.equal(custom.source, 'user-exact:claude-opus-4-6');
+  assert.equal(custom.profile.promptWeight, 'guided');
+  assert.equal(custom.profile.preferSingleBelowSlices, 4);
+  assert.equal(custom.profile.boardCeremony, 'off');
+  assert.equal(custom.profile.customGuidance, 'Always run npm test.');
+  assert.equal(custom.recommendedTopology, 'solo-guided');
+
+  // Reset removes user override
+  const reset = resetUserModelProfile('claude-opus-4-6', { env });
+  assert.equal(reset.removed, true);
+  const restored = resolveEffectiveModelProfile({ env, model: 'claude-opus-4-6', harness: 'claude', sliceCount: 2 });
+  assert.equal(restored.profile.promptWeight, 'lean');
+
+  // Symlinked model-profiles.json must fail closed
+  if (process.platform !== 'win32') {
+    const evilTarget = path.join(tmpHome, 'outside.json');
+    fs.writeFileSync(evilTarget, '{"profiles":{}}\n');
+    const profPath = path.join(cfgDir, 'model-profiles.json');
+    fs.rmSync(profPath, { force: true });
+    fs.symlinkSync(evilTarget, profPath);
+    assert.throws(() => resolveEffectiveModelProfile({ env, model: 'claude-opus-4-6' }), /symlink/i);
+  }
+});
+
+test('model_runs SQLite store aggregates metrics and derives head-to-head tuning recommendations', (t) => {
+  const tmpHome = makeTempDir('cfm-mp-runs-');
+  const cfgDir = path.join(tmpHome, 'crew-cfg');
+  t.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: tmpHome, CREW_CONFIG_DIR: cfgDir };
+
+  recordModelRun(
+    {
+      modelId: 'claude-opus-4-6',
+      harness: 'claude',
+      taskType: 'single-slice-bugfix',
+      topology: 'single-freehand',
+      promptWeight: 'lean',
+      sliceCount: 1,
+      success: true,
+      score: 100,
+      checksPassed: 6,
+      checksTotal: 6,
+      vvu: 1.5,
+      retries: 0,
+      wallClockMs: 18000,
+      inputTokens: 12000,
+      outputTokens: 1500,
+      costUsd: 0.08,
+    },
+    { env }
+  );
+
+  recordModelRun(
+    {
+      modelId: 'claude-opus-4-6',
+      harness: 'claude',
+      taskType: 'single-slice-bugfix',
+      topology: 'flashmob-guided',
+      promptWeight: 'guided',
+      sliceCount: 1,
+      success: true,
+      score: 100,
+      checksPassed: 6,
+      checksTotal: 6,
+      vvu: 1.5,
+      retries: 0,
+      wallClockMs: 54000,
+      inputTokens: 32000,
+      outputTokens: 3600,
+      costUsd: 0.24,
+    },
+    { env }
+  );
+
+  const summary = summarizeModelPerformance({ env });
+  assert.equal(summary.totalRuns, 2);
+  assert.equal(summary.modelsTracked, 1);
+  assert.equal(summary.byModel[0].modelId, 'claude-opus-4-6');
+  assert.equal(summary.byModel[0].modelVersion, '4.6');
+  assert.equal(summary.recommendations.length, 1);
+  assert.equal(summary.recommendations[0].winner, 'single-freehand');
+
+  // CLI models recommend --apply persists suggested patch into model-profiles.json
+  const recRes = runCli(['models', 'recommend', '--apply', '--json'], { env });
+  assert.equal(recRes.ok, true);
+  const recJson = JSON.parse(recRes.stdout);
+  assert.equal(recJson.applied.length, 1);
+  assert.equal(recJson.applied[0].modelId, 'claude-opus-4-6');
+  assert.equal(recJson.applied[0].patch.promptWeight, 'lean');
+
+  // CLI plan --model --prompt-weight attaches modelProfile without breaking base plan
+  const reqJson = JSON.stringify({
+    name: 'lean-check',
+    host: 'claude',
+    slices: [{ id: 'core', summary: 'Fix core concurrency', doneWhen: 'npm test exits 0', owns: ['src/core.js'], writes: true, lane: 'implement' }],
+  });
+  const planRes = runCli(['plan', '--json', '--model', 'claude-opus-4-6', '--prompt-weight', 'lean'], {
+    env,
+    readStdin: () => reqJson,
+  });
+  assert.equal(planRes.ok, true);
+  const planObj = JSON.parse(planRes.stdout);
+  assert.equal(planObj.modelProfile.profile.promptWeight, 'lean');
+  assert.equal(planObj.modelProfile.recommendedTopology, 'single-freehand');
+});
+
+test('buildE2ePrompt produces lean single-freehand and flashmob-lean prompts', () => {
+  const scenario = {
+    id: '02-customer-feature-safely',
+    promptPath: path.join(__dirname, '..', 'examples', 'scenarios', '02-customer-feature-safely', 'PROMPT.md'),
+    meta: { slug: 'customer-feature-safely' },
+  };
+  const leanSingle = buildE2ePrompt(scenario, 'claude', '/tmp/ws', { promptWeight: 'lean', topology: 'single-freehand' });
+  const leanMob = buildE2ePrompt(scenario, 'claude', '/tmp/ws', { promptWeight: 'lean', topology: 'flashmob-lean' });
+  const guidedMob = buildE2ePrompt(scenario, 'claude', '/tmp/ws', { promptWeight: 'guided', topology: 'flashmob-guided' });
+
+  assert.match(leanSingle, /Single Frontier Agent/);
+  assert.ok(!leanSingle.includes('CRITICAL E2E ISOLATION & COMPLETION RULES'));
+  assert.match(leanMob, /CrewFlashMob Lean/);
+  assert.match(guidedMob, /CRITICAL E2E ISOLATION & COMPLETION RULES/);
+  assert.ok(leanSingle.length < guidedMob.length);
+  assert.ok(leanMob.length < guidedMob.length);
+});

@@ -1,5 +1,5 @@
 {
   "name": "crew-flashmob",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Standalone Crew Flashmob coordinator skills (/crew, /crew-plan, /crew-flashmob, /crew-mob) and deterministic planner CLI."
 }

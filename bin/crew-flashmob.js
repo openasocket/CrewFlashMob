@@ -105,6 +105,14 @@ function loadGraphOwner() {
   return graphOwnerMod;
 }
 
+let modelProfilesMod = null;
+function loadModelProfiles() {
+  if (!modelProfilesMod) {
+    modelProfilesMod = require('../lib/model-profiles');
+  }
+  return modelProfilesMod;
+}
+
 function formatAuditPlanHuman(auditPlan) {
   const lines = [
     `Full-Crew Audit Plan: ${auditPlan.name} (host=${auditPlan.host}, agents=${auditPlan.totalAgents}, waves=${auditPlan.waveCount})`,
@@ -859,11 +867,13 @@ function runCli(argv, io = {}) {
     const flags = parseCommandFlags(args, {
       commandName: 'plan',
       booleans: ['--json', '--semantic-check'],
-      values: ['--host', '--graph', '--cwd', '--out', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
+      values: ['--host', '--model', '--prompt-weight', '--graph', '--cwd', '--out', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
       numericValues: ['--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
     });
     const asJson = flags.has('--json');
     const cliHost = flags.get('--host') ?? null;
+    const cliModel = flags.get('--model') ?? null;
+    const cliPromptWeight = flags.get('--prompt-weight') ?? null;
     const graphPath = flags.get('--graph');
     const cwd = flags.get('--cwd') || process.cwd();
     const outPath = flags.get('--out');
@@ -906,7 +916,7 @@ function runCli(argv, io = {}) {
       req = { ...req, host: detected.host };
     }
     const plan = planFlashmob(req);
-    const outputPlan = shouldRunSemanticCheck
+    let outputPlan = shouldRunSemanticCheck
       ? {
           ...plan,
           semanticWarnings: checkSemanticOverlap(plan, {
@@ -923,9 +933,27 @@ function runCli(argv, io = {}) {
           }),
         }
       : plan;
+    if (cliModel !== null || cliPromptWeight !== null) {
+      const { resolveEffectiveModelProfile } = loadModelProfiles();
+      const writerCount = Array.isArray(plan.members)
+        ? plan.members.filter((m) => m && m.kind === 'worker' && m.writes).length
+        : 0;
+      outputPlan = {
+        ...outputPlan,
+        modelProfile: resolveEffectiveModelProfile({
+          env,
+          model: cliModel || '',
+          harness: plan.host,
+          promptWeight: cliPromptWeight || undefined,
+          sliceCount: Math.max(1, writerCount),
+        }),
+      };
+    }
     return {
       ok: true,
-      stdout: asJson ? `${JSON.stringify(outputPlan, null, 2)}\n` : `${formatPlanHuman(outputPlan)}\n`,
+      stdout: asJson
+        ? `${JSON.stringify(outputPlan, null, 2)}\n`
+        : `${formatPlanHuman(outputPlan)}${outputPlan.modelProfile ? `\n  Model Profile: ${outputPlan.modelProfile.identity.modelId}@${outputPlan.modelProfile.identity.modelVersion} (tier=${outputPlan.modelProfile.identity.tier}, promptWeight=${outputPlan.modelProfile.profile.promptWeight}, boardCeremony=${outputPlan.modelProfile.profile.boardCeremony}, recommendedTopology=${outputPlan.modelProfile.recommendedTopology || 'flashmob-lean'})` : ''}\n`,
       data: outputPlan,
     };
   }
@@ -1658,6 +1686,239 @@ function runCli(argv, io = {}) {
       ok: true,
       stdout: asJson ? `${JSON.stringify(res)}\n` : `Ingested hook (${res.backend}): sessionUpdated=${res.sessionUpdated}, winsRecorded=${res.winsRecorded}, totalVV=${res.totalVerifiedVvu}\n`,
       data: res,
+    };
+  }
+
+  if (cmd === 'models') {
+    const sub = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : 'stats';
+    const subArgs = args[0] && !args[0].startsWith('-') ? args.slice(1) : args;
+    if (!['stats', 'record', 'profile', 'recommend'].includes(sub)) {
+      throw new Error(`Unknown models subcommand: ${sub} (expected: stats, record, profile, recommend)`);
+    }
+    const {
+      MAX_MODEL_OUTPUT_BYTES,
+      loadUserModelProfiles,
+      saveUserModelProfile,
+      resetUserModelProfile,
+      resolveEffectiveModelProfile,
+      recordModelRun,
+      summarizeModelPerformance,
+    } = loadModelProfiles();
+
+    if (sub === 'record') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'models record',
+        booleans: ['--json', '--success', '--failed'],
+        values: [
+          '--model', '--version', '--harness', '--task-type', '--topology',
+          '--prompt-weight', '--slices', '--score', '--checks-passed', '--checks-total',
+          '--vvu', '--retries', '--rejections', '--wall-clock-ms',
+          '--input-tokens', '--output-tokens', '--cached-tokens', '--cost-usd', '--notes',
+        ],
+        allowFreeTextValues: ['--notes'],
+      });
+      const asJson = flags.has('--json');
+      let payload;
+      if (flags.get('--model')) {
+        payload = {
+          modelId: flags.get('--model'),
+          modelVersion: flags.get('--version'),
+          harness: flags.get('--harness') || 'unknown',
+          taskType: flags.get('--task-type') || 'custom',
+          topology: flags.get('--topology') || 'single-freehand',
+          promptWeight: flags.get('--prompt-weight') || 'lean',
+          sliceCount: flags.get('--slices') ? Number(flags.get('--slices')) : 1,
+          success: flags.has('--failed') ? false : true,
+          score: flags.get('--score') !== undefined ? Number(flags.get('--score')) : undefined,
+          checksPassed: flags.get('--checks-passed') ? Number(flags.get('--checks-passed')) : 0,
+          checksTotal: flags.get('--checks-total') ? Number(flags.get('--checks-total')) : 0,
+          vvu: flags.get('--vvu') ? Number(flags.get('--vvu')) : 0,
+          retries: flags.get('--retries') ? Number(flags.get('--retries')) : 0,
+          rejections: flags.get('--rejections') ? Number(flags.get('--rejections')) : 0,
+          wallClockMs: flags.get('--wall-clock-ms') ? Number(flags.get('--wall-clock-ms')) : 0,
+          inputTokens: flags.get('--input-tokens') ? Number(flags.get('--input-tokens')) : 0,
+          outputTokens: flags.get('--output-tokens') ? Number(flags.get('--output-tokens')) : 0,
+          cachedTokens: flags.get('--cached-tokens') ? Number(flags.get('--cached-tokens')) : 0,
+          costUsd: flags.get('--cost-usd') ? Number(flags.get('--cost-usd')) : 0,
+          notes: flags.get('--notes') || '',
+        };
+      } else {
+        const raw = readStdin();
+        if (Buffer.byteLength(raw, 'utf8') > MAX_STDIN_BYTES) {
+          throw new Error(`Input exceeds ${MAX_STDIN_BYTES} byte limit`);
+        }
+        payload = JSON.parse(raw);
+      }
+      const res = recordModelRun(payload, { env });
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(res)}\n`
+          : `Recorded model run (${res.backend}): ${res.run.modelId}@${res.run.modelVersion} [${res.run.taskType}/${res.run.topology}/${res.run.promptWeight}] score=${res.run.score}% latency=${res.run.wallClockMs}ms\n`,
+        data: res,
+      };
+    }
+
+    if (sub === 'profile') {
+      const action = subArgs[0] && !subArgs[0].startsWith('-') ? subArgs[0].toLowerCase() : 'show';
+      const pArgs = subArgs[0] && !subArgs[0].startsWith('-') ? subArgs.slice(1) : subArgs;
+      if (!['show', 'set', 'reset', 'list'].includes(action)) {
+        throw new Error(`Unknown models profile action: ${action} (expected: show, set, reset, list)`);
+      }
+      const flags = parseCommandFlags(pArgs, {
+        commandName: `models profile ${action}`,
+        booleans: ['--json'],
+        values: [
+          '--model', '--harness', '--slices', '--prompt-weight',
+          '--prefer-single-below', '--board-ceremony', '--mcp-tools',
+          '--verifier-ratio', '--preferred-verifier', '--max-slices',
+          '--effort', '--guidance',
+        ],
+        allowFreeTextValues: ['--guidance'],
+      });
+      const asJson = flags.has('--json');
+
+      if (action === 'list') {
+        const store = loadUserModelProfiles({ env });
+        const keys = Object.keys(store.profiles || {});
+        return {
+          ok: true,
+          stdout: asJson
+            ? `${JSON.stringify(store, null, 2)}\n`
+            : keys.length === 0
+              ? 'No custom model profiles set in $CREW_CONFIG_DIR/model-profiles.json (using built-in frontier/standard/local profiles).\n'
+              : `Custom Model Profiles (${keys.length}):\n${keys.map((k) => `  - ${k}: ${JSON.stringify(store.profiles[k])}`).join('\n')}\n`,
+          data: store,
+        };
+      }
+
+      if (action === 'reset') {
+        const modelKey = flags.get('--model');
+        if (!modelKey) throw new Error('models profile reset requires --model <id>');
+        const res = resetUserModelProfile(modelKey, { env });
+        return {
+          ok: true,
+          stdout: asJson ? `${JSON.stringify(res)}\n` : `Reset model profile '${res.key}' (removed=${res.removed})\n`,
+          data: res,
+        };
+      }
+
+      if (action === 'set') {
+        const modelKey = flags.get('--model');
+        if (!modelKey) throw new Error('models profile set requires --model <id>');
+        const patch = {};
+        if (flags.get('--prompt-weight') !== undefined) patch.promptWeight = flags.get('--prompt-weight');
+        if (flags.get('--prefer-single-below') !== undefined) patch.preferSingleBelowSlices = Number(flags.get('--prefer-single-below'));
+        if (flags.get('--board-ceremony') !== undefined) patch.boardCeremony = flags.get('--board-ceremony');
+        if (flags.get('--mcp-tools') !== undefined) patch.mcpTools = flags.get('--mcp-tools');
+        if (flags.get('--verifier-ratio') !== undefined) patch.verifierRatio = Number(flags.get('--verifier-ratio'));
+        if (flags.get('--preferred-verifier') !== undefined) patch.preferredVerifierProvider = flags.get('--preferred-verifier');
+        if (flags.get('--max-slices') !== undefined) patch.maxSlicesPerWave = Number(flags.get('--max-slices'));
+        if (flags.get('--effort') !== undefined) patch.effort = flags.get('--effort');
+        if (flags.get('--guidance') !== undefined) patch.customGuidance = flags.get('--guidance');
+        if (Object.keys(patch).length === 0) {
+          throw new Error('models profile set requires at least one tuning flag (--prompt-weight, --prefer-single-below, --board-ceremony, --mcp-tools, --verifier-ratio, --preferred-verifier, --max-slices, --effort, --guidance)');
+        }
+        const res = saveUserModelProfile(modelKey, patch, { env });
+        return {
+          ok: true,
+          stdout: asJson ? `${JSON.stringify(res)}\n` : `Saved model profile '${res.key}' -> ${res.path}\n`,
+          data: res,
+        };
+      }
+
+      const resolved = resolveEffectiveModelProfile({
+        env,
+        model: flags.get('--model') || '',
+        harness: flags.get('--harness') || '',
+        promptWeight: flags.get('--prompt-weight') || undefined,
+        sliceCount: flags.get('--slices') ? Number(flags.get('--slices')) : undefined,
+      });
+      const lines = [
+        `Model Profile: ${resolved.identity.modelId} (family=${resolved.identity.modelFamily}, version=${resolved.identity.modelVersion}, tier=${resolved.identity.tier}, source=${resolved.source})`,
+        `  promptWeight=${resolved.profile.promptWeight}, preferSingleBelowSlices=${resolved.profile.preferSingleBelowSlices}, boardCeremony=${resolved.profile.boardCeremony}, mcpTools=${resolved.profile.mcpTools}`,
+        `  verifierRatio=1:${resolved.profile.verifierRatio}, preferredVerifier=${resolved.profile.preferredVerifierProvider}, maxSlicesPerWave=${resolved.profile.maxSlicesPerWave}`,
+        ...(resolved.recommendedTopology ? [`  recommendedTopology=${resolved.recommendedTopology}`] : []),
+      ];
+      return {
+        ok: true,
+        stdout: asJson ? `${JSON.stringify(resolved, null, 2)}\n` : `${lines.join('\n')}\n`,
+        data: resolved,
+      };
+    }
+
+    if (sub === 'recommend') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'models recommend',
+        booleans: ['--json', '--apply'],
+        values: ['--model', '--task-type'],
+      });
+      const asJson = flags.has('--json');
+      const apply = flags.has('--apply');
+      const summary = summarizeModelPerformance({
+        env,
+        model: flags.get('--model'),
+        taskType: flags.get('--task-type'),
+        maxBytes: asJson ? MAX_MODEL_OUTPUT_BYTES - 1 : MAX_MODEL_OUTPUT_BYTES,
+      });
+      const applied = [];
+      if (apply) {
+        for (const rec of summary.recommendations) {
+          if (rec && rec.modelId && rec.suggestedPatch && rec.winner !== 'tuning-needed') {
+            saveUserModelProfile(rec.modelId, rec.suggestedPatch, { env });
+            applied.push({ modelId: rec.modelId, patch: rec.suggestedPatch });
+          }
+        }
+      }
+      const out = { ok: true, totalRuns: summary.totalRuns, recommendations: summary.recommendations, applied };
+      const lines = [
+        `Model Harness Tuning Recommendations (${summary.recommendations.length} derived from ${summary.totalRuns} run(s)):`,
+        ...(summary.recommendations.length === 0
+          ? ['  (no head-to-head A/B comparisons recorded yet; run `node scripts/bench-harness.js` or `crew-flashmob models record`)']
+          : summary.recommendations.map((r) => `  - ${r.modelId} [${r.taskType}]: ${r.winner} wins — ${r.evidence}`)),
+        ...(applied.length > 0 ? [`  Applied ${applied.length} profile update(s) to $CREW_CONFIG_DIR/model-profiles.json`] : []),
+      ];
+      return {
+        ok: true,
+        stdout: asJson ? `${JSON.stringify(out)}\n` : `${lines.join('\n')}\n`,
+        data: out,
+      };
+    }
+
+    // default: stats
+    const flags = parseCommandFlags(subArgs, {
+      commandName: 'models stats',
+      booleans: ['--json'],
+      values: ['--model', '--task-type', '--topology'],
+    });
+    const asJson = flags.has('--json');
+    const summary = summarizeModelPerformance({
+      env,
+      model: flags.get('--model'),
+      taskType: flags.get('--task-type'),
+      topology: flags.get('--topology'),
+      maxBytes: asJson ? MAX_MODEL_OUTPUT_BYTES - 1 : MAX_MODEL_OUTPUT_BYTES,
+    });
+    const lines = [
+      `Model Performance Telemetry (${summary.totalRuns} run(s), ${summary.modelsTracked} model(s), backend=${summary.backend}):`,
+      ...(summary.byModel.length === 0
+        ? ['  (no model runs recorded yet)']
+        : summary.byModel.map(
+            (m) => `  - ${m.modelId}@${m.modelVersion} (${m.tier}): runs=${m.runs}, pass=${m.successRate}%, score=${m.avgScore}%, retries=${m.avgRetries}, avgLatency=${m.avgWallClockMs}ms, avgCost=$${m.avgCostUsd}`
+          )),
+      ...(summary.matrix.length > 0
+        ? [
+            '  By Task & Topology:',
+            ...summary.matrix.map(
+              (x) => `    · ${x.modelId} | ${x.taskType} | ${x.topology}/${x.promptWeight}: runs=${x.runs}, score=${x.avgScore}%, pass=${x.successRate}%, retries=${x.avgRetries}, latency=${x.avgWallClockMs}ms, cost=$${x.avgCostUsd}`
+            ),
+          ]
+        : []),
+    ];
+    return {
+      ok: true,
+      stdout: asJson ? `${JSON.stringify(summary)}\n` : `${lines.join('\n')}\n`,
+      data: summary,
     };
   }
 
