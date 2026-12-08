@@ -1874,7 +1874,7 @@ function runCli(argv, io = {}) {
       const lines = [
         `Model Harness Tuning Recommendations (${summary.recommendations.length} derived from ${summary.totalRuns} run(s)):`,
         ...(summary.recommendations.length === 0
-          ? ['  (no head-to-head A/B comparisons recorded yet; run `node scripts/bench-harness.js` or `crew-flashmob models record`)']
+          ? ['  (no head-to-head A/B comparisons recorded yet; run `crew-bench` or `crew-flashmob models record`)']
           : summary.recommendations.map((r) => `  - ${r.modelId} [${r.taskType}]: ${r.winner} wins — ${r.evidence}`)),
         ...(applied.length > 0 ? [`  Applied ${applied.length} profile update(s) to $CREW_CONFIG_DIR/model-profiles.json`] : []),
       ];

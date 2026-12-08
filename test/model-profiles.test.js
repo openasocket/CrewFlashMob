@@ -171,7 +171,7 @@ test('model_runs SQLite store aggregates metrics and derives head-to-head tuning
   assert.equal(planObj.modelProfile.recommendedTopology, 'single-freehand');
 });
 
-test('buildE2ePrompt produces lean single-freehand and flashmob-lean prompts', () => {
+test('buildE2ePrompt produces lean single-freehand and full-auto pushback-resolving flashmob prompts', () => {
   const scenario = {
     id: '02-customer-feature-safely',
     promptPath: path.join(__dirname, '..', 'examples', 'scenarios', '02-customer-feature-safely', 'PROMPT.md'),
@@ -182,9 +182,71 @@ test('buildE2ePrompt produces lean single-freehand and flashmob-lean prompts', (
   const guidedMob = buildE2ePrompt(scenario, 'claude', '/tmp/ws', { promptWeight: 'guided', topology: 'flashmob-guided' });
 
   assert.match(leanSingle, /Single Frontier Agent/);
-  assert.ok(!leanSingle.includes('CRITICAL E2E ISOLATION & COMPLETION RULES'));
+  assert.ok(!leanSingle.includes('CRITICAL E2E ISOLATION'));
   assert.match(leanMob, /CrewFlashMob Lean/);
-  assert.match(guidedMob, /CRITICAL E2E ISOLATION & COMPLETION RULES/);
+  assert.match(leanMob, /Full-Auto Pushback Resolution/i);
+  assert.match(guidedMob, /FULL-AUTO PUSHBACK RESOLUTION/i);
   assert.ok(leanSingle.length < guidedMob.length);
   assert.ok(leanMob.length < guidedMob.length);
+});
+
+test('crew-flashmob models record accepts external crew-bench runs via CLI flags and stdin JSON', (t) => {
+  const tmpHome = makeTempDir('cfm-mp-bridge-');
+  const cfgDir = path.join(tmpHome, 'crew-cfg');
+  t.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: tmpHome, CREW_CONFIG_DIR: cfgDir };
+
+  const flagRes = runCli(
+    [
+      'models', 'record',
+      '--model', 'claude-fable-5-2',
+      '--harness', 'claude',
+      '--task-type', 'multi-slice-feature',
+      '--topology', 'single-freehand',
+      '--prompt-weight', 'lean',
+      '--slices', '4',
+      '--score', '96.43',
+      '--checks-passed', '27',
+      '--checks-total', '28',
+      '--wall-clock-ms', '318000',
+      '--input-tokens', '80000',
+      '--output-tokens', '12000',
+      '--cost-usd', '0.65',
+      '--json',
+    ],
+    { env }
+  );
+  assert.equal(flagRes.ok, true);
+  const flagJson = JSON.parse(flagRes.stdout);
+  assert.equal(flagJson.run.modelId, 'claude-fable-5-2');
+  assert.equal(flagJson.run.topology, 'single-freehand');
+
+  const stdinPayload = JSON.stringify({
+    modelId: 'claude-fable-5-2',
+    harness: 'claude',
+    taskType: 'multi-slice-feature',
+    topology: 'flashmob-lean',
+    promptWeight: 'lean',
+    sliceCount: 4,
+    success: true,
+    score: 100,
+    checksPassed: 28,
+    checksTotal: 28,
+    rejections: 2,
+    wallClockMs: 390000,
+    inputTokens: 120000,
+    outputTokens: 18000,
+    costUsd: 1.12,
+    notes: 'source=crew-bench, pushbacks=2',
+  });
+  const stdinRes = runCli(['models', 'record', '--json'], { env, readStdin: () => stdinPayload });
+  assert.equal(stdinRes.ok, true);
+  const stdinJson = JSON.parse(stdinRes.stdout);
+  assert.equal(stdinJson.run.topology, 'flashmob-lean');
+  assert.equal(stdinJson.run.rejections, 2);
+
+  const statsRes = runCli(['models', 'stats', '--json'], { env });
+  assert.equal(statsRes.ok, true);
+  const statsJson = JSON.parse(statsRes.stdout);
+  assert.equal(statsJson.totalRuns, 2);
 });
