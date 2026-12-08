@@ -218,6 +218,7 @@ test('standalone multi-harness collector ingests Claude/Codex/Antigravity with i
     assert.ok(html.includes('corroboration-matrix') || html.includes('Cross-Agent Corroboration Matrix'));
     const strippedXmlns = html.replace(/http:\/\/www\.w3\.org\/2000\/svg/g, '');
     assert.ok(!strippedXmlns.includes('http://') && !strippedXmlns.includes('https://'), 'HTML dashboard must be 100% offline with zero external URLs');
+    assert.ok(!html.includes('Built with The Crew'), 'Crew HQ HTML dashboard must not emit Built with The Crew footer');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

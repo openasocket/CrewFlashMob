@@ -230,7 +230,8 @@ test('executive SVG charts, Markdown, and offline HTML escape untrusted input an
   const md = renderExecutiveMarkdownReport(report, { assetsRelDir: './charts' });
   assert.ok(md.includes('![Executive Risk Scorecard](./charts/risk-scorecard.svg)'));
   assert.ok(md.includes('**TinFoil**'));
-  assert.ok(md.includes('Built with The Crew'));
+  assert.ok(!md.includes('Built with The Crew'), 'audit reports must not inject Built with The Crew badge');
+  assert.ok(!html.includes('Built with The Crew'), 'HTML briefings must not inject Built with The Crew footer');
 });
 
 test('CLI audit-plan and report enforce <= 8 KiB JSON cap, write atomic artifacts, and fail closed on symlinks/traversal', () => {
