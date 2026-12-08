@@ -4,10 +4,10 @@
  * CrewFlashMob Cross-Platform Local CLI Tool Installer (macOS / Linux / Windows).
  *
  * Explicit, user-invoked installer for optional local CLI companions:
- *   - rustygraphify (`rustygraphify`, category: graph)
- *   - sloptimize    (`st`,            category: context)
- *   - jq            (`jq`,            category: telemetry)
- *   - sqlite3       (`sqlite3`,       category: telemetry)
+ *   - propeller-graph (`propeller-graph`, category: graph)
+ *   - sloptimize      (`st`,              category: context)
+ *   - jq              (`jq`,              category: telemetry)
+ *   - sqlite3         (`sqlite3`,         category: telemetry)
  *
  * Never auto-invoked by `bin/crew-flashmob.js` or agent hooks.
  * Security invariants:
@@ -114,13 +114,13 @@ function isAbsoluteForPlatform(dirPath, platform) {
 }
 
 const TOOL_CATALOG = Object.freeze({
-  rustygraphify: Object.freeze({
-    id: 'rustygraphify',
-    name: 'RustyGraphify',
+  'propeller-graph': Object.freeze({
+    id: 'propeller-graph',
+    name: 'PropellerGraph',
     category: 'graph',
-    binaries: Object.freeze(['rustygraphify']),
-    description: 'Rust tree-sitter code-graph builder producing rustygraphify-out/graph.json',
-    homepage: 'https://github.com/openasocket/rustygraphify',
+    binaries: Object.freeze(['propeller-graph']),
+    description: 'Pure-Rust 25-language code-graph builder (AGPL-3.0-only) producing .propellerhead-graph/graph.json',
+    homepage: 'https://github.com/openasocket/PropellerHead',
   }),
   sloptimize: Object.freeze({
     id: 'sloptimize',
@@ -150,24 +150,19 @@ const TOOL_CATALOG = Object.freeze({
 
 // Each strategy specifies a package manager key and a strict argv array (`shell: false`).
 const TOOL_INSTALL_RECIPES = Object.freeze({
-  rustygraphify: Object.freeze({
-    homepage: 'https://github.com/openasocket/rustygraphify',
+  'propeller-graph': Object.freeze({
+    homepage: 'https://github.com/openasocket/PropellerHead',
     darwin: Object.freeze([
       Object.freeze({
         manager: 'cargo',
         args: Object.freeze([
           'install',
           '--git',
-          'https://github.com/openasocket/rustygraphify.git',
+          'https://github.com/openasocket/PropellerHead.git',
           '--locked',
-          'rustygraphify',
+          'propeller-graph',
         ]),
-        note: 'Builds rustygraphify from source into ~/.cargo/bin (requires Rust 1.90+).',
-      }),
-      Object.freeze({
-        manager: 'brew',
-        args: Object.freeze(['install', 'rustygraphify']),
-        note: 'Uses Homebrew when a tap providing rustygraphify is configured.',
+        note: 'Builds propeller-graph (25 languages, zero C deps) from source into ~/.cargo/bin (requires Rust 1.80+).',
       }),
     ]),
     linux: Object.freeze([
@@ -176,16 +171,11 @@ const TOOL_INSTALL_RECIPES = Object.freeze({
         args: Object.freeze([
           'install',
           '--git',
-          'https://github.com/openasocket/rustygraphify.git',
+          'https://github.com/openasocket/PropellerHead.git',
           '--locked',
-          'rustygraphify',
+          'propeller-graph',
         ]),
-        note: 'Builds rustygraphify from source into ~/.cargo/bin (requires Rust 1.90+).',
-      }),
-      Object.freeze({
-        manager: 'brew',
-        args: Object.freeze(['install', 'rustygraphify']),
-        note: 'Uses Homebrew when a tap providing rustygraphify is configured.',
+        note: 'Builds propeller-graph (25 languages, zero C deps) from source into ~/.cargo/bin (requires Rust 1.80+).',
       }),
     ]),
     win32: Object.freeze([
@@ -194,11 +184,11 @@ const TOOL_INSTALL_RECIPES = Object.freeze({
         args: Object.freeze([
           'install',
           '--git',
-          'https://github.com/openasocket/rustygraphify.git',
+          'https://github.com/openasocket/PropellerHead.git',
           '--locked',
-          'rustygraphify',
+          'propeller-graph',
         ]),
-        note: 'Builds rustygraphify from source into %USERPROFILE%\\.cargo\\bin (requires Rust 1.90+).',
+        note: 'Builds propeller-graph (25 languages, zero C deps) from source into %USERPROFILE%\\.cargo\\bin (requires Rust 1.80+).',
       }),
     ]),
   }),

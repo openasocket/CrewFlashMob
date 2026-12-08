@@ -71,7 +71,7 @@ test('1. --check --json and --dry-run --json across darwin, linux, win32, and --
       platform: 'darwin',
       managers: { cargo: '/usr/local/bin/cargo', brew: '/opt/homebrew/bin/brew' },
       extraFlags: [],
-      expectedManagers: { rustygraphify: 'cargo', sloptimize: 'cargo', jq: 'brew', sqlite3: 'brew' },
+      expectedManagers: { 'propeller-graph': 'cargo', sloptimize: 'cargo', jq: 'brew', sqlite3: 'brew' },
     },
     {
       platform: 'linux',
@@ -81,7 +81,7 @@ test('1. --check --json and --dry-run --json across darwin, linux, win32, and --
         sudo: '/usr/bin/sudo',
       },
       extraFlags: [],
-      expectedManagers: { rustygraphify: 'cargo', sloptimize: 'cargo', jq: 'apt', sqlite3: 'apt' },
+      expectedManagers: { 'propeller-graph': 'cargo', sloptimize: 'cargo', jq: 'apt', sqlite3: 'apt' },
     },
     {
       platform: 'linux',
@@ -92,7 +92,7 @@ test('1. --check --json and --dry-run --json across darwin, linux, win32, and --
         sudo: '/usr/bin/sudo',
       },
       extraFlags: ['--no-sudo'],
-      expectedManagers: { rustygraphify: 'cargo', sloptimize: 'cargo', jq: 'brew', sqlite3: 'brew' },
+      expectedManagers: { 'propeller-graph': 'cargo', sloptimize: 'cargo', jq: 'brew', sqlite3: 'brew' },
     },
     {
       platform: 'win32',
@@ -101,7 +101,7 @@ test('1. --check --json and --dry-run --json across darwin, linux, win32, and --
         winget: ['C:', 'Users', 'dev', 'AppData', 'Local', 'Microsoft', 'WindowsApps', 'winget.exe'].join('\\'),
       },
       extraFlags: [],
-      expectedManagers: { rustygraphify: 'cargo', sloptimize: 'cargo', jq: 'winget', sqlite3: 'winget' },
+      expectedManagers: { 'propeller-graph': 'cargo', sloptimize: 'cargo', jq: 'winget', sqlite3: 'winget' },
     },
   ];
 
@@ -264,9 +264,9 @@ test('2. scrubChildEnv strips all 10 loader/shell/git injection variables across
 
 test('3. every install recipe uses strict argv arrays and scripts/install-tools.js has zero curl|sh, wget|sh, bash -c, or shell:true', () => {
   // Verify catalog completeness across categories.
-  assert.deepEqual(Object.keys(TOOL_CATALOG).sort(), ['jq', 'rustygraphify', 'sloptimize', 'sqlite3']);
-  assert.equal(TOOL_CATALOG.rustygraphify.category, 'graph');
-  assert.deepEqual(TOOL_CATALOG.rustygraphify.binaries, ['rustygraphify']);
+  assert.deepEqual(Object.keys(TOOL_CATALOG).sort(), ['jq', 'propeller-graph', 'sloptimize', 'sqlite3']);
+  assert.equal(TOOL_CATALOG['propeller-graph'].category, 'graph');
+  assert.deepEqual(TOOL_CATALOG['propeller-graph'].binaries, ['propeller-graph']);
   assert.equal(TOOL_CATALOG.sloptimize.category, 'context');
   assert.deepEqual(TOOL_CATALOG.sloptimize.binaries, ['st']);
   assert.equal(TOOL_CATALOG.jq.category, 'telemetry');
@@ -370,13 +370,13 @@ test('4. unknown --category, unknown --tools, unknown --platform, and unknown fl
   const catData = JSON.parse(catRes.stdout);
   assert.deepEqual(catData.results.map((r) => r.id).sort(), ['jq', 'sqlite3']);
 
-  const parsedOpts = parseCliArgs(['--dry-run', '--category=graph,context', '--tools', 'rustygraphify', '--no-sudo', '--fail-fast', '--json']);
+  const parsedOpts = parseCliArgs(['--dry-run', '--category=graph,context', '--tools', 'propeller-graph', '--no-sudo', '--fail-fast', '--json']);
   assert.equal(parsedOpts.dryRun, true);
   assert.equal(parsedOpts.noSudo, true);
   assert.equal(parsedOpts.failFast, true);
   assert.equal(parsedOpts.json, true);
   assert.deepEqual(parsedOpts.categories, ['graph', 'context']);
-  assert.deepEqual(parsedOpts.tools, ['rustygraphify']);
+  assert.deepEqual(parsedOpts.tools, ['propeller-graph']);
 });
 
 test('5. mock install execution passes { shell: false } and scrubbed env to injected spawnFn, handles --fail-fast, and resolves Windows .cmd -> sibling .ps1 safely', () => {
@@ -396,7 +396,7 @@ test('5. mock install execution passes { shell: false } and scrubbed env to inje
   };
 
   const calls = [];
-  const res = captureRunCli(['--json', '--platform', 'darwin', '--tools', 'jq,rustygraphify'], {
+  const res = captureRunCli(['--json', '--platform', 'darwin', '--tools', 'jq,propeller-graph'], {
     env: poisonedEnv,
     managers: {
       cargo: '/home/dev/.cargo/bin/cargo',
@@ -419,9 +419,9 @@ test('5. mock install execution passes { shell: false } and scrubbed env to inje
   assert.deepEqual(calls[1].args, [
     'install',
     '--git',
-    'https://github.com/openasocket/rustygraphify.git',
+    'https://github.com/openasocket/PropellerHead.git',
     '--locked',
-    'rustygraphify',
+    'propeller-graph',
   ]);
 
   for (const call of calls) {
@@ -582,13 +582,13 @@ test('6. checker-review regressions: extended env scrubbing, absolute-only PATH,
   );
 
   // 6c. Cross-platform win32 display command uses win32 basename (no C:\... leak on POSIX)
-  const winCmd = resolveInstallCommand('rustygraphify', {
+  const winCmd = resolveInstallCommand('propeller-graph', {
     platform: 'win32',
     managers: { cargo: ['C:', 'Users', 'alice-secret', '.cargo', 'bin', 'cargo.exe'].join('\\') },
   });
   assert.equal(
     winCmd.display,
-    'cargo.exe install --git https://github.com/openasocket/rustygraphify.git --locked rustygraphify'
+    'cargo.exe install --git https://github.com/openasocket/PropellerHead.git --locked propeller-graph'
   );
 
   // 6d. Non-interactive sudo receives -n -- /usr/bin/apt-get, and isRoot: true skips sudo

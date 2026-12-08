@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "flashmob",
   "handle": "CrewFlashMob",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "kind": "domaincraft",
   "squad": "governance",
   "pipelinePriority": 200,
@@ -56,7 +56,7 @@
     "toolInstaller": {
       "script": "scripts/install-tools.js",
       "checkArgs": ["--check", "--json"],
-      "tools": ["rustygraphify", "sloptimize", "jq", "sqlite3"]
+      "tools": ["propeller-graph", "sloptimize", "jq", "sqlite3"]
     },
     "datasets": [
       "litellm-model-pricing"

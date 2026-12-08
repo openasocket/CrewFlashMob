@@ -1013,3 +1013,55 @@ test('7. red-team & code-review regressions: ReDoS, Python/Rust edge cases, fals
     assert.ok(boundedReport.warnings[0].symbols[0].length <= 80);
   });
 });
+
+test('8. propeller-graph (.propellerhead-graph/graph.json) takes priority over rustygraphify and parses from/to edges', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-pg-overlap-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'src', 'auth'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'src', 'billing'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'src', 'auth', 'session.go'), 'package auth\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'src', 'billing', 'invoice.go'), 'package billing\n', 'utf8');
+
+    // Seed both rustygraphify-out/graph.json AND .propellerhead-graph/graph.json
+    fs.mkdirSync(path.join(tmpDir, 'rustygraphify-out'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'rustygraphify-out', 'graph.json'),
+      JSON.stringify({ nodes: [], edges: [] }),
+      'utf8'
+    );
+
+    fs.mkdirSync(path.join(tmpDir, '.propellerhead-graph'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.propellerhead-graph', 'graph.json'),
+      JSON.stringify({
+        schema: 'propellerhead.code-graph.v1',
+        nodes: [
+          { id: 'src/auth/session.go', file: 'src/auth/session.go', language: 'go', fan_in: 4, fan_out: 1 },
+          { id: 'src/billing/invoice.go', file: 'src/billing/invoice.go', language: 'go', fan_in: 1, fan_out: 2 },
+        ],
+        edges: [
+          { from: 'src/billing/invoice.go', to: 'src/auth/session.go', relation: 'imports', weight: 2 },
+        ],
+      }),
+      'utf8'
+    );
+
+    const plan = planFlashmob({
+      name: 'pg-coupling-check',
+      host: 'claude',
+      slices: [
+        { id: 'auth-work', lane: 'implement', summary: 'Update session.go', owns: ['src/auth'], writes: true, doneWhen: 'pass' },
+        { id: 'billing-work', lane: 'implement', summary: 'Update invoice.go', owns: ['src/billing'], writes: true, doneWhen: 'pass' },
+      ],
+    });
+
+    const report = checkSemanticOverlap(plan, { cwd: tmpDir });
+    assert.equal(report.source, 'propeller-graph');
+    assert.equal(report.warningCount, 1);
+    assert.equal(report.warnings[0].kind, 'direct-edge');
+    assert.equal(report.warnings[0].severity, 'high');
+    assert.equal(report.warnings[0].relation, 'imports');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

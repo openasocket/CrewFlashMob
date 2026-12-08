@@ -644,7 +644,7 @@ function formatDoctorHuman(report) {
   const graphMeta = g.present
     ? `${g.status} (${g.bytes} B, age=${g.ageSeconds}s)`
     : `${g.status}${g.reason ? ` (${g.reason})` : ''}`;
-  lines.push(`  Graph (${g.path || 'rustygraphify-out/graph.json'}): ${graphMeta}`);
+  lines.push(`  Graph (${g.path || '.propellerhead-graph/graph.json'}): ${graphMeta}`);
 
   const telemetryMeta = t.present
     ? `${t.status} (${t.bytes} B, backend=${t.backend})`
