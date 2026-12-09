@@ -451,3 +451,22 @@ test('Stage 0 down-weights docs/tests and excludes markdown prose from executabl
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Stage 0 and audit scanner skip .claude/worktrees, .worktrees, and local AI harness directories', () => {
+  const tmp = makeTempDir();
+  try {
+    buildMultiSubsystemFixture(tmp);
+    writeRel(tmp, '.claude/worktrees/agent-123/src/runner/exec.js', 'execSync("boom");\n');
+    writeRel(tmp, '.worktrees/branch-a/src/main/ipc-router.js', 'eval("x");\n');
+    writeRel(tmp, '.codex/cache/tmp.js', 'eval("y");\n');
+    writeRel(tmp, '.cursor/rules/extra.ts', 'execSync("z");\n');
+    writeRel(tmp, '.gemini/state/foo.js', 'eval("w");\n');
+
+    const stage0 = runStage0Index(tmp);
+    const allRelPaths = stage0.subsystems.flatMap((s) => s.files.map((f) => f.relPath));
+    assert.equal(stage0.totalFiles, 6, 'worktree and harness directories must be excluded from scan');
+    assert.ok(allRelPaths.every((p) => !p.startsWith('.claude/') && !p.startsWith('.worktrees/') && !p.startsWith('.codex/')));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
