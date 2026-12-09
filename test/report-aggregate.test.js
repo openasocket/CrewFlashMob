@@ -13,6 +13,8 @@ const {
   MAX_REPORT_OUTPUT_BYTES,
   EXECUTIVE_BUCKETS,
   ORG_RISK_CATEGORIES,
+  COVERAGE_FORMAT_TEMPLATE,
+  AUDIT_COVERAGE_FLOOR_INSTRUCTION,
   evaluateRiskSurfaceGrid,
   extractVerifiableAgentWins,
   formatWinsJsonl,
@@ -1466,4 +1468,169 @@ test('Run-2 regression 5: adversarial 10,000-char malformed location strings com
     elapsedMs < 20,
     `expected 10x 10,000-char adversarial location normalization + dedupe in < 20ms, took ${elapsedMs.toFixed(2)}ms`
   );
+});
+
+test('planFullCrewAudit and CLI audit-plan wire sharding, .neckbeard.json trust-boundary priority, --max-shard-kb, --no-shard, and COVERAGE contract briefs', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-audit-plan-shard-'));
+  try {
+    const makeSizedContent = (targetBytes, prefix) => {
+      const line = `${prefix} = "0123456789abcdef0123456789abcdef0123456789abcdef"\n`;
+      const repeatCount = Math.ceil(targetBytes / Buffer.byteLength(line, 'utf8'));
+      return line.repeat(repeatCount).slice(0, targetBytes);
+    };
+
+    // 180 KB App.jsx + 148 KB app.py + trust-boundary Python modules + Next.js bracketed path
+    fs.writeFileSync(path.join(tmpDir, 'App.jsx'), makeSizedContent(180 * 1024, 'const uiRow'), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'app.py'), makeSizedContent(148 * 1024, 'route_handler'), 'utf8');
+    fs.writeFileSync(
+      path.join(tmpDir, 'sharepoint_pilot_production.py'),
+      makeSizedContent(12 * 1024, 'sp_bridge'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'shared_confirmation_production.py'),
+      makeSizedContent(10 * 1024, 'confirm_token'),
+      'utf8'
+    );
+    fs.mkdirSync(path.join(tmpDir, 'src', 'app', '[id]'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'src', 'app', '[id]', 'page.tsx'), 'export default function Page() { return null; }\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tmpDir, '.neckbeard.json'),
+      JSON.stringify({
+        trust_boundaries: [
+          'app.py->sharepoint,mongodb',
+          'sharepoint_pilot_production.py',
+          'shared_confirmation_production.py',
+        ],
+      }),
+      'utf8'
+    );
+
+    const plan = planFullCrewAudit({
+      name: 'dashboard-sharded-audit',
+      host: 'antigravity',
+      cwd: tmpDir,
+      target: ['.'],
+      skillPaths: {},
+    });
+
+    assert.equal(plan.coverageFormat, COVERAGE_FORMAT_TEMPLATE);
+    assert.ok(plan.coverageManifest, 'expected coverageManifest when target files exist on disk');
+    assert.equal(plan.coverageManifest.totalFiles, 5);
+    assert.ok(plan.coverageManifest.totalBytes > 340 * 1024);
+    assert.equal(plan.coverageManifest.maxShardKb, 96);
+    assert.deepEqual(plan.coverageManifest.trustBoundaryFiles, [
+      'app.py',
+      'shared_confirmation_production.py',
+      'sharepoint_pilot_production.py',
+    ]);
+
+    const shards = plan.coverageManifest.shards;
+    const appPyShards = shards.filter((s) => s.relPath === 'app.py');
+    const appJsxShards = shards.filter((s) => s.relPath === 'App.jsx');
+    assert.ok(appPyShards.length >= 3, `expected 148 KB app.py split into >= 3 shards, got ${appPyShards.length}`);
+    assert.ok(appJsxShards.length >= 3, `expected 180 KB App.jsx split into >= 3 shards, got ${appJsxShards.length}`);
+    assert.ok(appPyShards.every((s) => s.isSplit && s.requiredFullRead === true && s.trustBoundary === true));
+    assert.ok(appJsxShards.every((s) => s.isSplit && s.requiredFullRead === false));
+
+    // Trust-boundary shards must be prioritized ahead of non-trust-boundary shards
+    const firstNonTbIdx = shards.findIndex((s) => !s.requiredFullRead);
+    const lastTbIdx = shards.map((s) => s.requiredFullRead).lastIndexOf(true);
+    assert.ok(firstNonTbIdx > lastTbIdx, 'all requiredFullRead trust-boundary shards must precede non-boundary shards');
+
+    // Every worker brief across all waves contains assigned shard targets, COVERAGE_FORMAT_TEMPLATE, and floor instruction
+    let sawTrustBoundaryWorkerBrief = false;
+    for (const wave of plan.waves) {
+      const boardAudit = auditBoard({ boardText: wave.plan.board, plan });
+      assert.equal(boardAudit.gates.disjointOwnership, true);
+      assert.equal(boardAudit.gates.idempotentBoard, true);
+      assert.equal(auditBoard({ boardText: wave.plan.board }).gates.disjointOwnership, true);
+
+      for (const m of wave.plan.members) {
+        if (m.kind !== 'worker') continue;
+        assert.ok(Array.isArray(m.shardTargets) && m.shardTargets.length >= 1);
+        assert.ok(m.brief.includes('Assigned shard targets ('));
+        assert.ok(m.brief.includes('Required full-read trust-boundary targets:'));
+        assert.ok(m.brief.includes(AUDIT_COVERAGE_FLOOR_INSTRUCTION));
+        assert.ok(m.brief.includes(COVERAGE_FORMAT_TEMPLATE));
+        if (m.requiredFullReadTargets.length > 0) {
+          sawTrustBoundaryWorkerBrief = true;
+          for (const reqTarget of m.requiredFullReadTargets) {
+            assert.ok(m.brief.includes(reqTarget), `expected worker ${m.handle} brief to name ${reqTarget}`);
+          }
+        }
+      }
+    }
+    assert.equal(sawTrustBoundaryWorkerBrief, true);
+
+    // CLI --max-shard-kb splits more finely and round-trips through `board audit --plan`
+    const fineCli = runCli(
+      [
+        'audit-plan',
+        '--name', 'fine-cli-audit',
+        '--host', 'claude',
+        '--cwd', tmpDir,
+        '--target', '.',
+        '--buckets', 'security',
+        '--max-shard-kb', '48',
+        '--json',
+      ],
+      { cwd: tmpDir, env: {} }
+    );
+    assert.equal(fineCli.ok, true);
+    const finePlan = JSON.parse(fineCli.stdout);
+    assert.equal(finePlan.coverageManifest.maxShardKb, 48);
+    assert.ok(
+      finePlan.coverageManifest.shards.filter((s) => s.relPath === 'App.jsx').length >= 4,
+      '48 KB shard ceiling should split 180 KB App.jsx into >= 4 shards'
+    );
+
+    const planJsonPath = path.join(tmpDir, 'fine-plan.json');
+    fs.writeFileSync(planJsonPath, fineCli.stdout, 'utf8');
+    let waveBoard = finePlan.waves[0].plan.board;
+    for (const m of finePlan.waves[0].plan.members.filter((x) => x.kind === 'worker')) {
+      waveBoard = appendBoardPost(waveBoard, finePlan.waves[0].flashmob, parseBoard(waveBoard).posts.length + 1, m.handle, 'coordinator', 'NO_FINDINGS');
+    }
+    for (const v of finePlan.waves[0].plan.members.filter((x) => x.kind === 'verifier')) {
+      waveBoard = appendBoardPost(waveBoard, finePlan.waves[0].flashmob, parseBoard(waveBoard).posts.length + 1, v.handle, 'coordinator', 'PASS');
+    }
+    fs.writeFileSync(path.join(tmpDir, 'fine-board.md'), waveBoard, 'utf8');
+    const boardRes = runCli(
+      ['board', 'audit', '--cwd', tmpDir, '--file', 'fine-board.md', '--plan', 'fine-plan.json', '--json'],
+      { cwd: tmpDir, env: {} }
+    );
+    assert.equal(boardRes.ok, true);
+
+    // CLI --no-shard opts out of sharding while keeping COVERAGE contract & floor in every worker brief
+    const noShardCli = runCli(
+      ['audit-plan', '--name', 'noshard-cli', '--host', 'claude', '--cwd', tmpDir, '--no-shard', '--buckets', 'security', '--json'],
+      { cwd: tmpDir, env: {} }
+    );
+    assert.equal(noShardCli.ok, true);
+    assert.equal(noShardCli.data.coverageManifest, null);
+    for (const m of noShardCli.data.waves[0].plan.members.filter((x) => x.kind === 'worker')) {
+      assert.equal(m.shardTargets, undefined);
+      assert.ok(m.brief.includes(COVERAGE_FORMAT_TEMPLATE));
+      assert.ok(m.brief.includes(AUDIT_COVERAGE_FLOOR_INSTRUCTION));
+    }
+
+    // Human CLI output renders Coverage Format & Coverage Shards lines
+    const humanCli = runCli(
+      ['audit-plan', '--name', 'human-cli', '--host', 'claude', '--cwd', tmpDir, '--buckets', 'security'],
+      { cwd: tmpDir, env: {} }
+    );
+    assert.equal(humanCli.ok, true);
+    assert.match(humanCli.stdout, /Coverage Format: COVERAGE \| file=<repo-rel-path>/);
+    assert.match(humanCli.stdout, /Coverage Shards:/);
+
+    // Invalid --max-shard-kb fails closed
+    for (const badKb of ['0', '-5', '99999', 'abc']) {
+      assert.throws(
+        () => runCli(['audit-plan', '--cwd', tmpDir, '--max-shard-kb', badKb, '--json'], { cwd: tmpDir, env: {} }),
+        /Invalid --max-shard-kb/
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

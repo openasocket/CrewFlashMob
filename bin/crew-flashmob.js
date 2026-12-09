@@ -142,6 +142,15 @@ function formatAuditPlanHuman(auditPlan) {
     `  Buckets: ${auditPlan.buckets.map((b) => `${b.label} (${b.personas.length})`).join(' · ')}`,
     `  Finding Format: ${auditPlan.findingFormat}`,
   ];
+  if (auditPlan.coverageFormat) {
+    lines.push(`  Coverage Format: ${auditPlan.coverageFormat}`);
+  }
+  if (auditPlan.coverageManifest) {
+    const cm = auditPlan.coverageManifest;
+    lines.push(
+      `  Coverage Shards: ${cm.shards.length} shard(s) across ${cm.totalFiles} file(s) (${cm.totalBytes} bytes, trustBoundaries=${cm.trustBoundaryFiles.length}, maxShardKb=${cm.maxShardKb})`
+    );
+  }
   for (const w of auditPlan.waves) {
     lines.push(`  Wave ${w.wave} (${w.flashmob}, ${w.sliceCount} read-only slices -> ${w.boardPath}): ${w.personas.join(', ')}`);
   }
@@ -786,7 +795,7 @@ function formatUsage() {
     '                               Recommend slice sizing and cross-family reviewer pairing (<= 8 KiB)',
     '  telemetry export --out <p> [--db <p>] [--flashmob <slug>] [--persona <id>] [--format json|ndjson] [--cwd <d>] [--json]',
     '                               Atomically export full telemetry dataset to --out',
-    '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--json]',
+    '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--cwd <d>] [--max-shard-kb <n>] [--no-shard] [--json]',
     '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave)',
     '  report --boards <p1,p2,...> [--title <t>] [--target <t>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
     '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML risk visuals + crew.verifiable-wins.v1 ledger (<= 8 KiB JSON)',
@@ -1457,10 +1466,22 @@ function runCli(argv, io = {}) {
   if (cmd === 'audit-plan') {
     const flags = parseCommandFlags(args, {
       commandName: 'audit-plan',
-      booleans: ['--json'],
-      values: ['--name', '--host', '--target', '--buckets', '--personas'],
+      booleans: ['--json', '--no-shard'],
+      values: ['--name', '--host', '--target', '--buckets', '--personas', '--cwd', '--max-shard-kb'],
+      numericValues: ['--max-shard-kb'],
     });
     const asJson = flags.has('--json');
+    const noShard = flags.has('--no-shard');
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    let maxShardKb;
+    const maxShardKbRaw = flags.get('--max-shard-kb');
+    if (maxShardKbRaw !== undefined) {
+      const parsedKb = Number(String(maxShardKbRaw).trim());
+      if (!String(maxShardKbRaw).trim() || !Number.isFinite(parsedKb) || parsedKb <= 0 || parsedKb > 16384) {
+        throw new Error(`Invalid --max-shard-kb "${maxShardKbRaw}": expected number between 0.5 and 16384`);
+      }
+      maxShardKb = parsedKb;
+    }
     const { planFullCrewAudit } = loadReportAggregate();
     const { resolvePersonaSkillPaths } = loadCrewInfra();
     const splitCsv = (val) =>
@@ -1485,6 +1506,9 @@ function runCli(argv, io = {}) {
       target: splitCsv(flags.get('--target')),
       buckets: splitCsv(flags.get('--buckets')),
       personas: splitCsv(flags.get('--personas')),
+      cwd: resolvedCwd,
+      maxShardKb,
+      noShard,
       skillPaths,
       env,
     });
