@@ -2,10 +2,11 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const FS_SAFE_PATH = path.resolve(__dirname, '..', 'lib', 'fs-safe.js');
 const {
@@ -86,7 +87,6 @@ test('withExclusiveLock: serializes 8 parallel callers updating a shared counter
   const workerCount = 8;
   const incrementsPerWorker = 3;
   const workerScript = `
-    const fs = require('node:fs');
     const { withExclusiveLock, writeAtomicNoFollow, readRegularFileBounded } = require(${JSON.stringify(FS_SAFE_PATH)});
     const target = process.env.TARGET_PATH;
     const iters = Number(process.env.ITERS);
@@ -122,7 +122,7 @@ test('withExclusiveLock: serializes 8 parallel callers updating a shared counter
   assert.equal(fs.existsSync(`${counterPath}.lock.recover`), false);
 });
 
-test('withExclusiveLock: releases .lock file when fn() throws synchronously or rejects asynchronously', async (t) => {
+test('withExclusiveLock: releases .lock file when fn() throws and rejects async/Promise callbacks fail-closed', (t) => {
   const tmp = makeTempDir('crew-lock-throw-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -139,24 +139,38 @@ test('withExclusiveLock: releases .lock file when fn() throws synchronously or r
   );
   assert.equal(fs.existsSync(lockPath), false);
 
-  await assert.rejects(
+  // async () => callbacks must fail closed BEFORE creating a lockfile.
+  let asyncRan = false;
+  assert.throws(
     () =>
       withExclusiveLock(target, async () => {
-        assert.equal(fs.existsSync(lockPath), true);
-        await new Promise((r) => setTimeout(r, 10));
-        throw new Error('boom-async');
+        asyncRan = true;
       }),
-    /boom-async/
+    (err) => err instanceof TypeError && /synchronous callback/.test(err.message)
+  );
+  assert.equal(asyncRan, false);
+  assert.equal(fs.existsSync(lockPath), false);
+
+  // Non-async callbacks returning a Promise (resolved or rejected) must release .lock and fail closed.
+  assert.throws(
+    () => withExclusiveLock(target, () => Promise.resolve('nope')),
+    (err) => err instanceof TypeError && /must not return a Promise/.test(err.message)
   );
   assert.equal(fs.existsSync(lockPath), false);
 
-  // Lock is immediately re-acquirable after both errors.
+  assert.throws(
+    () => withExclusiveLock(target, () => Promise.reject(new Error('rejected-promise'))),
+    (err) => err instanceof TypeError && /must not return a Promise/.test(err.message)
+  );
+  assert.equal(fs.existsSync(lockPath), false);
+
+  // Lock is immediately re-acquirable after errors.
   const ok = withExclusiveLock(target, () => 'recovered');
   assert.equal(ok, 'recovered');
   assert.equal(fs.existsSync(lockPath), false);
 });
 
-test('withExclusiveLock: rejects pre-existing symlink at <targetPath>.lock (existing target and dangling) fail-closed', (t) => {
+test('withExclusiveLock: rejects symlinks at .lock, targetPath, ancestor, and .lock.recover plus non-regular lockfiles fail-closed', (t) => {
   const tmp = makeTempDir('crew-lock-symlink-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -196,6 +210,35 @@ test('withExclusiveLock: rejects pre-existing symlink at <targetPath>.lock (exis
   assert.equal(fs.lstatSync(lockPath2).isSymbolicLink(), true);
   assert.equal(fs.existsSync(danglingVictim), false);
 
+  // Symlink at targetPath itself (both existing target and dangling) must fail closed before creating .lock.
+  const symTarget = path.join(tmp, 'sym-target.md');
+  fs.symlinkSync(victim, symTarget);
+  assert.throws(() => withExclusiveLock(symTarget, () => {}), /Refusing symlink/);
+  assert.equal(fs.existsSync(`${symTarget}.lock`), false);
+
+  const danglingTarget = path.join(tmp, 'dangling-target.md');
+  fs.symlinkSync(danglingVictim, danglingTarget);
+  assert.throws(() => withExclusiveLock(danglingTarget, () => {}), /Refusing symlink/);
+  assert.equal(fs.existsSync(`${danglingTarget}.lock`), false);
+  assert.equal(fs.existsSync(danglingVictim), false);
+
+  // Symlink at <targetPath>.lock.recover during stale lock recovery must fail closed without touching target.
+  const recoverTarget = path.join(tmp, 'recover-sym.md');
+  const staleLock = `${recoverTarget}.lock`;
+  const recoverSym = `${staleLock}.recover`;
+  fs.writeFileSync(
+    staleLock,
+    JSON.stringify({ pid: 999999, createdAt: Date.now() - 60000, token: 'stale-x' }) + '\n',
+    'utf8'
+  );
+  fs.symlinkSync(victim, recoverSym);
+  assert.throws(
+    () => withExclusiveLock(recoverTarget, () => {}, { staleMs: 5000, timeoutMs: 200 }),
+    /Refusing symlink/
+  );
+  assert.equal(fs.lstatSync(recoverSym).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'DO-NOT-TOUCH\n');
+
   // Symlink ancestor directory and pre-existing directory at .lock must also fail closed.
   const realSub = path.join(tmp, 'real-sub');
   fs.mkdirSync(realSub);
@@ -213,9 +256,23 @@ test('withExclusiveLock: rejects pre-existing symlink at <targetPath>.lock (exis
     /Refusing non-regular lockfile/
   );
   assert.equal(fs.lstatSync(`${target3}.lock`).isDirectory(), true);
+
+  // Pre-existing FIFO (named pipe) at .lock on POSIX must fail closed immediately without blocking.
+  if (process.platform !== 'win32') {
+    const fifoTarget = path.join(tmp, 'fifo-board.md');
+    const fifoLock = `${fifoTarget}.lock`;
+    const mkfifo = spawnSync('mkfifo', [fifoLock], { stdio: 'ignore' });
+    if (mkfifo.status === 0) {
+      assert.throws(
+        () => withExclusiveLock(fifoTarget, () => {}, { timeoutMs: 500 }),
+        /Refusing non-regular lockfile/
+      );
+      assert.equal(fs.lstatSync(fifoLock).isFIFO(), true);
+    }
+  }
 });
 
-test('withExclusiveLock: recovers expired stale .lock files (metadata age and mtime age) cleanly', (t) => {
+test('withExclusiveLock: recovers expired stale .lock and orphaned .lock.recover files cleanly (including 8-way concurrent race)', async (t) => {
   const tmp = makeTempDir('crew-lock-stale-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -242,17 +299,66 @@ test('withExclusiveLock: recovers expired stale .lock files (metadata age and mt
   assert.equal(fs.existsSync(lockPath), false);
   assert.equal(fs.existsSync(`${lockPath}.recover`), false);
 
-  // Case 2: Stale empty/corrupt lock identified via backdated mtime.
+  // Case 2: Stale empty/corrupt lock identified via backdated mtime, plus an orphaned .lock.recover > 2s old
+  // even when staleMs is the full 30000ms default.
   fs.writeFileSync(lockPath, '{truncated', 'utf8');
-  const past = new Date(Date.now() - 60000);
-  fs.utimesSync(lockPath, past, past);
+  const oldLock = new Date(Date.now() - 60000);
+  fs.utimesSync(lockPath, oldLock, oldLock);
+  const recoverPath = `${lockPath}.recover`;
+  fs.writeFileSync(recoverPath, '', 'utf8');
+  const oldRecover = new Date(Date.now() - 3500);
+  fs.utimesSync(recoverPath, oldRecover, oldRecover);
   const res2 = withExclusiveLock(target, () => 'recovered-mtime', {
-    staleMs: 5000,
+    staleMs: 30000,
     timeoutMs: 2000,
   });
   assert.equal(res2, 'recovered-mtime');
   assert.equal(fs.existsSync(lockPath), false);
-  assert.equal(fs.existsSync(`${lockPath}.recover`), false);
+  assert.equal(fs.existsSync(recoverPath), false);
+
+  // Case 3: 8 parallel workers simultaneously racing to recover the same expired stale .lock file.
+  const counterPath = path.join(tmp, 'stale-race-counter.txt');
+  fs.writeFileSync(counterPath, '0\n', 'utf8');
+  fs.writeFileSync(
+    `${counterPath}.lock`,
+    JSON.stringify({ pid: 999999, createdAt: Date.now() - 60000, token: 'dead-race-holder' }) + '\n',
+    'utf8'
+  );
+  const workerCount = 8;
+  const iters = 2;
+  const workerScript = `
+    const { withExclusiveLock, writeAtomicNoFollow, readRegularFileBounded } = require(${JSON.stringify(FS_SAFE_PATH)});
+    const target = process.env.TARGET_PATH;
+    const iters = Number(process.env.ITERS);
+    const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+    for (let i = 0; i < iters; i += 1) {
+      withExclusiveLock(target, () => {
+        const current = Number.parseInt(readRegularFileBounded(target, 1024, 'counter').trim(), 10);
+        Atomics.wait(waitBuf, 0, 0, 5);
+        writeAtomicNoFollow(target, String(current + 1) + '\\n', 'counter', 0o600);
+      }, { timeoutMs: 5000, staleMs: 5000, label: 'counter' });
+    }
+    process.stdout.write('ok\\n');
+  `;
+
+  const results = await Promise.all(
+    Array.from({ length: workerCount }, () =>
+      runNodeScript(workerScript, {
+        TARGET_PATH: counterPath,
+        ITERS: String(iters),
+      })
+    )
+  );
+  for (const res of results) {
+    assert.equal(res.exitCode, 0, `stale-race worker failed: ${res.stderr}`);
+    assert.equal(res.stdout.trim(), 'ok');
+  }
+  assert.equal(
+    Number.parseInt(fs.readFileSync(counterPath, 'utf8').trim(), 10),
+    workerCount * iters
+  );
+  assert.equal(fs.existsSync(`${counterPath}.lock`), false);
+  assert.equal(fs.existsSync(`${counterPath}.lock.recover`), false);
 });
 
 test('withExclusiveLock: does not unlink a lock stolen and re-acquired by another writer after expiry', (t) => {
@@ -329,4 +435,24 @@ test('withExclusiveLock: times out with ETIMEDOUT on active non-stale lock and v
   assert.throws(() => withExclusiveLock(target, () => {}, { staleMs: 0 }), RangeError);
   assert.throws(() => withExclusiveLock('', () => {}), /Invalid/);
   assert.throws(() => withExclusiveLock('bad\0path', () => {}), /Invalid/);
+});
+
+test('withExclusiveLock: permits locking a file directly under macOS /tmp system symlink ancestor', (t) => {
+  if (process.platform !== 'darwin') return;
+  const uniqueTarget = `/tmp/crew-fs-safe-lock-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const lockPath = `${uniqueTarget}.lock`;
+  t.after(() => {
+    fs.rmSync(uniqueTarget, { force: true });
+    fs.rmSync(lockPath, { force: true });
+    fs.rmSync(`${lockPath}.recover`, { force: true });
+  });
+
+  const out = withExclusiveLock(uniqueTarget, () => {
+    assert.equal(fs.lstatSync(lockPath).isFile(), true);
+    writeAtomicNoFollow(uniqueTarget, 'darwin-tmp-ok\n', 'tmp file', 0o600);
+    return readRegularFileBounded(uniqueTarget, 256, 'tmp file');
+  });
+
+  assert.equal(out, 'darwin-tmp-ok\n');
+  assert.equal(fs.existsSync(lockPath), false);
 });
