@@ -1004,3 +1004,466 @@ test('findingsMatchForDedupe enforces tiered location/evidence thresholds and ag
   assert.equal(merged.crossBucketCorroborated, true);
   assert.ok(merged.corroborationMultiplier > 1.5);
 });
+
+test('Run-2 regression 1: InfraSmith /Users/alice/proj/dashboard/backend/app.py:1059 + TinFoil backend/app.py:1059 merges cross-bucket and same-bucket', () => {
+  // 1a. Cross-bucket multi-wave Run-2 CORS reproducer (InfraSmith scalability + TinFoil security)
+  let w1 = '';
+  w1 = appendBoardPost(
+    w1,
+    'run2-cors-w1',
+    1,
+    'tinfoil-audit',
+    'coordinator',
+    "FINDING | severity=high | bucket=security | likelihood=high | impact=high | risk=breach | title=Wildcard CORS Origin Policy on Backend API | location=backend/app.py:1059 | evidence=Flask CORS(app, origins='*') allows arbitrary cross-origin requests on /api/* | recommendation=Restrict CORS origins to explicit allowlist"
+  );
+  let w2 = '';
+  w2 = appendBoardPost(
+    w2,
+    'run2-cors-w2',
+    1,
+    'infrasmith-audit',
+    'coordinator',
+    "FINDING | severity=medium | bucket=scalability | likelihood=medium | impact=high | risk=outage | title=Permissive Wildcard CORS Configuration in Flask App | location=/Users/alice/proj/dashboard/backend/app.py:1059 | evidence=CORS configured with origins='*' on Flask API endpoints in app.py | recommendation=Configure environment-scoped CORS origin allowlist"
+  );
+
+  const crossBucketReport = aggregateCrewReport({ boards: [w1, w2] });
+  assert.equal(crossBucketReport.rawFindingCount, 2);
+  assert.equal(crossBucketReport.deduplicatedCount, 1);
+  assert.equal(crossBucketReport.findings.length, 1);
+  assert.equal(crossBucketReport.severityCounts.corroborated, 1);
+
+  const crossFinding = crossBucketReport.findings[0];
+  assert.equal(crossFinding.corroborated, true);
+  assert.equal(crossFinding.location, 'dashboard/backend/app.py:1059');
+  assert.equal(crossFinding.sources.length, 2);
+  assert.deepEqual(crossFinding.sources.map((s) => s.displayName), ['InfraSmith', 'TinFoil']);
+  assert.equal(crossFinding.distinctBuckets, 2);
+  assert.equal(crossFinding.crossBucketCorroborated, true);
+  assert.ok(crossFinding.corroborationMultiplier > 1, `expected C_f > 1, got ${crossFinding.corroborationMultiplier}`);
+
+  // 1b. Same-bucket variants:
+  //   - InfraSmith + TinFoil both explicitly tagged `bucket=security` (merges via same-bucket 0.25 tier;
+  //     persona attribution still reflects 2 home executive domains: Scalability + Security)
+  //   - TinFoil + EdgeLord (both Security personas) at `/Users/alice/proj/dashboard/backend/app.py:1059`
+  //     and `backend/app.py:1059` (`distinctBuckets === 1`, `crossBucketCorroborated === false`)
+  let sameTagBoard = '';
+  sameTagBoard = appendBoardPost(
+    sameTagBoard,
+    'run2-cors-same-tag',
+    1,
+    'infrasmith-audit',
+    'coordinator',
+    "FINDING | severity=high | bucket=security | likelihood=high | impact=high | risk=breach | title=Permissive Wildcard CORS Configuration in Flask App | location=/Users/alice/proj/dashboard/backend/app.py:1059 | evidence=CORS configured with origins='*' on Flask API endpoints | recommendation=Restrict CORS allowlist"
+  );
+  sameTagBoard = appendBoardPost(
+    sameTagBoard,
+    'run2-cors-same-tag',
+    2,
+    'tinfoil-audit',
+    'coordinator',
+    "FINDING | severity=high | bucket=security | likelihood=high | impact=high | risk=breach | title=Wildcard CORS Origin Policy on Backend API | location=backend/app.py:1059 | evidence=Flask CORS(app, origins='*') allows arbitrary cross-origin requests | recommendation=Enforce explicit origin allowlist"
+  );
+
+  const sameTagReport = aggregateCrewReport({ boards: [sameTagBoard] });
+  assert.equal(sameTagReport.findings.length, 1);
+  assert.equal(sameTagReport.severityCounts.corroborated, 1);
+  assert.equal(sameTagReport.findings[0].sources.length, 2);
+  assert.ok(sameTagReport.findings[0].corroborationMultiplier > 1);
+
+  let samePersonaBucketBoard = '';
+  samePersonaBucketBoard = appendBoardPost(
+    samePersonaBucketBoard,
+    'run2-cors-sec-bucket',
+    1,
+    'edgelord-audit',
+    'coordinator',
+    "FINDING | severity=high | bucket=security | likelihood=high | impact=high | risk=breach | title=Permissive Wildcard CORS Configuration in Flask App | location=/Users/alice/proj/dashboard/backend/app.py:1059 | evidence=CORS configured with origins='*' on Flask API endpoints | recommendation=Restrict CORS allowlist"
+  );
+  samePersonaBucketBoard = appendBoardPost(
+    samePersonaBucketBoard,
+    'run2-cors-sec-bucket',
+    2,
+    'tinfoil-audit',
+    'coordinator',
+    "FINDING | severity=high | bucket=security | likelihood=high | impact=high | risk=breach | title=Wildcard CORS Origin Policy on Backend API | location=backend/app.py:1059 | evidence=Flask CORS(app, origins='*') allows arbitrary cross-origin requests | recommendation=Enforce explicit origin allowlist"
+  );
+
+  const sameBucketReport = aggregateCrewReport({ boards: [samePersonaBucketBoard] });
+  assert.equal(sameBucketReport.findings.length, 1);
+  assert.equal(sameBucketReport.severityCounts.corroborated, 1);
+  assert.equal(sameBucketReport.findings[0].sources.length, 2);
+  assert.equal(sameBucketReport.findings[0].distinctBuckets, 1);
+  assert.equal(sameBucketReport.findings[0].crossBucketCorroborated, false);
+  assert.ok(sameBucketReport.findings[0].corroborationMultiplier > 1);
+
+  // 1c. Disk-backed --cwd workspace where dashboard/backend/app.py exists on disk
+  const tmpProj = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-run2-cors-cwd-'));
+  try {
+    fs.mkdirSync(path.join(tmpProj, 'dashboard', 'backend'), { recursive: true });
+    fs.writeFileSync(path.join(tmpProj, 'dashboard', 'backend', 'app.py'), '# flask app\n', 'utf8');
+
+    let diskBoard = '';
+    diskBoard = appendBoardPost(
+      diskBoard,
+      'run2-cors-disk',
+      1,
+      'infrasmith-audit',
+      'coordinator',
+      `FINDING | severity=medium | bucket=scalability | risk=outage | title=Permissive CORS Config on Backend API | location=${path.join(tmpProj, 'dashboard', 'backend', 'app.py')}:1059 | evidence=CORS(app, origins='*') enabled on API | recommendation=Restrict CORS origins`
+    );
+    diskBoard = appendBoardPost(
+      diskBoard,
+      'run2-cors-disk',
+      2,
+      'tinfoil-audit',
+      'coordinator',
+      "FINDING | severity=high | bucket=security | risk=breach | title=Insecure Wildcard CORS Origin Policy | location=backend/app.py:1059 | evidence=Flask CORS(app, origins='*') allows cross-origin API access | recommendation=Restrict CORS origins"
+    );
+
+    const diskReport = aggregateCrewReport({ boards: [diskBoard], cwd: tmpProj });
+    assert.equal(diskReport.findings.length, 1);
+    assert.equal(diskReport.findings[0].location, 'dashboard/backend/app.py:1059');
+    assert.equal(diskReport.findings[0].sources.length, 2);
+    assert.ok(diskReport.findings[0].corroborationMultiplier > 1);
+  } finally {
+    fs.rmSync(tmpProj, { recursive: true, force: true });
+  }
+});
+
+test('Run-2 regression 2: line-range proximity merges overlapping/nearby ranges on app.py while keeping distant lines separate', () => {
+  // Overlapping range `dashboard/backend/app.py:1055-1065` + pinpoint `dashboard/backend/app.py:1059` merge,
+  // while `app.py:120` (distant > 15 lines from 1059) with a different title stays strictly separate.
+  let board = '';
+  board = appendBoardPost(
+    board,
+    'run2-proximity',
+    1,
+    'infrasmith-audit',
+    'coordinator',
+    "FINDING | severity=medium | bucket=scalability | risk=outage | title=Permissive CORS Configuration on Flask API | location=dashboard/backend/app.py:1055-1065 | evidence=Flask CORS(app, origins='*') allows cross-origin requests on API endpoints | recommendation=Restrict allowed origins"
+  );
+  board = appendBoardPost(
+    board,
+    'run2-proximity',
+    2,
+    'tinfoil-audit',
+    'coordinator',
+    "FINDING | severity=high | bucket=security | risk=breach | title=Wildcard CORS Origin Policy Enabled on Flask Routes | location=dashboard/backend/app.py:1059 | evidence=Flask CORS(app, origins='*') configured on API endpoints | recommendation=Use strict origin allowlist"
+  );
+  board = appendBoardPost(
+    board,
+    'run2-proximity',
+    3,
+    'edgelord-audit',
+    'coordinator',
+    'FINDING | severity=high | bucket=security | risk=breach | title=Unvalidated Sort Parameter in Metrics Query Handler | location=app.py:120 | evidence=request.args.get("sort") interpolated directly into aggregation pipeline | recommendation=Allowlist sortable field names'
+  );
+
+  const report = aggregateCrewReport({ boards: [board] });
+  assert.equal(report.rawFindingCount, 3);
+  assert.equal(report.deduplicatedCount, 1);
+  assert.equal(report.findings.length, 2);
+  assert.equal(report.severityCounts.corroborated, 1);
+
+  const corsMerged = report.findings.find((f) => f.corroborated);
+  const line120Separate = report.findings.find((f) => !f.corroborated);
+  assert.ok(corsMerged, 'expected :1055-1065 and :1059 CORS findings to merge');
+  assert.equal(corsMerged.location, 'dashboard/backend/app.py:1059');
+  assert.deepEqual(corsMerged.allLocations, [
+    'dashboard/backend/app.py:1059',
+    'dashboard/backend/app.py:1055-1065',
+  ]);
+  assert.equal(corsMerged.sources.length, 2);
+
+  assert.ok(line120Separate, 'expected app.py:120 finding with different title to stay separate');
+  assert.equal(line120Separate.location, 'dashboard/backend/app.py:120');
+  assert.equal(line120Separate.sources.length, 1);
+  assert.equal(line120Separate.sources[0].displayName, 'EdgeLord');
+
+  // Direct helper verification for `app.py:120` vs `app.py:1059`:
+  //   1) Distinct defects on distant lines do NOT merge
+  //   2) Even moderate token overlap (~0.45, which WOULD merge on `:1055-1065` vs `:1059`)
+  //      does NOT merge when separated by > 15 lines (`app.py:120` vs `app.py:1059`)
+  assert.equal(
+    findingsMatchForDedupe(
+      {
+        title: 'Missing Bearer Auth Check on Metrics Endpoint',
+        location: 'app.py:120',
+        evidence: 'metrics endpoint returns data without token verification',
+        bucket: 'security',
+      },
+      {
+        title: 'Wildcard CORS Origin Policy on API App',
+        location: 'app.py:1059',
+        evidence: "CORS(app, origins='*') reflects arbitrary Origin headers",
+        bucket: 'security',
+      }
+    ),
+    false
+  );
+  assert.equal(
+    findingsMatchForDedupe(
+      {
+        title: 'Missing Auth Token Guard on Metrics Flask Endpoint',
+        location: 'app.py:120',
+        evidence: 'Flask endpoint omits bearer auth token verification',
+        bucket: 'security',
+      },
+      {
+        title: 'Missing Auth Token Guard on Export Flask Route',
+        location: 'app.py:1059',
+        evidence: 'Flask route omits session cookie auth verification',
+        bucket: 'security',
+      }
+    ),
+    false
+  );
+});
+
+test('Run-2 regression 3: multi-agent dependency pinning (4 personas) and MongoDB client config (5 personas) merge cleanly and order-independently', () => {
+  let w1 = '';
+  w1 = appendBoardPost(
+    w1,
+    'run2-clusters-w1',
+    1,
+    'tinfoil-audit',
+    'coordinator',
+    [
+      'FINDING | severity=high | bucket=security | risk=breach | title=Supply-Chain Risk from Unpinned Python Dependencies | location=backend/requirements.txt | evidence=requirements.txt lists flask, flask-cors, and pymongo packages without pinned versions | recommendation=Pin exact versions with hashes',
+      'FINDING | severity=medium | bucket=security | risk=breach | title=Insecure MongoDB Client Connection Lacks TLS and Timeout Controls | location=backend/app.py:48:15 | evidence=MongoClient(MONGO_URI) connects without tls=True or serverSelectionTimeoutMS bounds | recommendation=Enable TLS and explicit MongoDB timeouts',
+    ].join('\n')
+  );
+  w1 = appendBoardPost(
+    w1,
+    'run2-clusters-w1',
+    2,
+    'redline-audit',
+    'coordinator',
+    'FINDING | severity=medium | bucket=security | risk=compliance | title=Unpinned Third-Party Package Versions Block SBOM Audit | location=dashboard/backend/requirements.txt:1-12 | evidence=requirements.txt leaves flask, flask-cors, and pymongo dependencies without version pins | recommendation=Lock dependency versions for deterministic license compliance'
+  );
+  w1 = appendBoardPost(
+    w1,
+    'run2-clusters-w1',
+    3,
+    'neckbeard-audit',
+    'coordinator',
+    [
+      'FINDING | severity=medium | bucket=scalability | risk=outage | title=Non-Deterministic Builds from Unpinned Python Packages | location=./dashboard/backend/requirements.txt | evidence=Backend requirements.txt leaves flask, flask-cors, and pymongo dependency versions unpinned | recommendation=Pin requirements.txt with pip-compile',
+      'FINDING | severity=high | bucket=scalability | risk=outage | title=Unbounded MongoDB Connection Pool and Missing Socket Timeouts | location=dashboard/backend/app.py:45-55 | evidence=pymongo.MongoClient(MONGO_URI) uses default blocking timeout without maxPoolSize cap | recommendation=Set maxPoolSize and serverSelectionTimeoutMS=5000',
+    ].join('\n')
+  );
+
+  let w2 = '';
+  w2 = appendBoardPost(
+    w2,
+    'run2-clusters-w2',
+    1,
+    'infrasmith-audit',
+    'coordinator',
+    [
+      'FINDING | severity=medium | bucket=scalability | risk=outage | title=Floating Python Dependency Versions in requirements.txt | location=/Users/alice/proj/dashboard/backend/requirements.txt:1-8 | evidence=flask, flask-cors, and pymongo packages lack exact version pins in requirements.txt | recommendation=Pin exact dependency versions',
+      'FINDING | severity=high | bucket=scalability | risk=outage | title=MongoClient Initialized Without Server Selection Timeout | location=/Users/alice/proj/dashboard/backend/app.py:48 | evidence=MongoClient(MONGO_URI) omits serverSelectionTimeoutMS and connectTimeoutMS | recommendation=Configure bounded MongoDB timeouts',
+    ].join('\n')
+  );
+  w2 = appendBoardPost(
+    w2,
+    'run2-clusters-w2',
+    2,
+    'propellerhead-audit',
+    'coordinator',
+    'FINDING | severity=medium | bucket=scalability | risk=outage | title=Global Synchronous MongoDB Client Couples Startup to DB Availability | location=backend/app.py:47-50 | evidence=Module-level MongoClient(MONGO_URI) initialization lacks timeout and retry resilience | recommendation=Lazy-initialize MongoClient with bounded timeout'
+  );
+  w2 = appendBoardPost(
+    w2,
+    'run2-clusters-w2',
+    3,
+    'measureup-audit',
+    'coordinator',
+    'FINDING | severity=medium | bucket=scalability | risk=outage | title=MongoClient Connection Lacks Timeout Instrumentation and Health Probes | location=dashboard/backend/app.py#L45-L53 | evidence=MongoClient(MONGO_URI) has no serverSelectionTimeoutMS or connection failure metrics | recommendation=Instrument MongoDB client timeouts and failure counters'
+  );
+
+  const forward = aggregateCrewReport({ boards: [w1, w2] });
+  const reverse = aggregateCrewReport({ boards: [w2, w1] });
+
+  for (const report of [forward, reverse]) {
+    assert.equal(report.rawFindingCount, 9);
+    assert.equal(report.findings.length, 2);
+    assert.equal(report.deduplicatedCount, 7);
+    assert.equal(report.severityCounts.corroborated, 2);
+
+    const mongoFinding = report.findings.find((f) => f.location.startsWith('dashboard/backend/app.py'));
+    const depsFinding = report.findings.find((f) => f.location.startsWith('dashboard/backend/requirements.txt'));
+
+    assert.ok(mongoFinding, 'expected merged 5-persona MongoDB client config finding');
+    assert.equal(mongoFinding.location, 'dashboard/backend/app.py:48');
+    assert.equal(mongoFinding.sources.length, 5);
+    assert.deepEqual(
+      mongoFinding.sources.map((s) => s.displayName),
+      ['InfraSmith', 'MeasureUp', 'NeckBeard', 'PropellerHead', 'TinFoil']
+    );
+    assert.equal(mongoFinding.distinctBuckets, 2);
+    assert.equal(mongoFinding.crossBucketCorroborated, true);
+    assert.ok(mongoFinding.corroborationMultiplier > 1.7);
+
+    assert.ok(depsFinding, 'expected merged 4-persona dependency pinning finding');
+    assert.equal(depsFinding.location, 'dashboard/backend/requirements.txt:1-8');
+    assert.equal(depsFinding.sources.length, 4);
+    assert.deepEqual(
+      depsFinding.sources.map((s) => s.displayName),
+      ['InfraSmith', 'NeckBeard', 'RedLine', 'TinFoil']
+    );
+    assert.equal(depsFinding.distinctBuckets, 2);
+    assert.equal(depsFinding.crossBucketCorroborated, true);
+    assert.ok(depsFinding.corroborationMultiplier > 1.6);
+  }
+});
+
+test('Run-2 regression 4: monorepo ambiguity guard prevents svc-a/backend/app.py:10 and svc-b/backend/app.py:10 from false-merging even with ambiguous backend/app.py:10', () => {
+  const tmpMonorepo = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-monorepo-dedupe-'));
+  try {
+    fs.mkdirSync(path.join(tmpMonorepo, 'svc-a', 'backend'), { recursive: true });
+    fs.mkdirSync(path.join(tmpMonorepo, 'svc-b', 'backend'), { recursive: true });
+    fs.writeFileSync(path.join(tmpMonorepo, 'svc-a', 'backend', 'app.py'), '# svc-a\n', 'utf8');
+    fs.writeFileSync(path.join(tmpMonorepo, 'svc-b', 'backend', 'app.py'), '# svc-b\n', 'utf8');
+
+    const diskIndex = buildRepoFileIndex({ cwd: tmpMonorepo });
+    const ctx = { cwd: tmpMonorepo, repoFileIndex: diskIndex };
+
+    const findingSvcA = {
+      title: 'Wildcard CORS Origin Policy Enabled',
+      location: 'svc-a/backend/app.py:10',
+      evidence: "CORS(app, origins='*') allows arbitrary origins",
+      bucket: 'security',
+    };
+    const findingSvcB = {
+      title: 'Wildcard CORS Origin Policy Enabled',
+      location: 'svc-b/backend/app.py:10',
+      evidence: "CORS(app, origins='*') allows arbitrary origins",
+      bucket: 'security',
+    };
+    const findingAmbig = {
+      title: 'Wildcard CORS Origin Policy Enabled',
+      location: 'backend/app.py:10',
+      evidence: "CORS(app, origins='*') allows arbitrary origins",
+      bucket: 'security',
+    };
+
+    // Even with identical titles and identical evidence, distinct monorepo services and ambiguous suffixes NEVER merge
+    assert.equal(findingsMatchForDedupe(findingSvcA, findingSvcB, ctx), false);
+    assert.equal(findingsMatchForDedupe(findingSvcA, findingAmbig, ctx), false);
+    assert.equal(findingsMatchForDedupe(findingSvcB, findingAmbig, ctx), false);
+
+    // End-to-end board aggregation: unambiguous svc-a absolute + relative merge (2 sources),
+    // while svc-b and ambiguous backend/app.py:10 remain separate (neither false-merging nor bridging)
+    let board = '';
+    board = appendBoardPost(
+      board,
+      'monorepo-audit',
+      1,
+      'tinfoil-audit',
+      'coordinator',
+      `FINDING | severity=high | bucket=security | risk=breach | title=Wildcard CORS Origin Policy Enabled | location=${path.join(tmpMonorepo, 'svc-a', 'backend', 'app.py')}:10 | evidence=CORS(app, origins='*') on svc-a | recommendation=Restrict origins`
+    );
+    board = appendBoardPost(
+      board,
+      'monorepo-audit',
+      2,
+      'edgelord-audit',
+      'coordinator',
+      "FINDING | severity=high | bucket=security | risk=breach | title=Wildcard CORS Origin Policy Enabled | location=svc-a/backend/app.py:10 | evidence=CORS(app, origins='*') reflected on svc-a API | recommendation=Restrict origins"
+    );
+    board = appendBoardPost(
+      board,
+      'monorepo-audit',
+      3,
+      'infrasmith-audit',
+      'coordinator',
+      "FINDING | severity=high | bucket=scalability | risk=outage | title=Wildcard CORS Origin Policy Enabled | location=svc-b/backend/app.py:10 | evidence=CORS(app, origins='*') on svc-b | recommendation=Restrict origins"
+    );
+    board = appendBoardPost(
+      board,
+      'monorepo-audit',
+      4,
+      'neckbeard-audit',
+      'coordinator',
+      "FINDING | severity=medium | bucket=scalability | risk=outage | title=Wildcard CORS Origin Policy Enabled | location=backend/app.py:10 | evidence=CORS(app, origins='*') on backend | recommendation=Restrict origins"
+    );
+
+    for (const report of [
+      aggregateCrewReport({ boards: [board], cwd: tmpMonorepo }),
+      // Also verify pure board-inferred virtual index (without disk scan) enforces the exact same monorepo guard
+      aggregateCrewReport({
+        boards: [board.replace(path.join(tmpMonorepo, 'svc-a', 'backend', 'app.py'), '/Users/alice/monorepo/svc-a/backend/app.py')],
+        scanDisk: false,
+      }),
+    ]) {
+      assert.equal(report.findings.length, 3);
+      assert.equal(report.deduplicatedCount, 1);
+      assert.equal(report.severityCounts.corroborated, 1);
+
+      const byLoc = Object.fromEntries(report.findings.map((f) => [f.location, f]));
+      assert.deepEqual(byLoc['svc-a/backend/app.py:10'].sources.map((s) => s.displayName), ['EdgeLord', 'TinFoil']);
+      assert.deepEqual(byLoc['svc-b/backend/app.py:10'].sources.map((s) => s.displayName), ['InfraSmith']);
+      assert.deepEqual(byLoc['backend/app.py:10'].sources.map((s) => s.displayName), ['NeckBeard']);
+    }
+  } finally {
+    fs.rmSync(tmpMonorepo, { recursive: true, force: true });
+  }
+});
+
+test('Run-2 regression 5: adversarial 10,000-char malformed location strings complete in < 20 ms with zero exceptions across dedupe pipeline', () => {
+  const { performance } = require('node:perf_hooks');
+
+  const repoFileIndex = buildRepoFileIndex({
+    scanDisk: false,
+    observedLocations: [
+      '/Users/alice/proj/dashboard/backend/app.py:1059',
+      'svc-a/backend/app.py:10',
+      'svc-b/backend/app.py:10',
+    ],
+  });
+  const ctx = { cwd: '/Users/alice/proj', repoFileIndex };
+  const baselineFinding = {
+    title: 'Wildcard CORS Origin Policy',
+    location: 'dashboard/backend/app.py:1059',
+    evidence: "CORS(app, origins='*')",
+    bucket: 'security',
+  };
+
+  const adversarialLocations = [
+    ':'.repeat(10000),
+    '-'.repeat(10000),
+    ':-'.repeat(5000),
+    ':10-20'.repeat(1667),
+    '#L940-L1140'.repeat(910),
+    ' (lines 1-2)'.repeat(834),
+    '/Users/alice/' + 'a/'.repeat(4990) + 'app.py:1059:12',
+    '../'.repeat(3333) + 'etc/passwd:1-999999999',
+    'app.py:' + '9'.repeat(9993),
+    '`' + '\\'.repeat(9998) + '`',
+  ];
+
+  // Warm JIT once on a trivial benign string so measurement reflects algorithmic runtime rather than first-call V8 parse
+  parseAndNormalizeLocation('dashboard/backend/app.py:1', ctx);
+
+  const t0 = performance.now();
+  for (const loc of adversarialLocations) {
+    assert.ok(loc.length >= 10000, `expected adversarial payload >= 10000 chars, got ${loc.length}`);
+    const parsed = parseAndNormalizeLocation(loc, ctx);
+    assert.equal(typeof parsed.normPath, 'string');
+    assert.equal(typeof parsed.isGeneric, 'boolean');
+    const locMatch = locationsMatchForDedupe(parsed, parseAndNormalizeLocation('dashboard/backend/app.py:1059', ctx));
+    assert.equal(typeof locMatch.matched, 'boolean');
+    const matched = findingsMatchForDedupe(
+      { title: 'Wildcard CORS Policy', location: loc, evidence: "origins='*'", bucket: 'scalability' },
+      baselineFinding,
+      ctx
+    );
+    assert.equal(typeof matched, 'boolean');
+  }
+  const elapsedMs = performance.now() - t0;
+  assert.ok(
+    elapsedMs < 20,
+    `expected 10x 10,000-char adversarial location normalization + dedupe in < 20ms, took ${elapsedMs.toFixed(2)}ms`
+  );
+});
