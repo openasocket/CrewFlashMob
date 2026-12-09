@@ -28,7 +28,7 @@
   <img src="https://img.shields.io/badge/board-Idempotent%20Monotonic%20board.md-9A3412?style=flat-square&labelColor=F4EFE6&color=9A3412" alt="Idempotent Monotonic board.md">
   <img src="https://img.shields.io/badge/antigravity-1%C3%97%20Skills--Only%20Quota%20Guard-C84B31?style=flat-square&labelColor=F4EFE6&color=C84B31" alt="1x Skills-Only Quota Guard">
   <img src="https://img.shields.io/badge/harnesses-9%20Harnesses%20%C2%B7%20Zero%20Deps-B45309?style=flat-square&labelColor=F4EFE6&color=B45309" alt="9 Harnesses, Zero Dependencies">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.4.1%20%C2%B7%20AGPL--3.0-1F7A53?style=flat-square&labelColor=F4EFE6&color=1F7A53" alt="v0.4.1 AGPL-3.0-only"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.6.0%20%C2%B7%20AGPL--3.0-1F7A53?style=flat-square&labelColor=F4EFE6&color=1F7A53" alt="v0.6.0 AGPL-3.0-only"></a>
 </p>
 
 <p align="center">
@@ -169,6 +169,18 @@ crew-flashmob telemetry summary --json
 crew-flashmob telemetry recommend --json
 crew-flashmob telemetry export --out ./wave-telemetry-export.json --json
 crew-flashmob doctor --json
+
+# 7. Full-Crew read-only audit plan (sharded + .neckbeard.json trust-boundary priority),
+#    evidence-aware report aggregation, and --baseline 4-way regression delta (<= 8 KiB --json):
+crew-flashmob audit-plan --target src,lib --cwd . --max-shard-kb 96 --json > audit-plan.json
+crew-flashmob board audit --file .crew/flashmob/full-crew-audit-w1/board.md --plan audit-plan.json --json
+crew-flashmob report --boards .crew/flashmob/full-crew-audit-w1/board.md,.crew/flashmob/full-crew-audit-w2/board.md \
+  --target src,lib --cwd . --out audit-report.md --html audit-report.html --assets-dir audit-charts --json
+
+# Follow-up Run-2 re-audit with blind discovery + isolated @baseline-verifier 4-way delta:
+crew-flashmob audit-plan --target src,lib --cwd . --baseline prior-report.json --json > audit-run2-plan.json
+crew-flashmob report --boards .crew/flashmob/full-crew-audit-w1/board.md,.crew/flashmob/full-crew-audit-w2/board.md \
+  --target src,lib --cwd . --baseline prior-report.json --out audit-run2.md --html audit-run2.html --json
 ```
 
 ## Upgraded Local Engines, Auditors & Shared Crew Bridges
@@ -177,19 +189,30 @@ CrewFlashMob remains **zero-dependency** and **standby-light** — every capabil
 
 | Capability | Module / CLI | What It Does |
 | :--- | :--- | :--- |
+| **Direct-`Read` `skillPath` Standby Loader** | [`lib/crew-infra.js`](lib/crew-infra.js), [`lib/flashmob.js`](lib/flashmob.js) · `plan`, `audit-plan` | Resolves installed `SKILL.md` paths on disk (`lstatSync` symlink-safe across Claude Code, Antigravity, Codex, Cursor, Grok, Gemini, Copilot, Pi, and OpenCode) and emits `member.skillPath` direct file-`Read` briefs (never the `Skill` tool on `disable-model-invocation: true` standby skills) for 0-byte idle prompt overhead. |
 | **Semantic Slice-Conflict Detector** | [`lib/semantic-overlap.js`](lib/semantic-overlap.js) · `plan --semantic-check`, `semantic-check` | Consumes `rustygraphify-out/graph.json` (when present) or a built-in zero-dependency JS/TS/Rust/Python import/export parser to warn on cross-slice coupling before spawning writers (`<= 8 KiB`). Core `plan --json` stays parity-locked when omitted. |
 | **Post-Wave Diff Ownership Auditor** | [`lib/slice-audit.js`](lib/slice-audit.js) · `verify-diff` | Verifies Gate 1 (every writer edited only declared `owns[]` and never `mustNotTouch[]`) and Gate 2 (read-only verifiers/lanes modified zero files) against git diffs (`<= 8 KiB`). |
-| **Deterministic 3-Gate Board Auditor** | [`lib/board-audit.js`](lib/board-audit.js) · `board audit` | Audits Gate 1 (disjoint ownership), Gate 2 (1:4 read-only verifiers posted after checked workers, `<= 3` review rounds), and Gate 3 (closed-marker monotonic `1..200` board, zero spoofed handles); exits `0` when ready to land. |
+| **Deterministic 3-Gate Board Auditor** | [`lib/board-audit.js`](lib/board-audit.js) · `board audit` | Audits Gate 1 (disjoint writer ownership, honoring explicit `writes: false` and `"You inspect (read-only):"` audit plans across single/multi-wave `audit-plan` boards while failing closed on overlapping writers), Gate 2 (1:4 read-only verifiers posted after checked workers, `<= 3` review rounds), and Gate 3 (closed-marker monotonic `1..200` board, zero spoofed handles); exits `0` when ready to land. |
+| **Target Sharder & `COVERAGE` Gate** | [`lib/audit-coverage.js`](lib/audit-coverage.js) · `audit-plan`, `report` | Scans audit targets (`<= 5,000` files, symlink-safe), prioritizes `.neckbeard.json` trust-boundary files (`requiredFullRead: true`), shards large files (`> 64 KiB`) into contiguous 1-based line ranges (`--max-shard-kb 96`), aggregates `COVERAGE` line-interval unions, and gates shallow runs (`< 50%` byte coverage or unread trust boundaries) as `PROVISIONAL (LOW COVERAGE)`. |
+| **Evidence-Aware Dedupe & `--baseline` Delta** | [`lib/report-aggregate.js`](lib/report-aggregate.js), [`lib/report-visuals.js`](lib/report-visuals.js) · `audit-plan --baseline`, `report --baseline` | Merges cross-agent corroboration via monorepo-safe path normalization, `<= 15`-line interval proximity, and `title + evidence` Jaccard similarity, and runs blind Run-2 re-audits with an isolated read-only `baseline-verifier` slice (`BASELINE_CHECK`) emitting a 4-way **Persisting / Fixed / New / Not Rechecked** (`fileWasCoveredInRun2`) delta across JSON (`<= 8 KiB`), Markdown, HTML, and SVG reports. |
 | **Local SQLite Wave Telemetry** | [`lib/wave-telemetry.js`](lib/wave-telemetry.js) · `telemetry record\|summary\|recommend\|export` | Stores opt-in wave metrics in `.local/wave-telemetry.sqlite` (`0o600`, `node:sqlite` or `sqlite3` fallback) to track latency, retries, rejection rates, token burn, optimal slice sizing, and cross-family reviewer pairings. |
 | **Opt-In Local CLI Tool Installer** | [`scripts/install-tools.js`](scripts/install-tools.js) · `npm run tools:check` / `install:tools` | Cross-platform installer for optional local CLIs (`rustygraphify`, `sloptimize`/`st`, `jq`, `sqlite3`) with `--check`, `--dry-run`, `--json`, `shell: false`, scrubbed child env, and zero `curl \| sh` pipes. |
 | **Readiness & 1× Drift Doctor** | [`lib/crew-infra.js`](lib/crew-infra.js) · `crew-flashmob doctor --json` | Local zero-network check for Antigravity `1×` skills-only cleanliness, optional local CLIs, `rustygraphify-out/graph.json` freshness, `.local/wave-telemetry.sqlite`, and offline dataset status (`<= 8 KiB`). |
 | **Offline Datasets, Foundry & MCP Fencing** | [`lib/crew-infra.js`](lib/crew-infra.js) · [`crew-persona.json`](crew-persona.json) | Reads `$CREW_CONFIG_DIR/datasets/` (e.g., `litellm-model-pricing`) offline with SHA-256 verification and local fallback, probes optional `crew` Foundry builtins on demand, enforces `INV-16` env-var-only read-only MCP fencing (`<untrusted_external_human_data>`), and advertises repo-contained `"tooling"` metadata in `crew-persona.json`. |
 
+### Full-Crew Read-Only Audit, Coverage Gating & Baseline Regression Workflow
+
+1. **Zero-Bloat Standby Persona Loading (`skillPath` Direct-`Read`):** Standby Crew persona skills keep `disable-model-invocation: true` so idle sessions pay `0` prompt bytes across Claude Code, Antigravity, Codex, Cursor, and Grok. `crew-flashmob plan` and `audit-plan` resolve installed `SKILL.md` paths via `resolvePersonaSkillPaths` and instruct every worker and verifier to load its persona methodology directly with the file `Read` tool on `member.skillPath` (never invoking the `Skill` tool on standby skills, and never injecting soft tool-call caps in place of explicit file/line coverage floors).
+2. **Read-Only `writes: false` Audit Semantics in `board audit`:** Every planned worker explicitly carries boolean `writes` and `"You inspect (read-only):"` scope headers when `writes: false`. `crew-flashmob board audit` honors `writes: false` across single-wave and multi-wave `audit-plan --json` boards so 10–15 specialists (including writer-capable personas such as `neckbeard`, `hipster`, `infrasmith`, `propellerhead`, `measureup`, `userchamp`, and `cipherpunk`) can audit shared targets with `disjointOwnership: PASS`, while overlapping `writes: true` slices still fail closed.
+3. **Normalized Path, Line-Interval & Evidence-Aware Deduplication:** `crew-flashmob report` normalizes cross-agent finding locations in O(N) (`--cwd` and workspace prefix stripping, unambiguous monorepo-safe `repoFileIndex` suffix resolution, and fail-closed `../` handling) and merges corroborated findings across 4 tiers combining line proximity (`<= 15` lines) with `title` and `title + evidence` token Jaccard similarity.
+4. **Target Size Sharding, `.neckbeard.json` Priority & `PROVISIONAL (LOW COVERAGE)` Gate:** `audit-plan --cwd <dir> [--max-shard-kb 96] [--no-shard]` scans target trees, prioritizes `.neckbeard.json` trust-boundary files (`requiredFullRead: true`), splits files `> 64 KiB` into balanced 1-based line-range shards, and requires structured `COVERAGE | file=<repo-rel-path> | lines=<start-end|all> | mode=full|grep|skipped | reason=<optional>` records. `report` computes per-file line-interval unions (plus legacy `NOT CHECKED` sections) and marks overall readiness `PROVISIONAL (LOW COVERAGE)` whenever `byteCoveragePct < 50` or any trust-boundary file is unread.
+5. **Blind `--baseline` Re-Verification & 4-Way Delta:** Passing `--baseline <prior-report.json|prior-board.md,...>` to `audit-plan` keeps all discovery personas 100% blind to prior findings (zero anchoring bias) while adding one isolated read-only `baseline-verifier` slice emitting `BASELINE_CHECK | id=<BASE-###> | status=persisting|fixed|unable_to_verify | location=<path:lines> | evidence=<proof>` lines. `report --baseline` classifies every item into **Persisting**, **Fixed** (substantive `evidence` required and not re-reported), **New**, or **Not Rechecked** (annotated with `fileWasCoveredInRun2: true|false` so skipped files are flagged as coverage gaps rather than silent fixes).
+
 ### Standby Context-Cost Guardrails (Hard Invariants)
 
-Automated tests in [`test/context-budget-guardrails.test.js`](test/context-budget-guardrails.test.js) and [`test/assets-manifest.test.js`](test/assets-manifest.test.js) enforce:
+Automated tests in [`test/context-budget-guardrails.test.js`](test/context-budget-guardrails.test.js), [`test/cross-repo-contracts.test.js`](test/cross-repo-contracts.test.js), [`test/assets-manifest.test.js`](test/assets-manifest.test.js), and [`test/audit-coverage-redteam.test.js`](test/audit-coverage-redteam.test.js) enforce:
 
-- Every [`skills/*/SKILL.md`](skills/crew-flashmob/SKILL.md) keeps single-line `description <= 140` UTF-8 bytes, `disable-model-invocation: true`, size `<= 24 KiB` with zero inline datasets, and sibling `agents/openai.yaml` (`policy.allow_implicit_invocation: false`).
+- Every [`skills/*/SKILL.md`](skills/crew-flashmob/SKILL.md) keeps single-line `description <= 140` UTF-8 bytes, `disable-model-invocation: true`, size `<= 24 KiB` with zero inline datasets, sibling `agents/openai.yaml` (`policy.allow_implicit_invocation: false`), direct file-`Read` `skillPath` worker instructions, and an explicit ban on arbitrary tool-call caps in favor of coverage floors.
 - [`AGENTS.md`](AGENTS.md) and [`rules/AGENTS.md`](rules/AGENTS.md) remain `<= 24 KiB`, with `rules/AGENTS.md` byte-identical to [`scripts/antigravity-mode.js`](scripts/antigravity-mode.js).
 - Zero standby hook bytes on ordinary prompts, `<= 8 KiB` default JSON caps across all engines and `doctor`, 11-manifest version lockstep, and zero `shell: true` / `curl | sh` patterns across `lib/`, `bin/`, and `scripts/install-tools.js`. See [`SPEC.md`](SPEC.md) for the full contract.
 
