@@ -22,6 +22,7 @@ const {
   buildRepoFileIndex,
   parseAndNormalizeLocation,
   locationsMatchForDedupe,
+  findingsMatchForDedupe,
   aggregateCrewReport,
   capAggregateReport,
 } = require('../lib/report-aggregate');
@@ -863,4 +864,143 @@ test('parseAndNormalizeLocation and locationsMatchForDedupe normalize paths, par
   }
   const dt = performance.now() - t0;
   assert.ok(dt < 20, `expected adversarial location parsing < 20ms, took ${dt.toFixed(2)}ms`);
+});
+
+test('findingsMatchForDedupe enforces tiered location/evidence thresholds and aggregateCrewReport retains canonical location, allLocations, and sourceHandles', () => {
+  const repoFileIndex = buildRepoFileIndex({
+    scanDisk: false,
+    observedLocations: [
+      '/Users/alice/proj/dashboard/backend/app.py:1059',
+      'dashboard/backend/requirements.txt',
+    ],
+  });
+  const ctx = { repoFileIndex };
+
+  // Tier 1: Exact normalized title match merges across whitespace/case differences
+  assert.equal(
+    findingsMatchForDedupe(
+      { title: '  Wildcard   CORS   Origin Policy ', location: 'repository', bucket: 'security' },
+      { title: 'wildcard cors origin policy', location: 'dashboard/backend/app.py:1059', bucket: 'scalability' },
+      ctx
+    ),
+    true
+  );
+
+  // Tier 2 (`line_overlap`): same-bucket >= 0.25, cross-bucket >= 0.30, using title + evidence + domain synonyms
+  const corsInfra = {
+    title: 'Permissive CORS Config on Backend API',
+    location: '/Users/alice/proj/dashboard/backend/app.py:1055-1065',
+    evidence: "CORS(app, origins='*') allows cross-origin requests",
+    bucket: 'scalability',
+  };
+  const corsSec = {
+    title: 'Insecure Wildcard CORS Policy',
+    location: 'backend/app.py:1059',
+    evidence: "Flask CORS configured with origins='*' on API endpoints",
+    bucket: 'security',
+  };
+  assert.equal(findingsMatchForDedupe(corsInfra, corsSec, ctx), true);
+
+  // Unrelated bug on overlapping lines does NOT merge (sim << 0.25)
+  const debugModeSameLine = {
+    title: 'Flask Debug Mode Enabled in Production',
+    location: 'backend/app.py:1060',
+    evidence: 'app.run(debug=True) exposes interactive Werkzeug debugger',
+    bucket: 'scalability',
+  };
+  assert.equal(findingsMatchForDedupe(corsInfra, debugModeSameLine, ctx), false);
+
+  // Tier 3 (`same_file`, file-only vs line or file-only vs file-only): same-bucket >= 0.35, cross-bucket >= 0.45
+  const depsScale = {
+    title: 'Unpinned Python Package Dependencies in requirements.txt',
+    location: 'dashboard/backend/requirements.txt',
+    evidence: 'flask and pymongo packages omit exact version pins',
+    bucket: 'scalability',
+  };
+  const depsSec = {
+    title: 'Unpinned Dependency Versions in Python requirements.txt',
+    location: 'requirements.txt:1-12',
+    evidence: 'pymongo and flask dependencies lack exact pinned package versions',
+    bucket: 'security',
+  };
+  assert.equal(findingsMatchForDedupe(depsScale, depsSec, ctx), true);
+
+  // Low-overlap same_file cross-bucket (< 0.45) stays separate
+  const unrelatedReqsSec = {
+    title: 'Deprecated Cryptography Wheel Source URL',
+    location: 'requirements.txt',
+    evidence: 'extra-index-url uses plain HTTP mirror',
+    bucket: 'security',
+  };
+  assert.equal(findingsMatchForDedupe(depsScale, unrelatedReqsSec, ctx), false);
+
+  // Tier 4 (`same_file_distant_lines` or generic/different file): strict >= 0.72 same-bucket ONLY
+  const distantLineA = {
+    title: 'Missing Auth Token Check on Admin Route',
+    location: 'dashboard/backend/app.py:120',
+    evidence: 'admin export endpoint skips bearer token verification',
+    bucket: 'security',
+  };
+  const distantLineB = {
+    title: 'Missing Auth Token Check on Webhook Billing Handler',
+    location: 'dashboard/backend/app.py:1059',
+    evidence: 'stripe webhook callback omits signature header validation',
+    bucket: 'security',
+  };
+  assert.equal(findingsMatchForDedupe(distantLineA, distantLineB, ctx), false);
+
+  // Even >= 0.72 title similarity does NOT merge cross-bucket when lines are distant (> 15 lines apart)
+  const highSimDistantCrossBucket = {
+    title: 'Missing Auth Token Check on Admin Route Handler',
+    location: 'dashboard/backend/app.py:1059',
+    evidence: 'admin export endpoint skips bearer token verification',
+    bucket: 'scalability',
+  };
+  assert.equal(findingsMatchForDedupe(distantLineA, highSimDistantCrossBucket, ctx), false);
+
+  // Merged report retains most specific canonical location, allLocations, sourceHandles, distinctBuckets, and corroborationMultiplier
+  let board = '';
+  board = appendBoardPost(
+    board,
+    'dedupe-merge-check',
+    1,
+    'infrasmith-audit',
+    'coordinator',
+    "FINDING | severity=medium | bucket=scalability | likelihood=medium | impact=high | risk=outage | title=Permissive CORS Config on Backend API | location=/Users/alice/proj/dashboard/backend/app.py:1055-1065 | evidence=CORS(app, origins='*') allows cross-origin requests | recommendation=Restrict origins allowlist"
+  );
+  board = appendBoardPost(
+    board,
+    'dedupe-merge-check',
+    2,
+    'tinfoil-audit',
+    'coordinator',
+    "FINDING | severity=high | bucket=security | likelihood=high | impact=high | risk=breach | title=Insecure Wildcard CORS Policy | location=backend/app.py:1059 | evidence=Flask CORS configured with origins='*' on API endpoints | recommendation=Enforce explicit origin allowlist"
+  );
+  board = appendBoardPost(
+    board,
+    'dedupe-merge-check',
+    3,
+    'edgelord-audit',
+    'coordinator',
+    'FINDING | severity=high | bucket=security | likelihood=high | impact=critical | risk=breach | title=Wildcard CORS Origin Policy Exposure | location=dashboard/backend/app.py | evidence=Arbitrary Origin reflected by Flask CORS wildcard policy | recommendation=Remove wildcard CORS origin'
+  );
+
+  const report = aggregateCrewReport({ boards: [board] });
+  assert.equal(report.rawFindingCount, 3);
+  assert.equal(report.findings.length, 1);
+  assert.equal(report.severityCounts.corroborated, 1);
+
+  const merged = report.findings[0];
+  // Pinpoint `:1059` (span 0) preferred over `:1055-1065` (span 10) and file-only
+  assert.equal(merged.location, 'dashboard/backend/app.py:1059');
+  assert.deepEqual(merged.allLocations, [
+    'dashboard/backend/app.py:1059',
+    'dashboard/backend/app.py',
+    'dashboard/backend/app.py:1055-1065',
+  ]);
+  assert.deepEqual(merged.sourceHandles, ['edgelord-audit', 'infrasmith-audit', 'tinfoil-audit']);
+  assert.equal(merged.sources.length, 3);
+  assert.equal(merged.distinctBuckets, 2);
+  assert.equal(merged.crossBucketCorroborated, true);
+  assert.ok(merged.corroborationMultiplier > 1.5);
 });
