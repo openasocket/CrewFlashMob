@@ -33,6 +33,7 @@ const fs = require('fs');
 const path = require('path');
 const {
   OFFICIAL_HANDLES,
+  FlashmobError,
   planFlashmob,
   parseBoard,
   appendBoardPost,
@@ -53,6 +54,7 @@ const {
   assertNoAncestorSymlinks,
   readRegularFileBounded,
   writeAtomicNoFollow,
+  withExclusiveLock,
   getHomeDir,
   resolveCrewConfigDir,
 } = require('../lib/fs-safe');
@@ -1115,20 +1117,52 @@ function runCli(argv, io = {}) {
       if (!from) throw new Error('Missing required --from <handle>');
       if (!to) throw new Error('Missing required --to <handle>');
 
-      assertNoAncestorSymlinks(file, 'board file');
-      const resolvedFile = path.resolve(file);
-      const existingStat = assertNotSymlinkIfExists(resolvedFile, 'board file');
-      const existing = existingStat
-        ? readRegularFileBounded(resolvedFile, MAX_BOARD_BYTES, 'board file')
-        : '';
+      // Fail closed on symlink/non-regular/oversized targets before reading stdin or acquiring lock.
+      const preStat = assertNoAncestorSymlinks(file, 'board file');
+      if (preStat) {
+        if (!preStat.isFile()) {
+          throw new Error(`Invalid board file: must be a regular file (${file})`);
+        }
+        if (preStat.size > MAX_BOARD_BYTES) {
+          throw new Error(
+            `Invalid board file: size ${preStat.size} bytes exceeds ${MAX_BOARD_BYTES} byte limit (${file})`
+          );
+        }
+      }
 
+      // Read stdin before acquiring the exclusive file lock so slow pipes never stall concurrent writers.
       let body = flags.get('--body');
       if (body === undefined) body = readStdin();
-      const updated = appendBoardPost(existing, flashmob, number, from, to, body);
-      if (Buffer.byteLength(updated, 'utf8') > MAX_BOARD_BYTES) {
-        throw new Error(`Invalid board file: updated content exceeds ${MAX_BOARD_BYTES} byte limit (${file})`);
+      if (typeof body !== 'string') {
+        throw new Error('Invalid board post body: expected UTF-8 string');
       }
-      writeAtomicNoFollow(resolvedFile, updated, 'board file', 0o600);
+
+      withExclusiveLock(
+        file,
+        () => {
+          const existingStat = assertNoAncestorSymlinks(file, 'board file');
+          let existing = '';
+          if (existingStat) {
+            if (!existingStat.isFile()) {
+              throw new Error(`Invalid board file: must be a regular file (${file})`);
+            }
+            if (existingStat.size > MAX_BOARD_BYTES) {
+              throw new Error(
+                `Invalid board file: size ${existingStat.size} bytes exceeds ${MAX_BOARD_BYTES} byte limit (${file})`
+              );
+            }
+            existing = readRegularFileBounded(file, MAX_BOARD_BYTES, 'board file');
+          }
+          const updated = appendBoardPost(existing, flashmob, number, from, to, body);
+          if (Buffer.byteLength(updated, 'utf8') > MAX_BOARD_BYTES) {
+            throw new Error(
+              `Invalid board file: updated content exceeds ${MAX_BOARD_BYTES} byte limit (${file})`
+            );
+          }
+          writeAtomicNoFollow(file, updated, 'board file', 0o600);
+        },
+        { label: 'board file' }
+      );
       const result = { ok: true, file, flashmob, number, from, to };
       return {
         ok: true,
@@ -2047,7 +2081,8 @@ if (require.main === module) {
       process.exit(typeof res.exitCode === 'number' && res.exitCode !== 0 ? res.exitCode : 1);
     }
   } catch (err) {
-    process.stderr.write(`Error: ${err.message}\n`);
+    const codeTag = err instanceof FlashmobError && err.code ? `[${err.code}] ` : '';
+    process.stderr.write(`Error: ${codeTag}${err.message}\n`);
     process.exit(1);
   }
 }

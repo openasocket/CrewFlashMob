@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -1431,4 +1431,266 @@ test('symdir/.. kernel-vs-lexical bypass fails closed and multi-word --body acce
       ]),
     /Missing value for --body/
   );
+});
+
+test('strict slice schema rejects non-boolean writes and non-string lane with InvalidShape (#8)', () => {
+  for (const badWrites of ['false', 'true', 1, 0, null, {}, []]) {
+    assert.throws(
+      () =>
+        planFlashmob({
+          name: 'strict-writes',
+          host: 'antigravity',
+          slices: [
+            {
+              id: 'api-fix',
+              lane: 'implement',
+              summary: 'Fix API handler',
+              owns: ['src/api.ts'],
+              writes: badWrites,
+              doneWhen: 'Tests pass',
+            },
+          ],
+        }),
+      (err) => err instanceof FlashmobError && err.code === 'InvalidShape' && err.details.field === 'writes',
+      `expected InvalidShape for writes=${JSON.stringify(badWrites)}`
+    );
+  }
+
+  // Omitted `writes` (undefined) defaults to false cleanly
+  const omittedWritesPlan = planFlashmob({
+    name: 'omitted-writes',
+    host: 'antigravity',
+    slices: [
+      {
+        id: 'api-read',
+        lane: 'implement',
+        summary: 'Inspect API handler',
+        owns: ['src/api.ts'],
+        doneWhen: 'Notes posted',
+      },
+    ],
+  });
+  assert.equal(omittedWritesPlan.members.find((m) => m.handle === 'api-read').writes, false);
+
+  for (const badLane of [['implement'], 123, true, { toString: () => 'implement' }]) {
+    assert.throws(
+      () =>
+        planFlashmob({
+          name: 'strict-lane',
+          host: 'antigravity',
+          slices: [
+            {
+              id: 'api-fix',
+              lane: badLane,
+              summary: 'Fix API handler',
+              owns: ['src/api.ts'],
+              writes: true,
+              doneWhen: 'Tests pass',
+            },
+          ],
+        }),
+      (err) => err instanceof FlashmobError && err.code === 'InvalidShape' && err.details.field === 'lane',
+      `expected InvalidShape for lane=${JSON.stringify(badLane)}`
+    );
+  }
+
+  // Explicitly null lane with valid session persona remains allowed
+  const nullLanePlan = planFlashmob({
+    name: 'null-lane-session',
+    host: 'antigravity',
+    slices: [
+      {
+        id: 'sql-tuning',
+        lane: null,
+        persona: { id: 'sql-tuning', name: 'SQL Tuner', basis: 'neckbeard', role: 'implement' },
+        summary: 'Optimize query plan',
+        owns: ['db/indexes.sql'],
+        writes: true,
+        doneWhen: 'EXPLAIN shows index scan',
+      },
+    ],
+  });
+  assert.equal(nullLanePlan.members.find((m) => m.handle === 'sql-tuning').writes, true);
+});
+
+test('producing rainmaker session personas fail closed so no writer ships with 0 verifiers (#9)', () => {
+  for (const role of ['implement', 'decompose']) {
+    for (const writes of [true, false]) {
+      assert.throws(
+        () =>
+          planFlashmob({
+            name: 'rainmaker-prod',
+            host: 'antigravity',
+            slices: [
+              {
+                id: 'roi-builder',
+                persona: { id: 'roi-builder', name: 'ROI Builder', basis: 'rainmaker', role },
+                summary: 'Implement pricing table',
+                owns: ['src/pricing.ts'],
+                writes,
+                doneWhen: 'Pricing verified',
+              },
+            ],
+          }),
+        (err) =>
+          err instanceof FlashmobError &&
+          err.code === 'SessionBasis' &&
+          err.details.basis === 'rainmaker' &&
+          err.details.role === role,
+        `expected SessionBasis rejection for rainmaker role=${role} writes=${writes}`
+      );
+    }
+  }
+
+  // Read-only rainmaker session roles remain allowed and always force writes: false
+  for (const role of ['value', 'review', 'audit']) {
+    const plan = planFlashmob({
+      name: 'rainmaker-ro',
+      host: 'antigravity',
+      slices: [
+        {
+          id: 'roi-check',
+          persona: { id: 'roi-check', name: 'ROI Check', basis: 'rainmaker', role },
+          summary: 'Evaluate value impact',
+          owns: ['docs/spec.md'],
+          writes: true,
+          doneWhen: 'Assessment posted',
+        },
+      ],
+    });
+    const member = plan.members.find((m) => m.handle === 'roi-check');
+    assert.equal(member.writes, false);
+    assert.equal(member.writesForcedOff, true);
+    assert.equal(member.skill, 'rainmaker');
+  }
+});
+
+test('concurrent crew-flashmob board post racers serialize via exclusive lock with strictly 1 winner and PostExists losers (#4)', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-board-race-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const cliScript = path.resolve(__dirname, '..', 'bin', 'crew-flashmob.js');
+  const spawnBoardPost = (args) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [cliScript, ...args], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString('utf8');
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8');
+      });
+      child.on('error', reject);
+      child.on('close', (exitCode) => resolve({ exitCode, stdout, stderr }));
+    });
+
+  // 1. Seed #1, then race 6 concurrent child processes on --number 2 with distinct bodies
+  const boardPath = path.join(tmp, 'board.md');
+  const seedRes = await spawnBoardPost([
+    'board', 'post',
+    '--file', boardPath,
+    '--flashmob', 'race-mob',
+    '--number', '1',
+    '--from', 'coordinator',
+    '--to', 'all',
+    '--body', 'Roster: @worker-a implement',
+  ]);
+  assert.equal(seedRes.exitCode, 0, seedRes.stderr);
+
+  const racerCount = 6;
+  const racers = Array.from({ length: racerCount }, (_, idx) => {
+    const body = `Unique racer payload #${idx}`;
+    return spawnBoardPost([
+      'board', 'post',
+      '--file', boardPath,
+      '--flashmob', 'race-mob',
+      '--number', '2',
+      '--from', `worker-${idx}`,
+      '--to', 'coordinator',
+      '--body', body,
+    ]).then((res) => ({ idx, body, ...res }));
+  });
+
+  const results = await Promise.all(racers);
+  const winners = results.filter((r) => r.exitCode === 0);
+  const losers = results.filter((r) => r.exitCode !== 0);
+
+  assert.equal(winners.length, 1, `expected strictly 1 winner, got ${winners.length}: ${JSON.stringify(results)}`);
+  assert.equal(losers.length, racerCount - 1);
+  for (const loser of losers) {
+    assert.equal(loser.exitCode, 1);
+    assert.match(loser.stderr, /\[PostExists\]/, `expected PostExists tag in stderr: ${loser.stderr}`);
+    assert.match(loser.stderr, /board post 2 already exists/);
+  }
+
+  const parsed = parseBoard(fs.readFileSync(boardPath, 'utf8'));
+  assert.equal(parsed.posts.length, 2);
+  assert.equal(parsed.posts[1].from, `worker-${winners[0].idx}`);
+  assert.equal(parsed.posts[1].body, winners[0].body);
+
+  const leftovers = fs
+    .readdirSync(tmp)
+    .filter((name) => name.endsWith('.lock') || name.endsWith('.recover') || name.endsWith('.tmp'));
+  assert.deepEqual(leftovers, [], `unexpected lock/tmp leftovers: ${leftovers.join(', ')}`);
+
+  // 2. Race 2 concurrent child processes creating a brand-new board file on --number 1
+  const freshDir = path.join(tmp, 'fresh');
+  const freshBoardPath = path.join(freshDir, 'board.md');
+  const createRace = await Promise.all([
+    spawnBoardPost([
+      'board', 'post',
+      '--file', freshBoardPath,
+      '--flashmob', 'fresh-mob',
+      '--number', '1',
+      '--from', 'coordinator',
+      '--to', 'all',
+      '--body', 'Creator A',
+    ]).then((res) => ({ body: 'Creator A', ...res })),
+    spawnBoardPost([
+      'board', 'post',
+      '--file', freshBoardPath,
+      '--flashmob', 'fresh-mob',
+      '--number', '1',
+      '--from', 'coordinator',
+      '--to', 'all',
+      '--body', 'Creator B',
+    ]).then((res) => ({ body: 'Creator B', ...res })),
+  ]);
+  const createWinners = createRace.filter((r) => r.exitCode === 0);
+  const createLosers = createRace.filter((r) => r.exitCode !== 0);
+  assert.equal(createWinners.length, 1);
+  assert.equal(createLosers.length, 1);
+  assert.match(createLosers[0].stderr, /\[PostExists\]/);
+  const parsedFresh = parseBoard(fs.readFileSync(freshBoardPath, 'utf8'));
+  assert.equal(parsedFresh.posts.length, 1);
+  assert.equal(parsedFresh.posts[0].body, createWinners[0].body);
+  assert.deepEqual(
+    fs.readdirSync(freshDir).filter((name) => name.endsWith('.lock') || name.endsWith('.recover') || name.endsWith('.tmp')),
+    []
+  );
+
+  // 3. Pre-existing symlink at <board>.lock fails closed without modifying board or symlink target
+  if (process.platform !== 'win32') {
+    const victim = path.join(tmp, 'victim-lock-target.txt');
+    fs.writeFileSync(victim, 'untouched\n', 'utf8');
+    fs.symlinkSync(victim, `${boardPath}.lock`);
+    const beforeBoard = fs.readFileSync(boardPath, 'utf8');
+    const symLockRes = await spawnBoardPost([
+      'board', 'post',
+      '--file', boardPath,
+      '--flashmob', 'race-mob',
+      '--number', '3',
+      '--from', 'worker-0',
+      '--to', 'coordinator',
+      '--body', 'Blocked by symlink lock',
+    ]);
+    assert.equal(symLockRes.exitCode, 1);
+    assert.match(symLockRes.stderr, /Refusing symlink/i);
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'untouched\n');
+    assert.equal(fs.readFileSync(boardPath, 'utf8'), beforeBoard);
+    fs.unlinkSync(`${boardPath}.lock`);
+  }
 });
