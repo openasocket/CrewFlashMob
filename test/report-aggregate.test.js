@@ -15,6 +15,7 @@ const {
   ORG_RISK_CATEGORIES,
   COVERAGE_FORMAT_TEMPLATE,
   AUDIT_COVERAGE_FLOOR_INSTRUCTION,
+  PROVISIONAL_POSTURE_TAG,
   evaluateRiskSurfaceGrid,
   extractVerifiableAgentWins,
   formatWinsJsonl,
@@ -27,13 +28,15 @@ const {
   findingsMatchForDedupe,
   aggregateCrewReport,
   capAggregateReport,
+  renderMarkdownReport,
 } = require('../lib/report-aggregate');
 const {
   renderExecutiveSvgBundle,
   renderExecutiveMarkdownReport,
   renderExecutiveHtmlReport,
+  renderHtmlReport,
 } = require('../lib/report-visuals');
-const { runCli } = require('../bin/crew-flashmob');
+const { runCli, formatAggregateReportHuman } = require('../bin/crew-flashmob');
 
 function buildTwoWaveSampleBoards() {
   let b1 = '';
@@ -1630,6 +1633,297 @@ test('planFullCrewAudit and CLI audit-plan wire sharding, .neckbeard.json trust-
         /Invalid --max-shard-kb/
       );
     }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('report aggregates COVERAGE and NOT CHECKED across boards, gates PROVISIONAL (LOW COVERAGE) posture, and renders Audit Coverage & Confidence across Markdown, HTML, SVG, and CLI', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-report-coverage-'));
+  try {
+    const dashDir = path.join(tmpDir, 'dashboard');
+    fs.mkdirSync(dashDir, { recursive: true });
+    // Unrelated directory outside --target dashboard to verify scoped target + trust-boundary filtering
+    fs.mkdirSync(path.join(tmpDir, 'unrelated-cli'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'unrelated-cli', 'main.py'), 'print("outside")\n', 'utf8');
+
+    const makeLines = (lineCount, lineBytes = 100) => {
+      const padLen = Math.max(1, lineBytes - 10);
+      const out = [];
+      for (let i = 1; i <= lineCount; i += 1) {
+        out.push(`r${String(i).padStart(7, '0')}=${'x'.repeat(padLen)}`);
+      }
+      return `${out.join('\n')}\n`;
+    };
+
+    // Total in `dashboard`: 1000 lines * 100 B = 100,000 B total
+    //   - App.jsx: 600 lines (60,000 B)
+    //   - app.py: 150 lines (15,000 B) [trust boundary]
+    //   - sharepoint_pilot_production.py: 150 lines (15,000 B) [trust boundary]
+    //   - shared_confirmation_production.py: 100 lines (10,000 B) [trust boundary]
+    const appJsxContent = makeLines(600, 100);
+    const appPyContent = makeLines(150, 100);
+    const spContent = makeLines(150, 100);
+    const confirmContent = makeLines(100, 100);
+
+    fs.writeFileSync(path.join(dashDir, 'App.jsx'), appJsxContent, 'utf8');
+    fs.writeFileSync(path.join(dashDir, 'app.py'), appPyContent, 'utf8');
+    fs.writeFileSync(path.join(dashDir, 'sharepoint_pilot_production.py'), spContent, 'utf8');
+    fs.writeFileSync(path.join(dashDir, 'shared_confirmation_production.py'), confirmContent, 'utf8');
+    fs.writeFileSync(
+      path.join(tmpDir, '.neckbeard.json'),
+      JSON.stringify({
+        trust_boundaries: [
+          'dashboard/app.py->mongodb,sharepoint',
+          'dashboard/sharepoint_pilot_production.py',
+          'dashboard/shared_confirmation_production.py',
+          'unrelated-cli/main.py',
+        ],
+      }),
+      'utf8'
+    );
+
+    // 1. Shallow Run (~15% byte coverage):
+    //   - Wave 1: TinFoil reads `dashboard/app.py` in full (15,000 / 100,000 B = 15%), posts 1 finding;
+    //     EdgeLord posts NO_FINDINGS with 0 COVERAGE lines (must appear in byAgent at 0%).
+    //   - Wave 2: Hipster only greps `dashboard/App.jsx` (`mode=grep`) and lists
+    //     `dashboard/shared_confirmation_production.py` under legacy `## NOT CHECKED`;
+    //     `dashboard/sharepoint_pilot_production.py` is completely untouched.
+    let shallowW1 = '';
+    shallowW1 = appendBoardPost(shallowW1, 'dash-cov-w1', 1, 'coordinator', 'all', 'Wave 1 started.');
+    shallowW1 = appendBoardPost(
+      shallowW1,
+      'dash-cov-w1',
+      2,
+      'tinfoil-audit',
+      'coordinator',
+      [
+        "FINDING | severity=high | bucket=security | risk=breach | title=Wildcard CORS Policy | location=dashboard/app.py:42 | evidence=CORS(app, origins='*') allows arbitrary origins | recommendation=Restrict allowed origins",
+        'COVERAGE | file=dashboard/app.py | lines=all | mode=full',
+      ].join('\n')
+    );
+    shallowW1 = appendBoardPost(shallowW1, 'dash-cov-w1', 3, 'edgelord-audit', 'coordinator', 'NO_FINDINGS');
+
+    let shallowW2 = '';
+    shallowW2 = appendBoardPost(shallowW2, 'dash-cov-w2', 1, 'coordinator', 'all', 'Wave 2 started.');
+    shallowW2 = appendBoardPost(
+      shallowW2,
+      'dash-cov-w2',
+      2,
+      'hipster-audit',
+      'coordinator',
+      [
+        'NO_FINDINGS',
+        'COVERAGE | file=dashboard/App.jsx | lines=all | mode=grep | reason=skimmed with rg <script>alert(1)</script>',
+        '',
+        '## NOT CHECKED',
+        '- `dashboard/shared_confirmation_production.py` — deferred due to time budget',
+      ].join('\n')
+    );
+
+    const w1Path = path.join(tmpDir, 'shallow-w1.md');
+    const w2Path = path.join(tmpDir, 'shallow-w2.md');
+    fs.writeFileSync(w1Path, shallowW1, 'utf8');
+    fs.writeFileSync(w2Path, shallowW2, 'utf8');
+
+    const shallowReport = aggregateCrewReport({
+      boards: ['shallow-w1.md', 'shallow-w2.md'],
+      cwd: tmpDir,
+      target: 'dashboard',
+      title: 'Dashboard Shallow Audit',
+    });
+
+    assert.equal(shallowReport.coverage.available, true);
+    assert.equal(shallowReport.coverage.totalFiles, 4);
+    assert.equal(shallowReport.coverage.totalBytes, 100000);
+    assert.equal(shallowReport.coverage.fullReadBytes, 15000);
+    assert.equal(shallowReport.coverage.byteCoveragePct, 15);
+    assert.equal(shallowReport.coverage.fileCoveragePct, 25);
+    assert.equal(shallowReport.coverage.trustBoundaryTotal, 3);
+    assert.equal(shallowReport.coverage.trustBoundaryRead, 1);
+    assert.deepEqual(shallowReport.coverage.unreadTrustBoundaryFiles.sort(), [
+      'dashboard/shared_confirmation_production.py',
+      'dashboard/sharepoint_pilot_production.py',
+    ]);
+    assert.deepEqual(shallowReport.coverage.grepOnlyFiles, ['dashboard/App.jsx']);
+    assert.deepEqual(shallowReport.coverage.skippedFiles, ['dashboard/shared_confirmation_production.py']);
+    assert.equal(shallowReport.coverage.isProvisional, true);
+    assert.equal(shallowReport.coverage.provisionalReasons.length, 2);
+    assert.ok(
+      shallowReport.overallPosture.includes(PROVISIONAL_POSTURE_TAG),
+      `expected overallPosture to include '${PROVISIONAL_POSTURE_TAG}', got '${shallowReport.overallPosture}'`
+    );
+
+    // Verify per-agent coverage includes TinFoil (15%), Hipster (0% full, 1 grep, 1 skipped), and EdgeLord (0%, 0 entries)
+    const agentCovByHandle = Object.fromEntries(shallowReport.coverage.byAgent.map((a) => [a.handle, a]));
+    assert.equal(agentCovByHandle['tinfoil-audit'].displayName, 'TinFoil');
+    assert.equal(agentCovByHandle['tinfoil-audit'].byteCoveragePct, 15);
+    assert.equal(agentCovByHandle['tinfoil-audit'].fullReadFiles, 1);
+    assert.equal(agentCovByHandle['hipster-audit'].displayName, 'Hipster');
+    assert.equal(agentCovByHandle['hipster-audit'].byteCoveragePct, 0);
+    assert.equal(agentCovByHandle['hipster-audit'].grepCount, 1);
+    assert.equal(agentCovByHandle['hipster-audit'].skippedCount, 1);
+    assert.equal(agentCovByHandle['edgelord-audit'].displayName, 'EdgeLord');
+    assert.equal(agentCovByHandle['edgelord-audit'].entryCount, 0);
+    assert.equal(agentCovByHandle['edgelord-audit'].byteCoveragePct, 0);
+
+    // Markdown, HTML, SVG, and CLI rendering verification on provisional report
+    const mdA = renderMarkdownReport(shallowReport);
+    const mdB = renderExecutiveMarkdownReport(shallowReport);
+    assert.equal(mdA, mdB);
+    assert.ok(mdA.includes('## Audit Coverage & Confidence'));
+    assert.ok(mdA.includes('> [!WARNING]'));
+    assert.ok(mdA.includes('PROVISIONAL (LOW COVERAGE)'));
+    assert.ok(mdA.includes('Unread Trust-Boundary Alert (2):'));
+    assert.ok(mdA.includes('`dashboard/sharepoint_pilot_production.py`'));
+    assert.ok(mdA.includes('`dashboard/App.jsx`'));
+    assert.ok(mdA.includes('| **TinFoil** | `@tinfoil-audit` |'));
+    assert.ok(mdA.includes('| **Hipster** | `@hipster-audit` |'));
+    assert.ok(!mdA.includes('Built with The Crew'));
+
+    const htmlA = renderHtmlReport(shallowReport, { theme: 'light' });
+    const htmlB = renderExecutiveHtmlReport(shallowReport, { theme: 'light' });
+    assert.equal(htmlA, htmlB);
+    assert.ok(htmlA.includes('Audit Coverage &amp; Confidence'));
+    assert.ok(htmlA.includes('PROVISIONAL (LOW COVERAGE)'));
+    assert.ok(htmlA.includes('Unread Trust-Boundary Files (2):'));
+    assert.ok(htmlA.includes('dashboard/sharepoint_pilot_production.py'));
+    assert.ok(!htmlA.includes('<script>alert(1)</script>'));
+    assert.ok(!htmlA.includes('Built with The Crew'));
+
+    for (const theme of ['light', 'dark']) {
+      const svgs = renderExecutiveSvgBundle(shallowReport, theme);
+      assert.ok(svgs['risk-scorecard.svg'].includes('PROVISIONAL (LOW COVERAGE)'));
+      assert.ok(!svgs['risk-scorecard.svg'].includes('style="'));
+    }
+
+    const humanText = formatAggregateReportHuman(shallowReport);
+    assert.ok(humanText.includes('PROVISIONAL (LOW COVERAGE)'));
+    assert.ok(humanText.includes('Audit Coverage & Confidence: PROVISIONAL (LOW COVERAGE)'));
+    assert.ok(humanText.includes('Unread Trust-Boundary Files (2):'));
+    assert.ok(humanText.includes('Grep-Only Files (1): dashboard/App.jsx'));
+    assert.ok(humanText.includes('Per-Agent Coverage:'));
+    assert.ok(humanText.includes('TinFoil (@tinfoil-audit): 15% bytes'));
+
+    // CLI `--json` and repeat run with `--out` / `--html` inside `dashboard` target dir
+    const cliShallowJson = runCli(
+      [
+        'report',
+        '--cwd', tmpDir,
+        '--target', 'dashboard',
+        '--boards', 'shallow-w1.md,shallow-w2.md',
+        '--out', 'dashboard/audit-report.md',
+        '--html', 'dashboard/audit-report.html',
+        '--json',
+      ],
+      { cwd: tmpDir, env: {} }
+    );
+    assert.equal(cliShallowJson.ok, true);
+    assert.ok(Buffer.byteLength(cliShallowJson.stdout, 'utf8') <= MAX_REPORT_OUTPUT_BYTES);
+    const parsedShallowJson = JSON.parse(cliShallowJson.stdout);
+    assert.equal(parsedShallowJson.coverage.isProvisional, true);
+    assert.equal(parsedShallowJson.coverage.byteCoveragePct, 15);
+    assert.ok(parsedShallowJson.overallPosture.includes(PROVISIONAL_POSTURE_TAG));
+
+    // Re-running CLI when `dashboard/audit-report.md` and `dashboard/audit-report.html` already exist on disk
+    // excludes those output artifacts so `totalFiles` stays 4 and `totalBytes` stays 100,000
+    const cliRepeatHuman = runCli(
+      [
+        'report',
+        '--cwd', tmpDir,
+        '--target', 'dashboard',
+        '--boards', 'shallow-w1.md,shallow-w2.md',
+        '--out', 'dashboard/audit-report.md',
+        '--html', 'dashboard/audit-report.html',
+      ],
+      { cwd: tmpDir, env: {} }
+    );
+    assert.equal(cliRepeatHuman.ok, true);
+    assert.ok(cliRepeatHuman.stdout.includes('bytes=15% (15000/100000 B)'));
+    assert.ok(cliRepeatHuman.stdout.includes('files=25% (1/4 full'));
+
+    // Clean up report artifacts from `dashboard/` before testing high-coverage scenarios
+    fs.rmSync(path.join(dashDir, 'audit-report.md'), { force: true });
+    fs.rmSync(path.join(dashDir, 'audit-report.html'), { force: true });
+
+    // 2. High Byte Coverage (75% >= 50%) WITH 1 Unread Trust-Boundary File -> STILL PROVISIONAL
+    let highBytesMissingTb = '';
+    highBytesMissingTb = appendBoardPost(
+      highBytesMissingTb,
+      'dash-missing-tb',
+      1,
+      'hipster-audit',
+      'coordinator',
+      [
+        'NO_FINDINGS',
+        'COVERAGE | file=dashboard/App.jsx | lines=1-350 | mode=full',
+        'COVERAGE | file=dashboard/App.jsx | lines=300-600 | mode=full',
+        'COVERAGE | file=dashboard/app.py | lines=all | mode=full',
+      ].join('\n')
+    );
+    const missingTbReport = aggregateCrewReport({
+      boards: [highBytesMissingTb],
+      cwd: tmpDir,
+      target: 'dashboard',
+    });
+    assert.equal(missingTbReport.coverage.byteCoveragePct, 75);
+    assert.equal(missingTbReport.coverage.unreadTrustBoundaryFiles.length, 2);
+    assert.equal(missingTbReport.coverage.isProvisional, true);
+    assert.ok(missingTbReport.overallPosture.includes(PROVISIONAL_POSTURE_TAG));
+
+    // 3. Authoritative Run: all 3 trust-boundary files read in full (including split shards) + >= 50% byte coverage
+    let fullBoard = '';
+    fullBoard = appendBoardPost(
+      fullBoard,
+      'dash-verified',
+      1,
+      'neckbeard-audit',
+      'coordinator',
+      [
+        'NO_FINDINGS',
+        'COVERAGE | file=dashboard/app.py | lines=1-80 | mode=full',
+        'COVERAGE | file=dashboard/sharepoint_pilot_production.py | lines=all | mode=full',
+      ].join('\n')
+    );
+    fullBoard = appendBoardPost(
+      fullBoard,
+      'dash-verified',
+      2,
+      'tinfoil-audit',
+      'coordinator',
+      [
+        'NO_FINDINGS',
+        'COVERAGE | file=dashboard/app.py | lines=81-150 | mode=full',
+        'COVERAGE | file=dashboard/shared_confirmation_production.py | lines=all | mode=full',
+      ].join('\n')
+    );
+    fullBoard = appendBoardPost(
+      fullBoard,
+      'dash-verified',
+      3,
+      'hipster-audit',
+      'coordinator',
+      [
+        'NO_FINDINGS',
+        'COVERAGE | file=dashboard/App.jsx | lines=1-300 | mode=full',
+      ].join('\n')
+    );
+    // 15,000 + 15,000 + 10,000 + 30,000 (half of App.jsx) = 70,000 / 100,000 = 70% bytes >= 50%, 3/3 trust boundaries read in full!
+    const verifiedReport = aggregateCrewReport({
+      boards: [fullBoard],
+      cwd: tmpDir,
+      target: 'dashboard',
+    });
+    assert.equal(verifiedReport.coverage.available, true);
+    assert.equal(verifiedReport.coverage.byteCoveragePct, 70);
+    assert.equal(verifiedReport.coverage.trustBoundaryTotal, 3);
+    assert.equal(verifiedReport.coverage.trustBoundaryRead, 3);
+    assert.deepEqual(verifiedReport.coverage.unreadTrustBoundaryFiles, []);
+    assert.equal(verifiedReport.coverage.isProvisional, false);
+    assert.deepEqual(verifiedReport.coverage.provisionalReasons, []);
+    assert.equal(verifiedReport.overallPosture, 'Low Risk');
+    assert.ok(renderMarkdownReport(verifiedReport).includes('`VERIFIED COVERAGE`'));
+    assert.ok(renderHtmlReport(verifiedReport).includes('VERIFIED COVERAGE'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

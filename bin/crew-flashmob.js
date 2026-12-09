@@ -163,8 +163,43 @@ function formatAggregateReportHuman(report, outputs = null) {
   const lines = [
     `${report.title}`,
     `  Readiness: ${report.readinessScore}/100 (Grade ${report.riskGrade} · ${report.overallPosture}) | Findings: ${c.total} (crit=${c.critical}, high=${c.high}, med=${c.medium}, low=${c.low}, corroborated=${c.corroborated}) | Agents: ${report.agentCount}`,
-    '  Buckets:',
   ];
+  if (report.coverage && report.coverage.available === true) {
+    const cov = report.coverage;
+    const covStatus = cov.isProvisional ? 'PROVISIONAL (LOW COVERAGE)' : 'VERIFIED COVERAGE';
+    const unreadTb = Array.isArray(cov.unreadTrustBoundaryFiles) ? cov.unreadTrustBoundaryFiles : [];
+    const grepOnly = Array.isArray(cov.grepOnlyFiles) ? cov.grepOnlyFiles : [];
+    const skipped = Array.isArray(cov.skippedFiles) ? cov.skippedFiles : [];
+    const tbPart = cov.trustBoundaryTotal > 0
+      ? ` | trustBoundaries=${cov.trustBoundaryRead}/${cov.trustBoundaryTotal}`
+      : '';
+    lines.push(
+      `  Audit Coverage & Confidence: ${covStatus} | bytes=${cov.byteCoveragePct}% (${cov.fullReadBytes}/${cov.totalBytes} B) | files=${cov.fileCoveragePct}% (${cov.fullReadFiles || 0}/${cov.totalFiles} full, grep=${grepOnly.length}, skipped=${skipped.length})${tbPart}`
+    );
+    if (cov.isProvisional && Array.isArray(cov.provisionalReasons)) {
+      for (const reason of cov.provisionalReasons) {
+        lines.push(`    ! ${reason}`);
+      }
+    }
+    if (unreadTb.length > 0) {
+      lines.push(`    Unread Trust-Boundary Files (${unreadTb.length}): ${unreadTb.join(', ')}`);
+    }
+    if (grepOnly.length > 0) {
+      lines.push(`    Grep-Only Files (${grepOnly.length}): ${grepOnly.join(', ')}`);
+    }
+    if (skipped.length > 0) {
+      lines.push(`    Skipped / NOT CHECKED Files (${skipped.length}): ${skipped.join(', ')}`);
+    }
+    if (Array.isArray(cov.byAgent) && cov.byAgent.length > 0) {
+      lines.push('    Per-Agent Coverage:');
+      for (const a of cov.byAgent) {
+        lines.push(
+          `      - ${a.displayName || a.handle} (@${a.handle}): ${a.byteCoveragePct}% bytes (${a.fullReadBytes} B), ${a.fullReadFiles || 0} full file(s), grep=${a.grepCount || 0}, skipped=${a.skippedCount || 0}`
+        );
+      }
+    }
+  }
+  lines.push('  Buckets:');
   for (const b of report.buckets || []) {
     const src = b.sources && b.sources.length > 0 ? ` [${b.sources.join(', ')}]` : '';
     lines.push(`    - ${b.label}: ${b.counts.total} finding(s), readiness=${b.readinessScore}/100 (${b.posture})${src}`);
@@ -1553,6 +1588,13 @@ function runCli(argv, io = {}) {
       renderExecutiveHtmlReport,
     } = loadReportVisuals();
 
+    const reportExcludePaths = [flags.get('--out'), flags.get('--html'), flags.get('--wins-out')].filter(
+      (p) => typeof p === 'string' && p.trim() && !p.includes('\0')
+    );
+    const reportExcludeDirs = [flags.get('--assets-dir')].filter(
+      (p) => typeof p === 'string' && p.trim() && !p.includes('\0')
+    );
+
     const fullReport = aggregateCrewReport({
       boards: boardPaths,
       title: flags.get('--title'),
@@ -1560,6 +1602,8 @@ function runCli(argv, io = {}) {
       graphPath: flags.get('--graph'),
       buildGraph,
       cwd: resolvedCwd,
+      excludePaths: reportExcludePaths,
+      excludeDirs: reportExcludeDirs,
       env,
     });
 
@@ -2319,6 +2363,8 @@ module.exports = {
   MAX_STDIN_BYTES,
   MAX_BOARD_BYTES,
   runCli,
+  formatAuditPlanHuman,
+  formatAggregateReportHuman,
   readStdinBounded,
   parseCommandFlags,
   detectInstalledPersonas,
