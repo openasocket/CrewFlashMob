@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -2528,6 +2529,588 @@ test('parseBaselineChecks, computeBaselineDelta, and report --baseline render 4-
       () => runCli(['report', '--cwd', tmpDir, '--boards', 'run2-board.md', '--baseline', ' , ', '--json'], { cwd: tmpDir, env: {} }),
       /Missing value for --baseline/
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('5.3.1: full-crew multi-wave planFullCrewAudit({ baseline }) isolates baseline-verifier, keeps all 15 discovery briefs blind, and passes board audit disjointOwnership', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-baseline-indep-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'dashboard', 'backend'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'dashboard', 'frontend', 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'dashboard', 'backend', 'app.py'),
+      'from flask import Flask\napp = Flask(__name__)\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'dashboard', 'frontend', 'src', 'App.jsx'),
+      'export default function App() { return <main />; }\n',
+      'utf8'
+    );
+
+    // Multi-board prior run containing 5 distinct findings across app.py and App.jsx
+    let priorW1 = '';
+    priorW1 = appendBoardPost(priorW1, 'prior-w1', 1, 'coordinator', 'all', 'Prior Wave 1');
+    priorW1 = appendBoardPost(
+      priorW1,
+      'prior-w1',
+      2,
+      'tinfoil-audit',
+      'coordinator',
+      [
+        'FINDING | severity=high | bucket=security | risk=breach | title=SentinelPriorCorsWildcardOrigin | location=dashboard/backend/app.py:42 | evidence=allow_origins=["*"] | recommendation=Restrict CORS origins',
+        'FINDING | severity=critical | bucket=security | risk=breach | title=SentinelPriorAuthFallbackBypass | location=dashboard/backend/app.py:980 | evidence=fallback returns admin user | recommendation=Remove fallback branch',
+      ].join('\n')
+    );
+
+    let priorW2 = '';
+    priorW2 = appendBoardPost(priorW2, 'prior-w2', 1, 'coordinator', 'all', 'Prior Wave 2');
+    priorW2 = appendBoardPost(
+      priorW2,
+      'prior-w2',
+      2,
+      'hipster-audit',
+      'coordinator',
+      [
+        'FINDING | severity=medium | bucket=usability | risk=churn | title=SentinelPriorAppJsxMissingAriaNav | location=dashboard/frontend/src/App.jsx:120 | evidence=nav lacks aria-label | recommendation=Add aria-label',
+        'FINDING | severity=medium | bucket=usability | risk=churn | title=SentinelPriorAppJsxUnlabeledFilter | location=dashboard/frontend/src/App.jsx:480 | evidence=inputs lack labels | recommendation=Associate label elements',
+        'FINDING | severity=high | bucket=usability | risk=churn | title=SentinelPriorAppJsxKeyboardTrap | location=dashboard/frontend/src/App.jsx:915 | evidence=Escape cannot close drawer | recommendation=Restore focus on Escape',
+      ].join('\n')
+    );
+
+    const priorW1Path = path.join(tmpDir, 'prior-w1-board.md');
+    const priorW2Path = path.join(tmpDir, 'prior-w2-board.md');
+    fs.writeFileSync(priorW1Path, priorW1, 'utf8');
+    fs.writeFileSync(priorW2Path, priorW2, 'utf8');
+
+    const auditPlan = planFullCrewAudit({
+      name: 'full-reverify',
+      host: 'antigravity',
+      cwd: tmpDir,
+      target: ['dashboard'],
+      baseline: [priorW1Path, priorW2Path],
+      skillPaths: {},
+    });
+
+    // 15 discovery personas + 1 dedicated read-only baseline-verifier = 16 workers across 2 <=8-slice waves
+    assert.equal(auditPlan.totalAgents, 16);
+    assert.equal(auditPlan.waveCount, 2);
+    assert.equal(auditPlan.waves[0].sliceCount, 8);
+    assert.equal(auditPlan.waves[1].sliceCount, 8);
+    assert.equal(auditPlan.baseline.verifierHandle, BASELINE_VERIFIER_HANDLE);
+    assert.equal(auditPlan.baseline.findingCount, 5);
+    assert.deepEqual(auditPlan.baseline.findingIds, ['BASE-001', 'BASE-002', 'BASE-003', 'BASE-004', 'BASE-005']);
+
+    const sentinelTokens = [
+      'BASE-001',
+      'BASE-002',
+      'BASE-003',
+      'BASE-004',
+      'BASE-005',
+      'SentinelPriorCorsWildcardOrigin',
+      'SentinelPriorAuthFallbackBypass',
+      'SentinelPriorAppJsxMissingAriaNav',
+      'SentinelPriorAppJsxUnlabeledFilter',
+      'SentinelPriorAppJsxKeyboardTrap',
+      'BASELINE_CHECK',
+    ];
+
+    const allWorkers = auditPlan.waves.flatMap((w) => w.plan.members.filter((m) => m.kind === 'worker'));
+    const verifiers = allWorkers.filter((m) => m.handle === BASELINE_VERIFIER_HANDLE);
+    const discoveryWorkers = allWorkers.filter((m) => m.handle !== BASELINE_VERIFIER_HANDLE);
+
+    assert.equal(verifiers.length, 1, 'exactly one baseline-verifier slice must be scheduled');
+    assert.equal(discoveryWorkers.length, 15, 'all 15 discovery workers must be preserved');
+
+    const bv = verifiers[0];
+    assert.equal(bv.writes, false);
+    assert.equal(bv.baselineVerifier, true);
+    assert.equal(bv.spawn, 'research');
+    for (const id of ['BASE-001', 'BASE-002', 'BASE-003', 'BASE-004', 'BASE-005']) {
+      assert.ok(bv.brief.includes(id), `baseline-verifier brief must include ${id}`);
+    }
+
+    // Strict independence: zero discovery persona briefs contain any baseline ID, title, or BASELINE_CHECK
+    for (const dw of discoveryWorkers) {
+      assert.equal(dw.writes, false);
+      for (const token of sentinelTokens) {
+        assert.equal(
+          dw.brief.includes(token),
+          false,
+          `discovery worker @${dw.handle} brief leaked baseline token '${token}'`
+        );
+      }
+    }
+
+    // Wave 1 (pure discovery) board must contain zero baseline text anywhere
+    for (const token of sentinelTokens) {
+      assert.equal(
+        auditPlan.waves[0].plan.board.includes(token),
+        false,
+        `wave 1 discovery board leaked baseline token '${token}'`
+      );
+    }
+
+    // Every wave passes board audit `disjointOwnership: true` (plan-aware, wave-plan, and board-only)
+    for (const wave of auditPlan.waves) {
+      assert.equal(auditBoard({ boardText: wave.plan.board, plan: auditPlan }).gates.disjointOwnership, true);
+      assert.equal(auditBoard({ boardText: wave.plan.board, plan: wave.plan }).gates.disjointOwnership, true);
+      assert.equal(auditBoard({ boardText: wave.plan.board }).gates.disjointOwnership, true);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('5.3.2: computeBaselineDelta classifies CORS normalized-path match (persisting), BASELINE_CHECK auth fix (fixed), new SQLi (newFindings), and 3 unread App.jsx a11y defects (notRechecked)', () => {
+  const baselineFindings = [
+    {
+      baselineId: 'BASE-001',
+      title: 'Permissive CORS Wildcard Origin Policy',
+      severity: 'high',
+      bucket: 'security',
+      location: '/Users/alice/proj/dashboard/backend/app.py:42',
+      evidence: 'allow_origins=["*"] with credentials enabled',
+    },
+    {
+      baselineId: 'BASE-002',
+      title: 'Insecure Auth Fallback Bypass',
+      severity: 'critical',
+      bucket: 'security',
+      location: 'dashboard/backend/app.py:980',
+      evidence: 'Missing token falls back to default admin session',
+    },
+    {
+      baselineId: 'BASE-003',
+      title: 'Missing ARIA Label on Primary Navigation',
+      severity: 'medium',
+      bucket: 'usability',
+      location: 'dashboard/frontend/src/App.jsx:120',
+      evidence: '<nav> landmark has no accessible name',
+    },
+    {
+      baselineId: 'BASE-004',
+      title: 'Unlabeled Form Controls in Filter Modal',
+      severity: 'medium',
+      bucket: 'usability',
+      location: 'dashboard/frontend/src/App.jsx:480',
+      evidence: 'Search and date inputs omit htmlFor/aria-label',
+    },
+    {
+      baselineId: 'BASE-005',
+      title: 'Keyboard Focus Trap in Settings Drawer',
+      severity: 'high',
+      bucket: 'usability',
+      location: 'dashboard/frontend/src/App.jsx:915',
+      evidence: 'Tab loop cannot exit drawer and Escape is unhandled',
+    },
+  ];
+
+  // Run-2 findings:
+  //   - F-01 reports the prior CORS issue using a shortened relative path and a small line shift (42 -> 45)
+  //   - F-02 reports a brand-new SQL injection vulnerability in app.py
+  const currentFindings = [
+    {
+      id: 'F-01',
+      title: 'Wildcard CORS Origin Policy Exposed',
+      severity: 'high',
+      bucket: 'security',
+      location: 'backend/app.py:45',
+      evidence: 'CORS middleware sets Access-Control-Allow-Origin: *',
+    },
+    {
+      id: 'F-02',
+      title: 'SQL Injection in Unparameterized Report Query',
+      severity: 'critical',
+      bucket: 'security',
+      location: 'dashboard/backend/app.py:1210',
+      evidence: 'User-controlled filter concatenated directly into SELECT query',
+    },
+  ];
+
+  const baselineChecks = parseBaselineChecks(
+    'BASELINE_CHECK | id=BASE-002 | status=fixed | evidence=removed fallback in app.py:980',
+    { handle: BASELINE_VERIFIER_HANDLE, board: 'run2-board', postNumber: 4 }
+  );
+  assert.equal(baselineChecks.length, 1);
+
+  const dedupeContext = {
+    cwd: '/Users/alice/proj',
+    repoFiles: ['dashboard/backend/app.py', 'dashboard/frontend/src/App.jsx'],
+    scanDisk: false,
+  };
+
+  // Run 2 read app.py in full, but never opened App.jsx
+  const unreadAppJsxCoverage = {
+    available: true,
+    files: [
+      { relPath: 'dashboard/backend/app.py', status: 'full', intervals: [{ start: 1, end: 1400 }] },
+      { relPath: 'dashboard/frontend/src/App.jsx', status: 'unread', intervals: [] },
+    ],
+  };
+
+  const delta = computeBaselineDelta(
+    baselineFindings,
+    currentFindings,
+    baselineChecks,
+    unreadAppJsxCoverage,
+    dedupeContext
+  );
+
+  assert.equal(delta.available, true);
+  assert.equal(delta.baselineCount, 5);
+  assert.equal(delta.currentCount, 2);
+  assert.deepEqual(delta.counts, {
+    persisting: 1,
+    fixed: 1,
+    newFindings: 1,
+    notRechecked: 3,
+    coverageGapNotRechecked: 3,
+    coveredNotRechecked: 0,
+  });
+
+  // 1. Prior CORS issue matched via normalized path in Run 2 -> persisting
+  assert.equal(delta.persisting.length, 1);
+  assert.equal(delta.persisting[0].baselineId, 'BASE-001');
+  assert.equal(delta.persisting[0].matchedBy, 'run2_match');
+  assert.equal(delta.persisting[0].currentFindingId, 'F-01');
+  assert.equal(delta.persisting[0].location, 'dashboard/backend/app.py:42');
+  assert.equal(delta.persisting[0].currentLocation, 'dashboard/backend/app.py:45');
+
+  // 2. Prior auth bug with BASELINE_CHECK status=fixed + evidence -> fixed
+  assert.equal(delta.fixed.length, 1);
+  assert.equal(delta.fixed[0].baselineId, 'BASE-002');
+  assert.equal(delta.fixed[0].evidence, 'removed fallback in app.py:980');
+
+  // 3. Brand-new Run-2 SQLi finding -> newFindings
+  assert.equal(delta.newFindings.length, 1);
+  assert.equal(delta.newFindings[0].id, 'F-02');
+  assert.equal(delta.newFindings[0].title, 'SQL Injection in Unparameterized Report Query');
+
+  // 4. All 3 prior App.jsx accessibility defects -> notRechecked with fileWasCoveredInRun2: false
+  assert.deepEqual(
+    delta.notRechecked.map((nr) => ({
+      baselineId: nr.baselineId,
+      location: nr.location,
+      fileWasCoveredInRun2: nr.fileWasCoveredInRun2,
+      coverageGap: nr.coverageGap,
+      checkStatus: nr.checkStatus,
+    })),
+    [
+      {
+        baselineId: 'BASE-003',
+        location: 'dashboard/frontend/src/App.jsx:120',
+        fileWasCoveredInRun2: false,
+        coverageGap: true,
+        checkStatus: 'missing',
+      },
+      {
+        baselineId: 'BASE-004',
+        location: 'dashboard/frontend/src/App.jsx:480',
+        fileWasCoveredInRun2: false,
+        coverageGap: true,
+        checkStatus: 'missing',
+      },
+      {
+        baselineId: 'BASE-005',
+        location: 'dashboard/frontend/src/App.jsx:915',
+        fileWasCoveredInRun2: false,
+        coverageGap: true,
+        checkStatus: 'missing',
+      },
+    ]
+  );
+
+  // Disjoint partition invariant across all baseline and Run-2 findings
+  assert.equal(
+    delta.persisting.length + delta.fixed.length + delta.notRechecked.length,
+    baselineFindings.length
+  );
+
+  // Grep-only coverage on App.jsx still marks all 3 as fileWasCoveredInRun2: false
+  const grepOnlyDelta = computeBaselineDelta(
+    baselineFindings,
+    currentFindings,
+    baselineChecks,
+    {
+      available: true,
+      files: [
+        { relPath: 'dashboard/backend/app.py', status: 'full', intervals: [{ start: 1, end: 1400 }] },
+        { relPath: 'dashboard/frontend/src/App.jsx', status: 'grep', intervals: [] },
+      ],
+    },
+    dedupeContext
+  );
+  assert.deepEqual(
+    grepOnlyDelta.notRechecked.map((nr) => [nr.baselineId, nr.fileWasCoveredInRun2]),
+    [
+      ['BASE-003', false],
+      ['BASE-004', false],
+      ['BASE-005', false],
+    ]
+  );
+
+  // Range-aware coverage: reading only lines 1-200 of App.jsx marks BASE-003 covered while BASE-004/BASE-005 stay coverage gaps
+  const partialRangeDelta = computeBaselineDelta(
+    baselineFindings,
+    currentFindings,
+    baselineChecks,
+    {
+      available: true,
+      files: [
+        { relPath: 'dashboard/backend/app.py', status: 'full', intervals: [{ start: 1, end: 1400 }] },
+        { relPath: 'dashboard/frontend/src/App.jsx', status: 'partial', intervals: [{ start: 1, end: 200 }] },
+      ],
+    },
+    dedupeContext
+  );
+  assert.deepEqual(
+    partialRangeDelta.notRechecked.map((nr) => [nr.baselineId, nr.fileWasCoveredInRun2]),
+    [
+      ['BASE-003', true],
+      ['BASE-004', false],
+      ['BASE-005', false],
+    ]
+  );
+  assert.equal(partialRangeDelta.counts.coverageGapNotRechecked, 2);
+  assert.equal(partialRangeDelta.counts.coveredNotRechecked, 1);
+});
+
+test('5.3.3: CLI subprocess smoke test for bin/crew-flashmob.js audit-plan --baseline and report --boards --baseline exits 0 with valid JSON/Markdown/HTML delta sections', () => {
+  const cliBin = path.resolve(__dirname, '..', 'bin', 'crew-flashmob.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-cli-baseline-smoke-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'dashboard', 'backend'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'dashboard', 'frontend', 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'dashboard', 'backend', 'app.py'),
+      `${Array.from({ length: 1250 }, (_, i) => `# line ${i + 1}`).join('\n')}\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'dashboard', 'frontend', 'src', 'App.jsx'),
+      `${Array.from({ length: 950 }, (_, i) => `// jsx line ${i + 1}`).join('\n')}\n`,
+      'utf8'
+    );
+
+    const priorReportPath = path.join(tmpDir, 'prior-report.json');
+    fs.writeFileSync(
+      priorReportPath,
+      JSON.stringify(
+        {
+          findings: [
+            {
+              id: 'F-01',
+              title: 'Permissive CORS Wildcard Origin Policy',
+              severity: 'high',
+              bucket: 'security',
+              location: `${path.join(tmpDir, 'dashboard', 'backend', 'app.py')}:42`,
+              evidence: 'allow_origins=["*"]',
+            },
+            {
+              id: 'F-02',
+              title: 'Insecure Auth Fallback Bypass',
+              severity: 'critical',
+              bucket: 'security',
+              location: 'dashboard/backend/app.py:980',
+              evidence: 'Fallback branch grants admin session',
+            },
+            {
+              id: 'F-03',
+              title: 'Missing ARIA Label on Primary Navigation',
+              severity: 'medium',
+              bucket: 'usability',
+              location: 'dashboard/frontend/src/App.jsx:120',
+              evidence: 'nav lacks aria-label',
+            },
+            {
+              id: 'F-04',
+              title: 'Unlabeled Form Controls in Filter Modal',
+              severity: 'medium',
+              bucket: 'usability',
+              location: 'dashboard/frontend/src/App.jsx:480',
+              evidence: 'inputs omit htmlFor',
+            },
+            {
+              id: 'F-05',
+              title: 'Keyboard Focus Trap in Settings Drawer',
+              severity: 'high',
+              bucket: 'usability',
+              location: 'dashboard/frontend/src/App.jsx:915',
+              evidence: 'Escape cannot exit drawer',
+            },
+          ],
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    // 1. Subprocess `audit-plan --baseline ... --json`
+    const planProc = spawnSync(
+      process.execPath,
+      [
+        cliBin,
+        'audit-plan',
+        '--name',
+        'cli-smoke-reverify',
+        '--host',
+        'antigravity',
+        '--cwd',
+        tmpDir,
+        '--target',
+        'dashboard',
+        '--personas',
+        'tinfoil,edgelord,hipster',
+        '--baseline',
+        'prior-report.json',
+        '--json',
+      ],
+      { cwd: tmpDir, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: tmpDir } }
+    );
+    assert.equal(planProc.status, 0, `audit-plan failed: ${planProc.stderr}`);
+    const planJson = JSON.parse(planProc.stdout);
+    assert.equal(planJson.baseline.verifierHandle, BASELINE_VERIFIER_HANDLE);
+    assert.equal(planJson.baseline.findingCount, 5);
+    assert.deepEqual(planJson.baseline.findingIds, ['BASE-001', 'BASE-002', 'BASE-003', 'BASE-004', 'BASE-005']);
+
+    const planWorkers = planJson.waves[0].plan.members.filter((m) => m.kind === 'worker');
+    const planVerifier = planWorkers.find((m) => m.handle === BASELINE_VERIFIER_HANDLE);
+    assert.ok(planVerifier);
+    assert.equal(planVerifier.writes, false);
+    for (const dw of planWorkers.filter((m) => m.handle !== BASELINE_VERIFIER_HANDLE)) {
+      assert.equal(dw.brief.includes('BASE-001'), false);
+      assert.equal(dw.brief.includes('Permissive CORS Wildcard Origin Policy'), false);
+    }
+    assert.equal(
+      auditBoard({ boardText: planJson.waves[0].plan.board, plan: planJson }).gates.disjointOwnership,
+      true
+    );
+
+    // 2. Run-2 board executing discovery + baseline-verifier (with App.jsx unread)
+    let run2Board = planJson.waves[0].plan.board;
+    run2Board = appendBoardPost(
+      run2Board,
+      planJson.waves[0].flashmob,
+      parseBoard(run2Board).posts.length + 1,
+      'tinfoil-audit',
+      'coordinator',
+      [
+        'FINDING | severity=high | bucket=security | risk=breach | title=Wildcard CORS Origin Policy Exposed | location=backend/app.py:45 | evidence=CORS middleware sets Access-Control-Allow-Origin: * | recommendation=Pin trusted origins',
+        'FINDING | severity=critical | bucket=security | risk=breach | title=SQL Injection in Unparameterized Report Query | location=dashboard/backend/app.py:1210 | evidence=String concatenation in SELECT query | recommendation=Use parameterized queries',
+        'COVERAGE | file=dashboard/backend/app.py | lines=all | mode=full',
+      ].join('\n')
+    );
+    run2Board = appendBoardPost(
+      run2Board,
+      planJson.waves[0].flashmob,
+      parseBoard(run2Board).posts.length + 1,
+      'edgelord-audit',
+      'coordinator',
+      'NO_FINDINGS'
+    );
+    run2Board = appendBoardPost(
+      run2Board,
+      planJson.waves[0].flashmob,
+      parseBoard(run2Board).posts.length + 1,
+      'hipster-audit',
+      'coordinator',
+      'NO_FINDINGS'
+    );
+    run2Board = appendBoardPost(
+      run2Board,
+      planJson.waves[0].flashmob,
+      parseBoard(run2Board).posts.length + 1,
+      BASELINE_VERIFIER_HANDLE,
+      'coordinator',
+      'BASELINE_CHECK | id=BASE-002 | status=fixed | location=dashboard/backend/app.py:980 | evidence=removed fallback in app.py:980'
+    );
+    const run2BoardPath = path.join(tmpDir, 'run2-board.md');
+    fs.writeFileSync(run2BoardPath, run2Board, 'utf8');
+
+    // 3. Subprocess `report --boards ... --baseline ... --out ... --html ... --json`
+    const reportProc = spawnSync(
+      process.execPath,
+      [
+        cliBin,
+        'report',
+        '--cwd',
+        tmpDir,
+        '--target',
+        'dashboard',
+        '--boards',
+        'run2-board.md',
+        '--baseline',
+        'prior-report.json',
+        '--out',
+        'delta-report.md',
+        '--html',
+        'delta-report.html',
+        '--assets-dir',
+        'delta-charts',
+        '--json',
+      ],
+      { cwd: tmpDir, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: tmpDir } }
+    );
+    assert.equal(reportProc.status, 0, `report failed: ${reportProc.stderr}`);
+    assert.ok(Buffer.byteLength(reportProc.stdout, 'utf8') <= MAX_REPORT_OUTPUT_BYTES);
+
+    const reportJson = JSON.parse(reportProc.stdout);
+    assert.equal(reportJson.baselineDelta.available, true);
+    assert.deepEqual(reportJson.baselineDelta.counts, {
+      persisting: 1,
+      fixed: 1,
+      newFindings: 1,
+      notRechecked: 3,
+      coverageGapNotRechecked: 3,
+      coveredNotRechecked: 0,
+    });
+    assert.deepEqual(
+      reportJson.baselineDelta.persisting.map((p) => p.baselineId),
+      ['BASE-001']
+    );
+    assert.deepEqual(
+      reportJson.baselineDelta.fixed.map((f) => f.baselineId),
+      ['BASE-002']
+    );
+    assert.equal(reportJson.baselineDelta.newFindings.length, 1);
+    assert.deepEqual(
+      reportJson.baselineDelta.notRechecked.map((nr) => [nr.baselineId, nr.fileWasCoveredInRun2]),
+      [
+        ['BASE-003', false],
+        ['BASE-004', false],
+        ['BASE-005', false],
+      ]
+    );
+
+    // Validate written Markdown delta sections
+    const mdOut = fs.readFileSync(path.join(tmpDir, 'delta-report.md'), 'utf8');
+    assert.ok(mdOut.includes('## Baseline Regression Delta'));
+    assert.ok(mdOut.includes('Coverage-Gap Alert:'));
+    assert.ok(mdOut.includes('### Persisting (1)'));
+    assert.ok(mdOut.includes('### Fixed (1)'));
+    assert.ok(mdOut.includes('### New Findings (1)'));
+    assert.ok(mdOut.includes('### Not Rechecked (3)'));
+    assert.ok(mdOut.includes('removed fallback in app.py:980'));
+    assert.ok(mdOut.includes('SQL Injection in Unparameterized Report Query'));
+    assert.ok(mdOut.includes('`no (coverage gap)`'));
+    assert.ok(!mdOut.includes('Built with The Crew'));
+
+    // Validate written HTML delta sections
+    const htmlOut = fs.readFileSync(path.join(tmpDir, 'delta-report.html'), 'utf8');
+    assert.ok(htmlOut.startsWith('<!DOCTYPE html>'));
+    assert.ok(htmlOut.includes('<h2>Baseline Regression Delta</h2>'));
+    assert.ok(htmlOut.includes('<h3>Persisting (1)</h3>'));
+    assert.ok(htmlOut.includes('<h3>Fixed (1)</h3>'));
+    assert.ok(htmlOut.includes('<h3>New Findings (1)</h3>'));
+    assert.ok(htmlOut.includes('<h3>Not Rechecked (3)</h3>'));
+    assert.ok(htmlOut.includes('No (Coverage Gap)'));
+    assert.ok(htmlOut.includes('removed fallback in app.py:980'));
+    assert.ok(htmlOut.includes('SQL Injection in Unparameterized Report Query'));
+    assert.ok(!htmlOut.includes('Built with The Crew'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
