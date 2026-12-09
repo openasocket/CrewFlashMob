@@ -9,13 +9,32 @@
 const fs = require('fs');
 const { renderStatusBar } = require('../lib/status-bar');
 
+const MAX_LIVE_STDIN_BYTES = 64 * 1024;
+
 function readOptionalLiveStdin() {
   try {
     if (process.stdin.isTTY) return null;
-    const buf = Buffer.allocUnsafe(65536);
-    const n = fs.readSync(0, buf, 0, buf.length, null);
-    if (n <= 0) return null;
-    const raw = buf.subarray(0, n).toString('utf8').trim();
+    const chunks = [];
+    const buf = Buffer.allocUnsafe(8192);
+    let total = 0;
+    let eagainRetries = 0;
+    while (total < MAX_LIVE_STDIN_BYTES) {
+      let n = 0;
+      try {
+        n = fs.readSync(0, buf, 0, Math.min(buf.length, MAX_LIVE_STDIN_BYTES - total), null);
+      } catch (err) {
+        if (err && (err.code === 'EAGAIN' || err.code === 'EWOULDBLOCK') && eagainRetries < 5) {
+          eagainRetries += 1;
+          continue;
+        }
+        break;
+      }
+      if (n <= 0) break;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+      total += n;
+    }
+    if (total <= 0) return null;
+    const raw = Buffer.concat(chunks, total).toString('utf8').trim();
     if (!raw.startsWith('{')) return null;
     return JSON.parse(raw);
   } catch {

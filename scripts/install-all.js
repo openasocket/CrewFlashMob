@@ -1352,10 +1352,19 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
 
   // Wire CrewFlashMob zero-token CLI statusLine & Stop/SessionEnd telemetry hooks
   // safely: migrates legacy NeckBeard statusline, never clobbers custom user bars.
+  // Use resolved absolute Node binary path when safe so Claude Code's non-login subshells
+  // never silently fail with `node: command not found`.
   let statusBarNote = '';
   if (!opts.noStatusBar) {
     const statusScript = path.join(cacheDir, 'hooks', 'crew-statusline.js');
     const telemetryHookScript = path.join(cacheDir, 'hooks', 'crew-telemetry-hook.js');
+    const resolvedNodeBin =
+      typeof process.execPath === 'string' &&
+      process.execPath.trim() &&
+      !/["\r\n\0]/.test(process.execPath) &&
+      path.isAbsolute(process.execPath)
+        ? `"${process.execPath}"`
+        : 'node';
     const existingStatusCmd = isPlainObject(settings.statusLine) && typeof settings.statusLine.command === 'string'
       ? settings.statusLine.command
       : '';
@@ -1367,14 +1376,14 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
     if (canManageStatusLine) {
       settings.statusLine = {
         type: 'command',
-        command: `node "${statusScript}" --harness claude`,
+        command: `${resolvedNodeBin} "${statusScript}" --harness claude`,
       };
-      statusBarNote = ' + statusLine & zero-token hooks';
+      statusBarNote = ' + statusLine, AbovePrompt Band HUD & zero-token hooks';
     }
 
     for (const [evtName, evtArg] of [['Stop', 'stop'], ['SessionEnd', 'session-end']]) {
       const existingArr = Array.isArray(hooksObj[evtName]) ? hooksObj[evtName] : [];
-      const hookCmd = `node "${telemetryHookScript}" --harness claude --event ${evtArg}`;
+      const hookCmd = `${resolvedNodeBin} "${telemetryHookScript}" --harness claude --event ${evtArg}`;
       const cleaned = existingArr.filter((entry) => {
         if (!isPlainObject(entry) || !Array.isArray(entry.hooks)) return true;
         return !entry.hooks.some((h) => isPlainObject(h) && typeof h.command === 'string' && h.command.includes('crew-telemetry-hook.js'));

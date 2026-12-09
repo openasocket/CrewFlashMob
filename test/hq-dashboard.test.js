@@ -380,3 +380,106 @@ test('install-all migrates legacy NeckBeard statusline to CrewFlashMob, wires ze
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('engaged roster shorthand resolves personas/lanes/boards/plans, caps console width, and renders in status bar', () => {
+  const {
+    resolveRosterEntry,
+    formatEngagedRoster,
+    parseRosterFromBoardText,
+    detectEngagedRoster,
+  } = require('../lib/roster');
+
+  // 1. Canonical 2-letter shorthand mappings
+  assert.equal(resolveRosterEntry('propellerhead').code, 'PH');
+  assert.equal(resolveRosterEntry('PropellerHead').code, 'PH');
+  assert.equal(resolveRosterEntry('decompose').code, 'PH');
+  assert.equal(resolveRosterEntry('propellerhead-postmortem').code, 'PH');
+  assert.equal(resolveRosterEntry('neckbeard-reviewer').code, 'NB');
+  assert.equal(resolveRosterEntry('/hipster-verify').code, 'HP');
+  assert.equal(resolveRosterEntry('edgelord-redteam').code, 'EL');
+  assert.equal(resolveRosterEntry('cipherpunk:cipherpunk-audit').code, 'CP');
+  assert.equal(resolveRosterEntry('skills/rainmaker-roi/SKILL.md').code, 'RM');
+
+  // 2. Overflow capping for compact console display
+  const many = formatEngagedRoster(['HH', 'RM', 'PH', 'NB', 'HP', 'EL', 'TF', 'CP'], { maxVisible: 6 });
+  assert.equal(many.compact, 'HH RM PH NB HP EL +2');
+  assert.equal(many.count, 8);
+
+  // 3. Board text extraction (Roster line + post headers + persona wire tags)
+  const boardSample = [
+    '<!-- crew-board:v1 flashmob=demo-mob -->',
+    '<!-- post 1 from=coordinator to=all -->',
+    'Roster: @booking-contract decompose @booking-core implement @booking-ui experience @booking-redteam audit',
+    '<!-- /post -->',
+    '<!-- post 2 from=neckbeard-reviewer to=booking-core -->',
+    '[NECKBEARD-DONE] Verified.',
+    '<!-- /post -->',
+    '<!-- /crew-board -->',
+  ].join('\n');
+  const fromBoard = formatEngagedRoster(parseRosterFromBoardText(boardSample));
+  assert.equal(fromBoard.compact, 'PH NB HP EL');
+
+  // 4. Live workspace detection + status bar rendering + Claude Band HUD bundle presence
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-roster-ws-'));
+  try {
+    const boardDir = path.join(tmpWs, '.crew', 'flashmob', 'checkout-fix');
+    fs.mkdirSync(boardDir, { recursive: true });
+    fs.writeFileSync(path.join(boardDir, 'board.md'), boardSample, 'utf8');
+
+    const detected = detectEngagedRoster(tmpWs);
+    assert.equal(detected.compact, 'PH NB HP EL');
+    assert.equal(detected.activeBoards, 1);
+    assert.equal(detected.activeSlug, 'checkout-fix');
+
+    const barPlain = renderStatusBar({
+      harness: 'claude',
+      format: 'plain',
+      cwd: tmpWs,
+      telemetryDir: path.join(tmpWs, 'empty-tel'),
+      livePayload: { model: { display_name: 'Claude' }, cost: { total_cost_usd: 0.42 } },
+    });
+    assert.match(barPlain.text, /\[PH NB HP EL\]/);
+    assert.match(barPlain.text, /\$0\.42 live/);
+    assert.equal(barPlain.data.rosterCompact, 'PH NB HP EL');
+    assert.equal(barPlain.data.engagedRoster.length, 4);
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test('Claude Code AbovePrompt Band HUD manifest, modules, and absolute-node statusLine install cleanly', () => {
+  const repoRoot = path.resolve(__dirname, '..');
+  const pluginManifest = JSON.parse(fs.readFileSync(path.join(repoRoot, '.claude-plugin', 'plugin.json'), 'utf8'));
+  assert.ok(Array.isArray(pluginManifest.hooks) && pluginManifest.hooks.includes('./hooks/claude-band.json'));
+  assert.equal(pluginManifest.types, './hooks/band/types.d.ts');
+
+  const bandManifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'hooks', 'claude-band.json'), 'utf8'));
+  assert.ok(Array.isArray(bandManifest.modules) && bandManifest.modules.includes('./band/register.tsx'));
+  assert.ok(fs.existsSync(path.join(repoRoot, 'hooks', 'band', 'register.tsx')));
+  assert.ok(fs.existsSync(path.join(repoRoot, 'hooks', 'band', 'analyzer.ts')));
+  assert.ok(fs.existsSync(path.join(repoRoot, 'hooks', 'band', 'types.d.ts')));
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-band-install-'));
+  try {
+    const crewCfg = path.join(tmpHome, 'crew-cfg');
+    fs.mkdirSync(path.join(tmpHome, '.claude', 'plugins'), { recursive: true });
+    fs.writeFileSync(path.join(tmpHome, '.claude', 'settings.json'), '{}\n', 'utf8');
+
+    const env = { HOME: tmpHome, CREW_CONFIG_DIR: crewCfg, PATH: '' };
+    syncAllHarnesses({ env, autoPull: false, linkBin: false, skipDashboard: true, harnesses: ['claude'] });
+
+    const pkgVer = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
+    const cacheDir = path.join(tmpHome, '.claude', 'plugins', 'cache', 'crew-flashmob', 'crew-flashmob', pkgVer);
+    assert.ok(fs.existsSync(path.join(cacheDir, 'hooks', 'claude-band.json')));
+    assert.ok(fs.existsSync(path.join(cacheDir, 'hooks', 'band', 'register.tsx')));
+    assert.ok(fs.existsSync(path.join(cacheDir, 'hooks', 'band', 'analyzer.ts')));
+    assert.ok(fs.existsSync(path.join(cacheDir, 'hooks', 'band', 'types.d.ts')));
+
+    const settings = JSON.parse(fs.readFileSync(path.join(tmpHome, '.claude', 'settings.json'), 'utf8'));
+    assert.ok(settings.statusLine.command.includes('crew-statusline.js'));
+    // Uses absolute process.execPath so non-login subshells never fail with `node: command not found`
+    assert.ok(settings.statusLine.command.startsWith(`"${process.execPath}"`));
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

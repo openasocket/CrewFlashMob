@@ -11,5 +11,9 @@
     "multi-agent",
     "coordinator",
     "skills"
-  ]
+  ],
+  "hooks": [
+    "./hooks/claude-band.json"
+  ],
+  "types": "./hooks/band/types.d.ts"
 }
