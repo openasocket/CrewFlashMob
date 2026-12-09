@@ -483,3 +483,122 @@ test('Claude Code AbovePrompt Band HUD manifest, modules, and absolute-node stat
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('Crew HQ Dashboard defaults to Nordic Blue dark, includes all 3 website palettes, tracks projects, archives reports, and runs re-analysis with diff', async () => {
+  const {
+    registerProjectWorkspace,
+    listRegisteredProjectsPublic,
+    runProjectReanalysis,
+    listArchivedReportsForDashboard,
+  } = require('../lib/hq-reports');
+  const { createCrewHqServer } = require('../lib/hq-server');
+  const { appendBoardPost } = require('../lib/flashmob');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-hq-reports-'));
+  try {
+    const crewCfg = path.join(tmpRoot, 'crew-cfg');
+    const telDir = path.join(crewCfg, 'telemetry');
+    const projDir = path.join(tmpRoot, 'alpha-payments');
+    const boardDir = path.join(projDir, '.crew', 'flashmob', 'security-audit');
+    fs.mkdirSync(boardDir, { recursive: true });
+    const env = { HOME: tmpRoot, CREW_CONFIG_DIR: crewCfg, PATH: '' };
+
+    // Seed initial board with 2 findings (1 critical, 1 medium)
+    let board1 = '';
+    board1 = appendBoardPost(
+      board1,
+      'security-audit',
+      1,
+      'edgelord',
+      'all',
+      [
+        'FINDING | severity=critical | bucket=security | location=src/auth.js:12 | title=Unchecked JWT alg none | evidence=Allows forged tokens',
+        'FINDING | severity=medium | bucket=ux | location=src/form.html:40 | title=Missing focus-visible ring | evidence=Keyboard focus hidden',
+      ].join('\n')
+    );
+    fs.writeFileSync(path.join(boardDir, 'board.md'), board1, 'utf8');
+
+    // 1. Register project & verify public listing strips raw host path
+    registerProjectWorkspace(projDir, { telemetryDir: telDir, env, harness: 'claude' });
+    const pubProjects = listRegisteredProjectsPublic(telDir);
+    assert.equal(pubProjects.length, 1);
+    assert.equal(pubProjects[0].project, 'alpha-payments');
+    assert.equal(pubProjects[0].canReanalyze, true);
+    assert.ok(!JSON.stringify(pubProjects).includes(tmpRoot), 'Public project list must never leak raw host paths');
+
+    // 2. Run first analysis snapshot
+    const run1 = runProjectReanalysis({ project: 'alpha-payments', telemetryDir: telDir, env });
+    assert.equal(run1.ok, true);
+    assert.equal(run1.report.totalFindings, 2);
+    assert.equal(run1.comparison, null);
+
+    // 3. Remediate the critical finding on the board and launch Re-Analysis via CLI
+    let board2 = '';
+    board2 = appendBoardPost(
+      board2,
+      'security-audit',
+      1,
+      'edgelord',
+      'all',
+      'FINDING | severity=medium | bucket=ux | location=src/form.html:40 | title=Missing focus-visible ring | evidence=Keyboard focus hidden'
+    );
+    fs.writeFileSync(path.join(boardDir, 'board.md'), board2, 'utf8');
+
+    const cliRe = runCli(['reanalyze', '--project', 'alpha-payments', '--json'], { env, cwd: projDir });
+    assert.equal(cliRe.ok, true);
+    const reJson = JSON.parse(cliRe.stdout);
+    assert.equal(reJson.report.totalFindings, 1);
+    assert.ok(reJson.comparison);
+    assert.equal(reJson.comparison.resolvedCount, 1);
+    assert.equal(reJson.comparison.newCount, 0);
+    assert.ok(reJson.comparison.riskScoreDelta <= 0);
+
+    const archived = listArchivedReportsForDashboard(telDir);
+    assert.equal(archived.length, 2);
+
+    // 4. Verify rendered dashboard HTML has Nordic Blue default dark, all 3 website palettes, Reports tab, and zero host path leakage
+    const dashHtml = fs.readFileSync(path.join(telDir, 'dashboard.html'), 'utf8');
+    assert.match(dashHtml, /data-theme="dark"\s+data-palette="blue"/);
+    assert.match(dashHtml, /#0a0e14/i);
+    assert.match(dashHtml, /data-palette-choice="blue"/);
+    assert.match(dashHtml, /data-palette-choice="green"/);
+    assert.match(dashHtml, /data-palette-choice="purple"/);
+    assert.match(dashHtml, /Nordic Blue/);
+    assert.match(dashHtml, /Forest Green/);
+    assert.match(dashHtml, /Obsidian Purple/);
+    assert.match(dashHtml, /id="view-reports"/);
+    assert.match(dashHtml, /id="launch-reanalyze-btn"/);
+    assert.ok(!dashHtml.includes(tmpRoot), 'Dashboard HTML must never leak raw host paths');
+
+    // 5. Verify loopback live HQ server CSRF protection and live POST /api/reanalyze
+    const srv = createCrewHqServer({ cwd: projDir, env, telemetryDir: telDir });
+    const info = await srv.listen(0);
+    try {
+      assert.equal(info.host, '127.0.0.1');
+      // Reject missing/invalid CSRF token
+      const badResp = await fetch(`${info.url}api/reanalyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: 'alpha-payments' }),
+      });
+      assert.equal(badResp.status, 403);
+
+      // Succeed with valid CSRF token
+      const okResp = await fetch(`${info.url}api/reanalyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Crew-Token': info.csrfToken },
+        body: JSON.stringify({ project: 'alpha-payments' }),
+      });
+      assert.equal(okResp.status, 200);
+      const okBody = await okResp.json();
+      assert.equal(okBody.ok, true);
+      assert.equal(okBody.report.project, 'alpha-payments');
+      assert.ok(okBody.comparison);
+      assert.ok(okBody.snapshot && Array.isArray(okBody.snapshot.reports) && okBody.snapshot.reports.length >= 3);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

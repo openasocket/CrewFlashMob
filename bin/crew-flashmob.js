@@ -95,6 +95,22 @@ function loadHqDashboard() {
   return hqDashboardMod;
 }
 
+let hqReportsMod = null;
+function loadHqReports() {
+  if (!hqReportsMod) {
+    hqReportsMod = require('../lib/hq-reports');
+  }
+  return hqReportsMod;
+}
+
+let hqServerMod = null;
+function loadHqServer() {
+  if (!hqServerMod) {
+    hqServerMod = require('../lib/hq-server');
+  }
+  return hqServerMod;
+}
+
 let statusBarMod = null;
 function loadStatusBar() {
   if (!statusBarMod) {
@@ -1489,6 +1505,22 @@ function runCli(argv, io = {}) {
       env,
     });
 
+    // Archive into Crew HQ Reports history so it appears in the Dashboard Reports tab
+    try {
+      const { archiveCrewReport } = loadHqReports();
+      archiveCrewReport(fullReport, {
+        env,
+        cwd: resolvedCwd,
+        title: flags.get('--title'),
+        project: flags.get('--target'),
+        source: 'cli-report',
+        boardCount: boardPaths.length,
+        forceNew: true,
+      });
+    } catch {
+      // Non-fatal: never block report generation if local telemetry dir is unavailable
+    }
+
     const resolveSafeOutput = (rawOut, label) => {
       if (typeof rawOut !== 'string' || !rawOut.trim() || rawOut.includes('\0')) {
         throw new Error(`Invalid ${label} path`);
@@ -1569,17 +1601,85 @@ function runCli(argv, io = {}) {
     };
   }
 
+  if (cmd === 'reanalyze') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'reanalyze',
+      booleans: ['--json'],
+      values: ['--project', '--cwd', '--theme', '--palette'],
+      allowFreeTextValues: ['--project'],
+    });
+    const asJson = flags.has('--json');
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    const { resolveTelemetryDir, ensureSafeTelemetryDir, collectCrewHqSnapshot } = loadHqTelemetry();
+    const { runProjectReanalysis } = loadHqReports();
+    const { renderCrewHqDashboardHtml, VALID_PALETTES } = loadHqDashboard();
+    const telemetryDir = resolveTelemetryDir(env);
+    ensureSafeTelemetryDir(telemetryDir);
+
+    const themeRaw = (flags.get('--theme') || 'dark').trim().toLowerCase();
+    const paletteRaw = (flags.get('--palette') || 'blue').trim().toLowerCase();
+    const effectiveTheme = themeRaw === 'light' ? 'light' : 'dark';
+    const effectivePalette = VALID_PALETTES.has(paletteRaw) ? paletteRaw : 'blue';
+
+    const result = runProjectReanalysis({
+      project: flags.get('--project') || undefined,
+      cwd: flags.get('--project') ? undefined : resolvedCwd,
+      telemetryDir,
+      env,
+    });
+
+    // Rebuild static dashboard.html so the new report & diff appear immediately
+    try {
+      const snapshot = collectCrewHqSnapshot({ cwd: resolvedCwd, env, telemetryDir });
+      const html = renderCrewHqDashboardHtml(snapshot, { theme: effectiveTheme, palette: effectivePalette });
+      writeAtomicNoFollow(path.join(telemetryDir, 'dashboard.html'), html, 'dashboard HTML', 0o600, telemetryDir);
+    } catch {
+      // Non-fatal
+    }
+
+    const rpt = result.report;
+    const cmp = result.comparison;
+    const humanLines = [
+      `CrewFlashMob Re-Analysis Complete: ${result.project}`,
+      `  Report ID  : ${rpt.reportId}`,
+      `  Risk Grade : Grade ${rpt.riskGrade} (score ${rpt.overallRiskScore}/100 · ${rpt.totalFindings} findings · ${rpt.boardCount} boards)`,
+      ...(cmp
+        ? [
+            `  Comparison : vs ${cmp.previousReportId} (${cmp.gradeBefore} -> ${cmp.gradeAfter}, risk delta ${cmp.riskScoreDelta >= 0 ? '+' : ''}${cmp.riskScoreDelta}, resolved ${cmp.resolvedCount}, new ${cmp.newCount}, persisting ${cmp.persistingCount})`,
+          ]
+        : ['  Comparison : Initial baseline report archived for this project']),
+      `  Dashboard  : ${path.join(telemetryDir, 'dashboard.html')}`,
+    ];
+
+    return {
+      ok: true,
+      stdout: asJson ? `${JSON.stringify(result)}\n` : `${humanLines.join('\n')}\n`,
+      data: result,
+    };
+  }
+
   if (cmd === 'dashboard') {
     const flags = parseCommandFlags(args, {
       commandName: 'dashboard',
-      booleans: ['--json'],
-      values: ['--out', '--theme', '--title', '--cwd'],
+      booleans: ['--json', '--serve', '--no-open'],
+      values: ['--out', '--theme', '--palette', '--title', '--cwd', '--port'],
       allowFreeTextValues: ['--title'],
+      numericValues: ['--port'],
     });
     const asJson = flags.has('--json');
+    const serveMode = flags.has('--serve');
     const themeRaw = (flags.get('--theme') || 'dark').trim().toLowerCase();
     if (themeRaw !== 'light' && themeRaw !== 'dark') {
       throw new Error(`Invalid --theme "${themeRaw}": expected light or dark`);
+    }
+    const paletteRaw = (flags.get('--palette') || 'blue').trim().toLowerCase();
+    const { renderCrewHqDashboardHtml, VALID_PALETTES } = loadHqDashboard();
+    if (!VALID_PALETTES.has(paletteRaw)) {
+      throw new Error(`Invalid --palette "${paletteRaw}": expected blue, green, or purple`);
+    }
+    const portNum = flags.get('--port') !== undefined ? Number(flags.get('--port')) : 0;
+    if (!Number.isInteger(portNum) || portNum < 0 || portNum > 65535) {
+      throw new Error(`Invalid --port "${flags.get('--port')}": expected 0..65535`);
     }
     const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
     const {
@@ -1589,12 +1689,15 @@ function runCli(argv, io = {}) {
       collectCrewHqSnapshot,
       capHqSnapshot,
     } = loadHqTelemetry();
-    const { renderCrewHqDashboardHtml } = loadHqDashboard();
 
     const telemetryDir = resolveTelemetryDir(env);
     ensureSafeTelemetryDir(telemetryDir);
     const snapshot = collectCrewHqSnapshot({ cwd: resolvedCwd, env, telemetryDir });
-    const html = renderCrewHqDashboardHtml(snapshot, { theme: themeRaw, title: flags.get('--title') });
+    const html = renderCrewHqDashboardHtml(snapshot, {
+      theme: themeRaw,
+      palette: paletteRaw,
+      title: flags.get('--title'),
+    });
 
     const outFlag = flags.get('--out');
     let outPath = path.join(telemetryDir, 'dashboard.html');
@@ -1617,16 +1720,30 @@ function runCli(argv, io = {}) {
     const p = snapshot.portfolio || {};
     const displayOut = path.isAbsolute(outFlag || '') ? outPath : (path.relative(resolvedCwd, outPath) || 'dashboard.html');
     const humanLines = [
-      `CrewFlashMob HQ Dashboard Ready (${snapshot.cacheBackend})`,
+      `CrewFlashMob HQ Dashboard Ready (${snapshot.cacheBackend} · ${paletteRaw}/${themeRaw})`,
       `  HTML Dashboard : ${outPath}`,
       `  Economics      : $${Number(p.costUsd || 0).toFixed(2)} spend · $${Number(p.cacheSavingsUsd || 0).toFixed(2)} cache saved (${Number(p.cacheHitPct || 0).toFixed(1)}% hit) · ${p.sessions || 0} sessions / ${p.turns || 0} turns`,
       `  Verified Value : ${Number(p.totalVerifiedVvu || 0).toFixed(2)} VV (${p.verifiedWins || 0} verified wins, ${p.unverifiedWins || 0} quarantined at 0 VV) · ${Number(p.deliveryPaceVvPerHr || 0).toFixed(1)} VV/hr`,
+      `  Projects/Rpts  : ${(snapshot.workspaces || []).length} project(s) · ${(snapshot.reports || []).length} archived report(s)`,
       `  Crew Roster    : ${snapshot.installedAgentCount || 0} / ${(snapshot.agents || []).length} installed`,
     ];
     return {
       ok: true,
       stdout: asJson ? `${JSON.stringify({ ...capped, dashboardFile: displayOut })}\n` : `${humanLines.join('\n')}\n`,
       data: { ...capped, dashboardPath: outPath },
+      ...(serveMode
+        ? {
+            serveConfig: {
+              cwd: resolvedCwd,
+              env,
+              telemetryDir,
+              theme: themeRaw,
+              palette: paletteRaw,
+              title: flags.get('--title'),
+              port: portNum,
+            },
+          }
+        : {}),
     };
   }
 
@@ -2113,7 +2230,24 @@ if (require.main === module) {
     if (res && res.stdout) {
       process.stdout.write(res.stdout);
     }
-    if (res && (res.ok === false || (typeof res.exitCode === 'number' && res.exitCode !== 0))) {
+    if (res && res.serveConfig) {
+      const { createCrewHqServer } = loadHqServer();
+      const srv = createCrewHqServer(res.serveConfig);
+      srv
+        .listen(res.serveConfig.port || 0)
+        .then((info) => {
+          process.stdout.write(`  Live HQ Server : ${info.url} (loopback-only · Ctrl+C to stop)\n`);
+          const shutdown = () => {
+            srv.close().finally(() => process.exit(0));
+          };
+          process.on('SIGINT', shutdown);
+          process.on('SIGTERM', shutdown);
+        })
+        .catch((err) => {
+          process.stderr.write(`Error starting live HQ server: ${err.message}\n`);
+          process.exit(1);
+        });
+    } else if (res && (res.ok === false || (typeof res.exitCode === 'number' && res.exitCode !== 0))) {
       process.exit(typeof res.exitCode === 'number' && res.exitCode !== 0 ? res.exitCode : 1);
     }
   } catch (err) {
