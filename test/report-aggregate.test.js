@@ -24,6 +24,8 @@ const {
   formatWinsJsonl,
   loadGraphBlastIndex,
   loadBaselineFindings,
+  parseBaselineChecks,
+  computeBaselineDelta,
   planFullCrewAudit,
   parseFindingsFromBoard,
   buildRepoFileIndex,
@@ -2335,6 +2337,197 @@ test('planFullCrewAudit({ baseline }) and CLI audit-plan --baseline isolate base
     assert.equal(emptyPlan.totalAgents, 1);
     assert.equal(emptyPlan.baseline.verifierHandle, null);
     assert.equal(emptyPlan.baseline.findingCount, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('parseBaselineChecks, computeBaselineDelta, and report --baseline render 4-way Baseline Regression Delta safely within <= 8 KiB JSON', () => {
+  const sampleBody = [
+    'Baseline check format: BASELINE_CHECK | id=<BASE-###> | status=persisting|fixed|unable_to_verify | location=<path:lines> | evidence=<proof>',
+    '```markdown',
+    'BASELINE_CHECK | id=BASE-999 | status=fixed | location=ignored.js:1 | evidence=inside code fence',
+    '```',
+    'BASELINE_CHECK | id=BASE-001 | status=persisting | location=src/api/auth.js:42 | evidence=still allows a || b bypass',
+    '- BASELINE_CHECK | id=BASE-002 | status=fixed | evidence=removed fallback in src/api/auth.js:90 <script>alert(1)</script>',
+    '`BASELINE_CHECK | id=BASE-003 | status=fixed | location=src/ui.js:10 | evidence=`',
+    'BASELINE_CHECK | id=BASE-004 | status=unable-to-verify | location=src/legacy.js:5 | evidence=file relocated',
+    'BASELINE_CHECK | id=BASE-005 | status=bogus_status | location=src/x.js:1 | evidence=ignored',
+  ].join('\n');
+
+  const checks = parseBaselineChecks(sampleBody, { handle: BASELINE_VERIFIER_HANDLE, board: 'run2', postNumber: 3 });
+  assert.equal(checks.length, 4);
+  assert.deepEqual(
+    checks.map((c) => [c.id, c.status]),
+    [
+      ['BASE-001', 'persisting'],
+      ['BASE-002', 'fixed'],
+      ['BASE-003', 'fixed'],
+      ['BASE-004', 'unable_to_verify'],
+    ]
+  );
+  assert.equal(checks[0].evidence, 'still allows a || b bypass');
+  assert.equal(checks[1].location, '');
+  assert.equal(checks[2].evidence, '');
+
+  // O(N) adversarial resilience on huge malformed input
+  const t0 = performance.now();
+  const advChecks = parseBaselineChecks(`BASELINE_CHECK | id=${'A'.repeat(20000)} | status=fixed | evidence=${'|'.repeat(20000)}`);
+  assert.equal(advChecks.length, 0);
+  assert.ok(performance.now() - t0 < 50);
+
+  // Edge cases in computeBaselineDelta:
+  //   - BASE-001: persisting via BASELINE_CHECK
+  //   - BASE-002: fixed with concrete evidence
+  //   - BASE-003: status=fixed with EMPTY evidence -> notRechecked (file covered = true)
+  //   - BASE-004: unable_to_verify -> notRechecked (file covered = false)
+  //   - BASE-005: re-reported in Run 2 despite conflicting status=fixed check -> persisting (conflictingFixedCheck: true)
+  const delta = computeBaselineDelta(
+    [
+      { baselineId: 'BASE-001', title: 'Auth bypass', severity: 'critical', bucket: 'security', location: 'src/api/auth.js:42' },
+      { baselineId: 'BASE-002', title: 'Token fallback', severity: 'high', bucket: 'security', location: 'src/api/auth.js:90' },
+      { baselineId: 'BASE-003', title: 'Missing aria label', severity: 'medium', bucket: 'usability', location: 'src/ui.js:10' },
+      { baselineId: 'BASE-004', title: 'Legacy SQL concat', severity: 'high', bucket: 'security', location: 'src/legacy.js:5' },
+      { baselineId: 'BASE-005', title: 'Open redirect in login', severity: 'high', bucket: 'security', location: 'src/login.js:15' },
+    ],
+    [
+      { id: 'F-01', title: 'Open redirect in login', severity: 'high', bucket: 'security', location: 'src/login.js:15', evidence: 'unvalidated next param' },
+      { id: 'F-02', title: 'Unbounded upload size', severity: 'medium', bucket: 'scalability', location: 'src/upload.js:22', evidence: 'no Content-Length cap' },
+    ],
+    [
+      ...checks,
+      { id: 'BASE-005', status: 'fixed', location: 'src/login.js:15', evidence: 'claimed fixed inaccurately' },
+    ],
+    {
+      available: true,
+      files: [
+        { relPath: 'src/api/auth.js', status: 'full', intervals: [{ start: 1, end: 120 }] },
+        { relPath: 'src/ui.js', status: 'full', intervals: [{ start: 1, end: 80 }] },
+        { relPath: 'src/legacy.js', status: 'unread', intervals: [] },
+      ],
+    }
+  );
+
+  assert.equal(delta.available, true);
+  assert.equal(delta.baselineCount, 5);
+  assert.equal(delta.currentCount, 2);
+  assert.deepEqual(
+    delta.persisting.map((p) => [p.baselineId, p.matchedBy]),
+    [
+      ['BASE-001', 'baseline_check'],
+      ['BASE-005', 'run2_match'],
+    ]
+  );
+  assert.equal(delta.persisting[1].conflictingFixedCheck, true);
+  assert.deepEqual(delta.fixed.map((f) => f.baselineId), ['BASE-002']);
+  assert.deepEqual(delta.newFindings.map((n) => n.id), ['F-02']);
+  assert.deepEqual(
+    delta.notRechecked.map((nr) => [nr.baselineId, nr.fileWasCoveredInRun2]),
+    [
+      ['BASE-003', true],
+      ['BASE-004', false],
+    ]
+  );
+  assert.equal(delta.counts.coverageGapNotRechecked, 1);
+  assert.equal(
+    delta.counts.persisting + delta.counts.fixed + delta.counts.notRechecked,
+    delta.baselineCount
+  );
+
+  // End-to-end report aggregation, rendering (Markdown/HTML/Human), and CLI `report --baseline`
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-report-delta-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'src', 'auth.js'), 'line1\nline2\nline3\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'src', 'ui.jsx'), 'ui1\nui2\nui3\n', 'utf8');
+
+    const priorPath = path.join(tmpDir, 'prior-report.json');
+    fs.writeFileSync(
+      priorPath,
+      JSON.stringify({
+        findings: [
+          { id: 'F-01', title: 'Auth Fallback Bypass', severity: 'high', bucket: 'security', location: 'src/auth.js:2', evidence: 'fallback active' },
+          { id: 'F-02', title: 'Keyboard Trap in Modal', severity: 'medium', bucket: 'usability', location: 'src/ui.jsx:2', evidence: 'focus stuck' },
+        ],
+      }),
+      'utf8'
+    );
+
+    let run2Board = '';
+    run2Board = appendBoardPost(run2Board, 'delta-run2', 1, 'coordinator', 'all', 'Run 2 started.');
+    run2Board = appendBoardPost(
+      run2Board,
+      'delta-run2',
+      2,
+      'tinfoil-audit',
+      'coordinator',
+      [
+        'FINDING | severity=critical | bucket=security | risk=breach | title=New SSRF in Webhook Fetcher | location=src/auth.js:3 | evidence=unvalidated callback URL | recommendation=Restrict egress',
+        'COVERAGE | file=src/auth.js | lines=all | mode=full',
+      ].join('\n')
+    );
+    run2Board = appendBoardPost(
+      run2Board,
+      'delta-run2',
+      3,
+      BASELINE_VERIFIER_HANDLE,
+      'coordinator',
+      'BASELINE_CHECK | id=BASE-001 | status=fixed | location=src/auth.js:2 | evidence=removed fallback <script>alert(1)</script>'
+    );
+
+    const run2BoardPath = path.join(tmpDir, 'run2-board.md');
+    fs.writeFileSync(run2BoardPath, run2Board, 'utf8');
+
+    const report = aggregateCrewReport({
+      boards: ['run2-board.md'],
+      baseline: ['prior-report.json'],
+      cwd: tmpDir,
+      title: 'Run 2 Baseline Delta Audit',
+    });
+
+    // Baseline file inside cwd must not inflate Run-2 file coverage inventory
+    assert.equal(report.coverage.totalFiles, 2);
+    assert.equal(report.baselineDelta.available, true);
+    assert.equal(report.baselineDelta.counts.persisting, 0);
+    assert.equal(report.baselineDelta.counts.fixed, 1);
+    assert.equal(report.baselineDelta.counts.newFindings, 1);
+    assert.equal(report.baselineDelta.counts.notRechecked, 1);
+    assert.equal(report.baselineDelta.notRechecked[0].fileWasCoveredInRun2, false);
+
+    const md = renderMarkdownReport(report);
+    assert.ok(md.includes('## Baseline Regression Delta'));
+    assert.ok(md.includes('Coverage-Gap Alert:'));
+    assert.ok(md.includes('### Fixed (1)'));
+    assert.ok(md.includes('### New Findings (1)'));
+    assert.ok(md.includes('### Not Rechecked (1)'));
+    assert.ok(md.includes('`no (coverage gap)`'));
+    assert.ok(!md.includes('Built with The Crew'));
+
+    const html = renderHtmlReport(report, { theme: 'dark' });
+    assert.ok(html.includes('Baseline Regression Delta'));
+    assert.ok(html.includes('No (Coverage Gap)'));
+    assert.ok(!html.includes('<script>alert(1)</script>'));
+    assert.ok(!html.includes('Built with The Crew'));
+
+    const human = formatAggregateReportHuman(report);
+    assert.ok(human.includes('Baseline Regression Delta: persisting=0, fixed=1, new=1, notRechecked=1 (coverageGap=1)'));
+    assert.ok(human.includes('fileWasCoveredInRun2=false (COVERAGE GAP)'));
+
+    const cliJson = runCli(
+      ['report', '--cwd', tmpDir, '--boards', 'run2-board.md', '--baseline', 'prior-report.json', '--json'],
+      { cwd: tmpDir, env: {} }
+    );
+    assert.equal(cliJson.ok, true);
+    assert.ok(Buffer.byteLength(cliJson.stdout, 'utf8') <= MAX_REPORT_OUTPUT_BYTES);
+    const parsedCli = JSON.parse(cliJson.stdout);
+    assert.equal(parsedCli.baselineDelta.counts.fixed, 1);
+    assert.equal(parsedCli.baselineDelta.counts.notRechecked, 1);
+    assert.equal(parsedCli.baselineDelta.notRechecked[0].fileWasCoveredInRun2, false);
+
+    assert.throws(
+      () => runCli(['report', '--cwd', tmpDir, '--boards', 'run2-board.md', '--baseline', ' , ', '--json'], { cwd: tmpDir, env: {} }),
+      /Missing value for --baseline/
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

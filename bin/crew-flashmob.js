@@ -210,6 +210,57 @@ function formatAggregateReportHuman(report, outputs = null) {
       }
     }
   }
+  if (report.baselineDelta && report.baselineDelta.available === true) {
+    const bd = report.baselineDelta;
+    const persisting = Array.isArray(bd.persisting) ? bd.persisting : [];
+    const fixed = Array.isArray(bd.fixed) ? bd.fixed : [];
+    const newFindings = Array.isArray(bd.newFindings) ? bd.newFindings : [];
+    const notRechecked = Array.isArray(bd.notRechecked) ? bd.notRechecked : [];
+    const dc = bd.counts || {
+      persisting: persisting.length,
+      fixed: fixed.length,
+      newFindings: newFindings.length,
+      notRechecked: notRechecked.length,
+      coverageGapNotRechecked: notRechecked.filter((i) => !i.fileWasCoveredInRun2).length,
+    };
+    lines.push(
+      `  Baseline Regression Delta: persisting=${dc.persisting}, fixed=${dc.fixed}, new=${dc.newFindings}, notRechecked=${dc.notRechecked} (coverageGap=${dc.coverageGapNotRechecked || 0}) [baseline=${bd.baselineCount ?? 0}, current=${bd.currentCount ?? 0}, checks=${bd.baselineCheckCount ?? 0}]`
+    );
+    if (persisting.length > 0) {
+      lines.push(`    Persisting (${persisting.length}):`);
+      for (const p of persisting.slice(0, 12)) {
+        const curRef = p.currentFindingId ? `, run2=${p.currentFindingId}` : '';
+        lines.push(
+          `      - ${p.baselineId} [${p.severity}] ${p.title} (${p.location || 'repository'}, matchedBy=${p.matchedBy || 'run2_match'}${curRef})`
+        );
+      }
+      if (persisting.length > 12) lines.push(`      ... (+${persisting.length - 12} more)`);
+    }
+    if (fixed.length > 0) {
+      lines.push(`    Fixed (${fixed.length}):`);
+      for (const f of fixed.slice(0, 12)) {
+        lines.push(`      - ${f.baselineId} [${f.severity}] ${f.title} (${f.verifiedLocation || f.location || 'repository'}) — ${f.evidence || 'verified'}`);
+      }
+      if (fixed.length > 12) lines.push(`      ... (+${fixed.length - 12} more)`);
+    }
+    if (newFindings.length > 0) {
+      lines.push(`    New Findings (${newFindings.length}):`);
+      for (const nf of newFindings.slice(0, 12)) {
+        lines.push(`      - ${nf.id || 'NEW'} [${nf.severity}] ${nf.title} (${nf.location || 'repository'})`);
+      }
+      if (newFindings.length > 12) lines.push(`      ... (+${newFindings.length - 12} more)`);
+    }
+    if (notRechecked.length > 0) {
+      lines.push(`    Not Rechecked (${notRechecked.length}):`);
+      for (const nr of notRechecked.slice(0, 12)) {
+        const covTag = nr.fileWasCoveredInRun2 ? 'fileWasCoveredInRun2=true' : 'fileWasCoveredInRun2=false (COVERAGE GAP)';
+        lines.push(
+          `      - ${nr.baselineId} [${nr.severity}] ${nr.title} (${nr.location || 'repository'}, ${covTag}, status=${nr.checkStatus || 'missing'})`
+        );
+      }
+      if (notRechecked.length > 12) lines.push(`      ... (+${notRechecked.length - 12} more)`);
+    }
+  }
   lines.push('  Buckets:');
   for (const b of report.buckets || []) {
     const src = b.sources && b.sources.length > 0 ? ` [${b.sources.join(', ')}]` : '';
@@ -843,7 +894,7 @@ function formatUsage() {
     '                               Atomically export full telemetry dataset to --out',
     '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--cwd <d>] [--max-shard-kb <n>] [--no-shard] [--json]',
     '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave)',
-    '  report --boards <p1,p2,...> [--title <t>] [--target <t>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
+    '  report --boards <p1,p2,...> [--baseline <p1,p2,...>] [--title <t>] [--target <t>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
     '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML risk visuals + crew.verifiable-wins.v1 ledger (<= 8 KiB JSON)',
     '  dashboard [--out <html>] [--theme dark|light] [--cwd <d>] [--json]',
     '                               Build standalone Crew HQ & Command Center HTML dashboard + SQLite telemetry cache (zero LLM tokens, <= 8 KiB JSON)',
@@ -1578,7 +1629,7 @@ function runCli(argv, io = {}) {
     const flags = parseCommandFlags(args, {
       commandName: 'report',
       booleans: ['--json', '--build-graph'],
-      values: ['--boards', '--title', '--target', '--graph', '--out', '--html', '--wins-out', '--assets-dir', '--theme', '--cwd'],
+      values: ['--boards', '--baseline', '--title', '--target', '--graph', '--out', '--html', '--wins-out', '--assets-dir', '--theme', '--cwd'],
       allowFreeTextValues: ['--title', '--target'],
     });
     const asJson = flags.has('--json');
@@ -1590,6 +1641,14 @@ function runCli(argv, io = {}) {
     const boardPaths = boardsRaw.split(',').map((s) => s.trim()).filter(Boolean);
     if (boardPaths.length === 0) {
       throw new Error('Missing required --boards <path1,path2,...>');
+    }
+    const baselineRaw = flags.get('--baseline');
+    let baselinePaths;
+    if (baselineRaw !== undefined) {
+      baselinePaths = baselineRaw.split(',').map((s) => s.trim()).filter(Boolean);
+      if (baselinePaths.length === 0) {
+        throw new Error('Missing value for --baseline <path1,path2,...>');
+      }
     }
     const themeRaw = (flags.get('--theme') || 'light').trim().toLowerCase();
     if (themeRaw !== 'light' && themeRaw !== 'dark') {
@@ -1617,6 +1676,7 @@ function runCli(argv, io = {}) {
 
     const fullReport = aggregateCrewReport({
       boards: boardPaths,
+      baseline: baselinePaths,
       title: flags.get('--title'),
       target: flags.get('--target'),
       graphPath: flags.get('--graph'),
