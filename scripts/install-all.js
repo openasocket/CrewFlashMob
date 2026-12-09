@@ -558,16 +558,20 @@ function syncStandaloneSkillsDir(skillsRoot, label, harnessId, stopDir = null) {
   if (rootSt && !rootSt.isDirectory()) {
     throw new Error(`Invalid ${label}: must be a directory (${skillsRoot})`);
   }
-  fs.mkdirSync(resolvedRoot, { recursive: true });
 
-  // Pre-flight check all managed skill directories before mutating any of them
-  for (const slug of SKILL_SLUGS) {
-    const dst = path.join(resolvedRoot, slug);
-    const existingSkill = assertNoSymlinksInTree(dst, `${label}/${slug}`);
-    if (existingSkill && !existingSkill.isDirectory()) {
-      throw new Error(`Invalid ${label}/${slug}: must be a directory (${dst})`);
+  // Pre-flight check all managed skill directories before creating or mutating any directory
+  if (rootSt) {
+    for (const slug of SKILL_SLUGS) {
+      const dst = path.join(resolvedRoot, slug);
+      const existingSkill = assertNoSymlinksInTree(dst, `${label}/${slug}`);
+      if (existingSkill && !existingSkill.isDirectory()) {
+        throw new Error(`Invalid ${label}/${slug}: must be a directory (${dst})`);
+      }
     }
   }
+
+  fs.mkdirSync(resolvedRoot, { recursive: true });
+  assertNoAncestorSymlinks(resolvedRoot, label, stopDir);
 
   for (const slug of SKILL_SLUGS) {
     const src = path.join(ROOT, 'skills', slug);
@@ -1481,6 +1485,11 @@ function syncAntigravity(binPath, home, version, opts) {
     };
   }
 
+  assertNoAncestorSymlinks(agyPluginsRoot, 'Antigravity plugins root', home);
+  const agyRootSt = assertNotSymlinkIfExists(agyPluginsRoot, 'Antigravity plugins root');
+  if (agyRootSt && !agyRootSt.isDirectory()) {
+    throw new Error(`Invalid Antigravity plugins root: must be a directory (${agyPluginsRoot})`);
+  }
   assertNoAncestorSymlinks(agyPluginDir, 'Antigravity plugin dir', home);
   copyHarnessBundle(ROOT, agyPluginDir, 'antigravity', home);
   applyAntigravityPluginMode(agyPluginDir, opts.antigravityMode, home);
@@ -1579,6 +1588,11 @@ function syncGeminiCli(binPath, home, version, opts) {
     return { id: 'gemini', harness: 'Gemini CLI', detected: true, action: `would sync ~/.gemini/extensions/${PLUGIN_ID} -> v${version}` };
   }
   const extDir = path.join(geminiExtRoot, PLUGIN_ID);
+  assertNoAncestorSymlinks(geminiExtRoot, 'Gemini extensions root', home);
+  const extRootSt = assertNotSymlinkIfExists(geminiExtRoot, 'Gemini extensions root');
+  if (extRootSt && !extRootSt.isDirectory()) {
+    throw new Error(`Invalid Gemini extensions root: must be a directory (${geminiExtRoot})`);
+  }
   assertNoAncestorSymlinks(extDir, 'Gemini extension dir', home);
   copyHarnessBundle(ROOT, extDir, 'gemini', home);
   return { id: 'gemini', harness: 'Gemini CLI', detected: true, action: `synced ~/.gemini/extensions/${PLUGIN_ID} -> v${version}` };
@@ -1592,6 +1606,11 @@ function syncCursor(home, version, opts) {
     return { id: 'cursor', harness: 'Cursor', detected: true, action: `would sync ~/.cursor/plugins/${PLUGIN_ID} -> v${version}` };
   }
   const dest = path.join(cursorRoot, 'plugins', PLUGIN_ID);
+  assertNoAncestorSymlinks(cursorRoot, 'Cursor root', home);
+  const cursorRootSt = assertNotSymlinkIfExists(cursorRoot, 'Cursor root');
+  if (cursorRootSt && !cursorRootSt.isDirectory()) {
+    throw new Error(`Invalid Cursor root: must be a directory (${cursorRoot})`);
+  }
   assertNoAncestorSymlinks(dest, 'Cursor plugin dir', home);
   copyHarnessBundle(ROOT, dest, 'cursor', home);
   const skillsDir = path.join(cursorRoot, 'skills');
@@ -1614,6 +1633,11 @@ function syncCopilot(binPath, home, version, opts) {
     return { id: 'copilot', harness: 'GitHub Copilot CLI', detected: true, action: `would sync ~/.copilot/plugins/${PLUGIN_ID} -> v${version}` };
   }
   const stopDir = resolveStopDir(copilotRoot, home);
+  assertNoAncestorSymlinks(copilotRoot, 'Copilot root', stopDir);
+  const copilotRootSt = assertNotSymlinkIfExists(copilotRoot, 'Copilot root');
+  if (copilotRootSt && !copilotRootSt.isDirectory()) {
+    throw new Error(`Invalid Copilot root: must be a directory (${copilotRoot})`);
+  }
   const dest = path.join(copilotRoot, 'plugins', PLUGIN_ID);
   assertNoAncestorSymlinks(dest, 'Copilot plugin dir', stopDir);
   copyHarnessBundle(ROOT, dest, 'copilot', stopDir);
@@ -1627,6 +1651,11 @@ function syncPi(binPath, home, version, opts) {
   if (opts.dryRun) {
     return { id: 'pi', harness: 'Pi / Oh My Pi', detected: true, action: `would sync ~/.pi/agent/skills/crew* -> v${version}` };
   }
+  assertNoAncestorSymlinks(piRoot, 'Pi agent root', home);
+  const piRootSt = assertNotSymlinkIfExists(piRoot, 'Pi agent root');
+  if (piRootSt && !piRootSt.isDirectory()) {
+    throw new Error(`Invalid Pi agent root: must be a directory (${piRoot})`);
+  }
   syncStandaloneSkillsDir(path.join(piRoot, 'skills'), 'Pi skills dir', 'pi', home);
   return { id: 'pi', harness: 'Pi / Oh My Pi', detected: true, action: `synced ~/.pi/agent/skills/crew* -> v${version}` };
 }
@@ -1637,6 +1666,11 @@ function syncOpenCode(binPath, home, version, opts) {
   if (!binPath && !hasDir) return { id: 'opencode', harness: 'OpenCode', detected: false, action: 'skipped (not installed)' };
   if (opts.dryRun) {
     return { id: 'opencode', harness: 'OpenCode', detected: true, action: `would sync ~/.config/opencode/skills/crew* -> v${version}` };
+  }
+  assertNoAncestorSymlinks(openCodeRoot, 'OpenCode root', home);
+  const openCodeRootSt = assertNotSymlinkIfExists(openCodeRoot, 'OpenCode root');
+  if (openCodeRootSt && !openCodeRootSt.isDirectory()) {
+    throw new Error(`Invalid OpenCode root: must be a directory (${openCodeRoot})`);
   }
   syncStandaloneSkillsDir(path.join(openCodeRoot, 'skills'), 'OpenCode skills dir', 'opencode', home);
   return { id: 'opencode', harness: 'OpenCode', detected: true, action: `synced ~/.config/opencode/skills/crew* -> v${version}` };

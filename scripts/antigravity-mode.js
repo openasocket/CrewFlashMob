@@ -238,6 +238,9 @@ function syncAntigravityGlobalRule(home, mode = 'skills', stopDir = null) {
     throw new Error(`Invalid Antigravity .gemini dir: must be a directory (${geminiDir})`);
   }
   const existingStat = assertNotSymlinkIfExists(geminiMdPath, 'Antigravity GEMINI.md');
+  if (existingStat && !existingStat.isFile()) {
+    throw new Error(`Invalid Antigravity GEMINI.md: must be a regular file (${geminiMdPath})`);
+  }
   const existing = existingStat
     ? readRegularFileBounded(geminiMdPath, MAX_CONFIG_BYTES, 'Antigravity GEMINI.md', stopDir)
     : '';
