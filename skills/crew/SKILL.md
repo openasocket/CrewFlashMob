@@ -22,7 +22,7 @@ Inspect the first argument or user intent and follow the matching skill:
 3. **`status` (`/crew status`):**
    - Run `crew-flashmob status` (auto-detecting installed personas across harnesses + `$CREW_CONFIG_DIR/registry/personas`, active `.crew/flashmob/*/board.md` boards, and the detected runtime harness) and report concisely.
 4. **`report` (`/crew report [goal or target]`):**
-   - Run `crew-flashmob audit-plan --json` to batch installed Crew personas into read-only waves (`<= 8` slices/wave, `writes: false`), run each wave so agents post structured `FINDING | ...` lines to `board.md`, then run `crew-flashmob report --boards <p1,p2> --out <md> --html <html> --assets-dir <dir>` to aggregate bucketed findings with source attribution and executive SVG/HTML risk visuals.
+   - Run `crew-flashmob audit-plan --json` to batch installed Crew personas into read-only waves (`<= 8` slices/wave, `writes: false`) with resolved `skillPath` direct-`Read` briefs, run each wave with explicit file/line coverage floors (never arbitrary tool-call caps) so agents post structured `FINDING | ...` lines to `board.md`, then run `crew-flashmob report --boards <p1,p2> --out <md> --html <html> --assets-dir <dir>` to aggregate bucketed findings with source attribution and executive SVG/HTML risk visuals.
 5. **Ensemble activation verbs (`on`, `off`, `enable`, `disable`, `lite`, `full`, `paranoid`):**
    - Defer to the installed Crew personas' session activation hooks (`hooks/activation.js`); do not start a flashmob.
 6. **General multi-persona request (no explicit subcommand):**
@@ -32,8 +32,10 @@ Inspect the first argument or user intent and follow the matching skill:
 ## Harness & Quota Rule
 
 Run `crew-flashmob harness` (or let `crew-flashmob plan --json` auto-detect the active harness) and follow only the active harness's spawn policy:
-- **Antigravity (`1x`):** Never call `define_subagent` or custom plugin agents (`4x`). Run writers via built-in `self` and read-only checkers via built-in `research`, loading the persona's `skills/<skill>/SKILL.md` (or `agents.disabled/<role>.md` when the checker has no separate skill).
-- **Claude Code / Cursor / Gemini CLI / Copilot / Pi / OpenCode / Grok / Codex:** Prefer skills-only defaults (Claude Code, Cursor, Gemini CLI, Copilot, Pi, and OpenCode default to installed persona skills); on Codex use built-in `worker` (writers) / `explorer` (read-only workers/verifiers) with persona skills; on Grok use `general-purpose` for writers and `explore` for read-only workers/verifiers (`max_depth = 1`, `max_concurrent <= 4`).
+- **Direct file `Read` on `skillPath` (never the `Skill` tool):** Standby Crew skills set `disable-model-invocation: true` for 0-byte idle overhead. Every spawned worker/verifier MUST read its persona methodology directly via the file `Read` tool on `member.skillPath` (or installed `skills/<skill>/SKILL.md`, falling back to `agents.disabled/<role>.md`) — **never** invoke the `Skill` tool on standby skills.
+- **No arbitrary tool-call caps:** Never inject tool-call caps (e.g., *"aim for at most 20 tool calls"*) into audit or worker briefs — LLMs treat soft caps as early-stop cues; enforce explicit file/line coverage floors instead.
+- **Antigravity (`1x`):** Never call `define_subagent` or custom plugin agents (`4x`). Run writers via built-in `self` and read-only checkers via built-in `research`, reading `member.skillPath` (or `skills/<skill>/SKILL.md` / `agents.disabled/<role>.md`) directly with `Read`.
+- **Claude Code / Cursor / Gemini CLI / Copilot / Pi / OpenCode / Grok / Codex:** Spawn workers in skills-only mode and have them file-`Read` `member.skillPath` / `SKILL.md` directly (never the `Skill` tool); on Codex use built-in `worker` (writers) / `explorer` (read-only workers/verifiers); on Grok use `general-purpose` for writers and `explore` for read-only workers/verifiers (`max_depth = 1`, `max_concurrent <= 4`).
 
 ## Git Commit Trailer & Release Notes
 

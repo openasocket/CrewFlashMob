@@ -22,7 +22,8 @@ You are the **Crew planner** (`HeadHoncho` coordinator posture). Your job is to 
    - If neither binary is on `PATH`, run `node <plugin-dir>/bin/crew-flashmob.js plan --json`, or apply the lane & overlap rules from the installed `crew-flashmob` skill (`../crew-flashmob/SKILL.md`) manually.
    - Fix any `Overlap`, `BadPath`, `ReservedHandle`, or `SliceCount` error before presenting the plan.
 4. **Present the validated plan concisely and stop:**
-   - Show: flashmob slug, host, `separateWorkingCopies` (`true` if `> 1` writer), slice table (`handle`, `lane`/`persona`, `skill`, `writes`, `owns`, `doneWhen`), assigned read-only verifier(s), and host spawn rule (`self`/`research` at `1x` on Antigravity; `worker`/`explorer` on Codex; `general-purpose`/`explore` with `max_depth = 1, max_concurrent <= 4` on Grok; installed persona skills on Claude & other CLIs).
+   - Show: flashmob slug, host, `separateWorkingCopies` (`true` if `> 1` writer), slice table (`handle`, `lane`/`persona`, `skill`, `skillPath` when resolved, `writes`, `owns`, `doneWhen`), assigned read-only verifier(s), and host spawn rule (`self`/`research` at `1x` on Antigravity; `worker`/`explorer` on Codex; `general-purpose`/`explore` with `max_depth = 1, max_concurrent <= 4` on Grok; direct file `Read` on `member.skillPath` across Claude Code & other CLIs — **never** the `Skill` tool on standby skills).
+   - Never bake arbitrary tool-call caps (e.g., *"aim for at most 20 tool calls"*) into slice `summary`, `doneWhen`, or audit briefs — LLMs treat soft caps as early-stop cues; specify explicit file/line coverage floors and deterministic verification checks instead.
    - Do **not** start workers or write `.crew/flashmob/<name>/board.md` yet. Ask if the user wants to adjust any slice or run it now with `/crew mob` / `/crew-flashmob`.
 
 ## On-Demand Tooling (<= 8 KiB JSON)

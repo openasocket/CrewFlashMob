@@ -329,12 +329,30 @@ test('all skills/*/SKILL.md and sibling openai.yaml satisfy minimal standby cont
       `${skillMdRel}: frontmatter must declare disable-model-invocation: true`,
     );
 
-    // Zero inline dataset blobs and zero unsafe pipe-to-shell instructions in skills
+    // Zero inline dataset blobs, zero hardcoded home paths, and zero unsafe pipe-to-shell instructions in skills
     assertNoInlineDatasetBlobs(body, skillMdRel);
+    assert.equal(
+      HARDCODED_HOME_PATH_RE.test(raw),
+      false,
+      `${skillMdRel}: hardcoded user-home path detected`,
+    );
     assert.equal(
       /\b(?:curl|wget)\b[\s\S]{0,160}\|\s*(?:sudo\s+)?(?:ba|z)?sh\b/i.test(raw),
       false,
       `${skillMdRel}: forbidden curl|sh or wget|sh instruction`,
+    );
+
+    // Every coordinator skill must enforce direct file Read on skillPath (never Skill tool on standby skills)
+    // and forbid arbitrary tool-call caps in favor of explicit file/line coverage floors.
+    assert.equal(
+      body.includes('skillPath') && body.includes('`Read`') && body.includes('`Skill` tool'),
+      true,
+      `${skillMdRel}: must instruct workers to load persona methodology via direct file Read on skillPath (never Skill tool)`,
+    );
+    assert.equal(
+      body.includes('tool-call caps') && body.includes('coverage floors'),
+      true,
+      `${skillMdRel}: must forbid arbitrary tool-call caps and require explicit coverage floors`,
     );
 
     // Sibling agents/openai.yaml parity

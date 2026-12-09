@@ -83,13 +83,18 @@ The monitor is you. Do not start a monitor agent. If a wave returns no board pos
 
 ## How to start a worker
 
-Give each worker only its brief: goal, owned paths, forbidden paths, and done-when. Tell it to read the skill named on that member (falling back to `agents.disabled/<skill>.md` or `agents/<skill>.md` when a persona's read-only checker ships as an agent role rather than a separate `SKILL.md`), use the installed version, and not invent a version or a link.
+Pass each worker its planned `member.brief`: goal, owned/inspected paths, forbidden paths, `skillPath` (when resolved by `crew-flashmob plan --json` or `audit-plan --json`), and done-when. Enforce two non-negotiable brief rules:
 
-- **Antigravity (`1x`):** writers use built-in `self`; read-only workers/verifiers use built-in `research`. Load the persona skill (or `agents.disabled/<role>.md`) into that helper. Never call `define_subagent` or custom plugin agents.
-- **Codex:** use built-in `worker` for writers and `explorer` for read-only workers/verifiers (loaded with the persona skill) under bounded concurrency (`max_concurrent_threads_per_session <= 4`, `max_depth = 1`).
-- **Grok:** use `general-purpose` for writers and `explore` for read-only workers/verifiers (`max_depth = 1`, `max_concurrent <= 4`).
+1. **Direct file `Read` on `skillPath` (never the `Skill` tool):** Standby Crew persona skills declare `disable-model-invocation: true` to keep idle context at 0 bytes. Every worker and verifier MUST load its persona methodology by calling the file `Read` tool directly on `member.skillPath` (or locating the installed `skills/<skill>/SKILL.md` on disk, falling back to `agents.disabled/<skill>.md` or `agents/<skill>.md` when a read-only checker ships as an agent file) — **never** invoke the `Skill` tool on standby skills (which triggers CLI refusal traps). Follow that `SKILL.md` verbatim, use the installed persona version, and never invent a version or a link.
+2. **Never inject arbitrary tool-call caps — use coverage floors:** Never add soft or hard tool-call caps (e.g., *"aim for at most 20 tool calls"*, *"keep under 15 reads"*) to audit or worker briefs — LLMs treat soft caps as early-stop cues and skim large files. Require explicit file/line coverage floors instead (read assigned files, line ranges, and trust-boundary files in full before concluding, and record any skipped files explicitly).
+
+Harness spawn rules:
+
+- **Antigravity (`1x`):** writers use built-in `self`; read-only workers/verifiers use built-in `research`. Have the helper file-`Read` `member.skillPath` (or `skills/<skill>/SKILL.md` / `agents.disabled/<role>.md`) directly — never invoke the `Skill` tool on standby skills, and never call `define_subagent` or custom plugin agents.
+- **Claude Code & other CLIs:** spawn each worker subagent with `member.brief` and have it file-`Read` `member.skillPath` (or its installed `skills/<skill>/SKILL.md` / `agents.disabled/<role>.md`) directly — **never** invoke the `Skill` tool on standby skills. A session persona file-`Read`s its basis `SKILL.md` directly and includes the session card.
+- **Codex:** use built-in `worker` for writers and `explorer` for read-only workers/verifiers (reading `member.skillPath` / persona `SKILL.md` directly) under bounded concurrency (`max_concurrent_threads_per_session <= 4`, `max_depth = 1`).
+- **Grok:** use `general-purpose` for writers and `explore` for read-only workers/verifiers (`max_depth = 1`, `max_concurrent <= 4`), reading `member.skillPath` / persona `SKILL.md` directly.
 - **Crew app:** start an official worker on the named persona. A session persona uses its basis persona plus the session card.
-- **Claude Code & other CLIs:** start an official worker via that persona's installed skill (or `agents.disabled/<role>.md` in skills-only mode). A session persona loads its basis skill and includes the session card.
 
 When the plan says `separateWorkingCopies`, give each writer its own working copy (e.g., `workspace: "share"` or git worktree) and land those changes before removing the copy. One writer may use the current workspace.
 
@@ -119,7 +124,7 @@ Run only when needed (zero standby cost; no auto-installs):
 - **Post-wave Gate 1/2 diff check:** `crew-flashmob verify-diff --handle <h|all> --plan <p> --json` enforces disjoint writer ownership and read-only verifiers.
 - **Pre-landing Gate 1/2/3 board audit:** `crew-flashmob board audit --file .crew/flashmob/<name>/board.md --json` verifies roster, ownership, verifiers, and `<= 3` rounds.
 - **Wave telemetry & sizing:** `crew-flashmob telemetry summary --json` and `crew-flashmob telemetry recommend --json` surface token burn, slice-size hints, and cross-family pairing.
-- **Full-Crew Executive Audit & Visual Report:** `crew-flashmob audit-plan --json` batches all installed personas into read-only waves (`<= 8`/wave); `crew-flashmob report --boards <b1,b2> --out report.md --html briefing.html --assets-dir charts` aggregates findings into 4 executive buckets with persona attribution and 7 SVG risk charts (`<= 8 KiB` JSON summary).
+- **Full-Crew Executive Audit & Visual Report:** `crew-flashmob audit-plan --json` batches all installed personas into read-only waves (`<= 8`/wave) with resolved `skillPath` direct-`Read` briefs (never add arbitrary tool-call caps — enforce explicit file/line coverage floors); `crew-flashmob report --boards <b1,b2> --out report.md --html briefing.html --assets-dir charts` aggregates findings into 4 executive buckets with persona attribution and 7 SVG risk charts (`<= 8 KiB` JSON summary).
 - **Readiness & optional local CLIs:** `crew-flashmob doctor --json` checks Antigravity `1x` drift and tool/dataset readiness; `node <plugin-dir>/scripts/install-tools.js --check` checks optional CLIs.
 
 ## Git Commit Trailer & Release Notes
