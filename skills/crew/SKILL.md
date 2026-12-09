@@ -14,10 +14,10 @@ You are the **Crew coordinator** (`HeadHoncho` posture). You route, break down, 
 Inspect the first argument or user intent and follow the matching skill:
 
 1. **`plan` (`/crew plan <goal>`):**
-   - Read and follow `skills/crew-plan/SKILL.md`.
+   - Read and follow the installed `crew-plan` skill (`../crew-plan/SKILL.md`).
    - Decompose the request into 1–8 disjoint slices mapped to installed Crew personas, validate with `crew-flashmob plan --json` (or `crew flashmob plan --json` if the full Crew CLI is installed), and present the plan + board preview **without launching workers** until the user approves.
 2. **`mob` or `flashmob` (`/crew mob <goal>`, `/crew flashmob <goal>`):**
-   - Read and follow `skills/crew-flashmob/SKILL.md`.
+   - Read and follow the installed `crew-flashmob` skill (`../crew-flashmob/SKILL.md`).
    - Validate the plan, seed `.crew/flashmob/<name>/board.md`, launch workers in waves, run read-only persona checkers, route any fixes to the owning worker only, and summarize what landed.
 3. **`status` (`/crew status`):**
    - Run `crew-flashmob status` (auto-detecting installed personas across harnesses + `$CREW_CONFIG_DIR/registry/personas`, active `.crew/flashmob/*/board.md` boards, and the detected runtime harness) and report concisely.
@@ -26,8 +26,8 @@ Inspect the first argument or user intent and follow the matching skill:
 5. **Ensemble activation verbs (`on`, `off`, `enable`, `disable`, `lite`, `full`, `paranoid`):**
    - Defer to the installed Crew personas' session activation hooks (`hooks/activation.js`); do not start a flashmob.
 6. **General multi-persona request (no explicit subcommand):**
-   - If the task is exploratory or risky, plan first (`skills/crew-plan/SKILL.md`) and ask for go-ahead.
-   - If the user explicitly asked to execute in parallel across personas, run `skills/crew-flashmob/SKILL.md`.
+   - If the task is exploratory or risky, plan first using the installed `crew-plan` skill (`../crew-plan/SKILL.md`) and ask for go-ahead.
+   - If the user explicitly asked to execute in parallel across personas, run the installed `crew-flashmob` skill (`../crew-flashmob/SKILL.md`).
 
 ## Harness & Quota Rule
 
