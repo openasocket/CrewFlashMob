@@ -11,6 +11,9 @@ const { auditBoard } = require('../lib/board-audit');
 const {
   CREW_WINS_SCHEMA,
   MAX_REPORT_OUTPUT_BYTES,
+  MAX_BASELINE_BYTES,
+  BASELINE_VERIFIER_HANDLE,
+  BASELINE_CHECK_FORMAT_TEMPLATE,
   EXECUTIVE_BUCKETS,
   ORG_RISK_CATEGORIES,
   COVERAGE_FORMAT_TEMPLATE,
@@ -20,6 +23,7 @@ const {
   extractVerifiableAgentWins,
   formatWinsJsonl,
   loadGraphBlastIndex,
+  loadBaselineFindings,
   planFullCrewAudit,
   parseFindingsFromBoard,
   buildRepoFileIndex,
@@ -2045,6 +2049,292 @@ test('closed-loop audit-plan sharding -> worker COVERAGE execution -> report sti
     assert.deepEqual(authoritativeReport.coverage.unreadTrustBoundaryFiles, []);
     assert.equal(authoritativeReport.coverage.isProvisional, false);
     assert.equal(authoritativeReport.overallPosture, 'Low Risk');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('loadBaselineFindings loads report JSON and multi-board Markdown deterministically with stable BASE-### IDs and fail-closed fs-safe guards', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-baseline-load-'));
+  try {
+    const { b1, b2 } = buildTwoWaveSampleBoards();
+    const report = aggregateCrewReport({ boards: [b1, b2], title: 'Prior Run 1', target: 'src' });
+    const capped = capAggregateReport(report);
+
+    const realDir = path.join(tmpDir, 'prior');
+    fs.mkdirSync(realDir, { recursive: true });
+    const fullReportPath = path.join(realDir, 'prior-report-full.json');
+    const cappedReportPath = path.join(realDir, 'prior-report-capped.json');
+    const board1Path = path.join(realDir, 'w1-board.md');
+    const board2Path = path.join(realDir, 'w2-board.md');
+    fs.writeFileSync(fullReportPath, JSON.stringify(report, null, 2), 'utf8');
+    fs.writeFileSync(cappedReportPath, JSON.stringify(capped, null, 2), 'utf8');
+    fs.writeFileSync(board1Path, b1, 'utf8');
+    fs.writeFileSync(board2Path, b2, 'utf8');
+
+    // 1. Load from full report JSON -> deterministic BASE-001..BASE-008
+    const fromFull = loadBaselineFindings(fullReportPath, { cwd: tmpDir });
+    assert.equal(fromFull.length, 8);
+    assert.equal(fromFull[0].baselineId, 'BASE-001');
+    assert.equal(fromFull[0].priorId, 'F-01');
+    assert.equal(fromFull[0].location, 'src/api/admin.js:42');
+    assert.equal(fromFull[0].normPath, 'src/api/admin.js');
+    assert.equal(fromFull[0].lineStart, 42);
+    assert.equal(fromFull[0].lineEnd, 42);
+    assert.equal(fromFull[7].baselineId, 'BASE-008');
+
+    // 2. Load from capped `crew-flashmob report --json` output (string sources)
+    const fromCapped = loadBaselineFindings([cappedReportPath], { cwd: tmpDir });
+    assert.equal(fromCapped.length, capped.findings.length);
+    assert.equal(fromCapped[0].baselineId, 'BASE-001');
+    assert.ok(fromCapped[0].sources.some((s) => s.personaId === 'tinfoil'));
+
+    // 3. Load from multiple board.md files -> deterministic regardless of input order
+    const fromBoardsAB = loadBaselineFindings([board1Path, board2Path], { cwd: tmpDir });
+    const fromBoardsBA = loadBaselineFindings([board2Path, board1Path], { cwd: tmpDir });
+    assert.equal(fromBoardsAB.length, 8);
+    assert.deepEqual(
+      fromBoardsAB.map((f) => `${f.baselineId}:${f.title}:${f.location}`),
+      fromBoardsBA.map((f) => `${f.baselineId}:${f.title}:${f.location}`)
+    );
+
+    // 4. Preserves existing baselineId values and avoids collisions with auto-allocated IDs
+    const customJsonPath = path.join(realDir, 'custom-ids.json');
+    fs.writeFileSync(
+      customJsonPath,
+      JSON.stringify({
+        findings: [
+          { title: 'First without explicit id', severity: 'high', bucket: 'security', location: 'src/a.js:10' },
+          { baselineId: 'BASE-001', title: 'Pinned to BASE-001', severity: 'critical', bucket: 'security', location: 'src/b.js:20' },
+          { baselineId: 'CUSTOM-9', title: 'Custom prefix id', severity: 'medium', bucket: 'usability', location: 'src/c.js:30' },
+        ],
+      }),
+      'utf8'
+    );
+    const fromCustom = loadBaselineFindings(customJsonPath, { cwd: tmpDir });
+    assert.deepEqual(
+      fromCustom.map((f) => f.baselineId),
+      ['BASE-002', 'BASE-001', 'CUSTOM-9']
+    );
+
+    // 5. Fail-closed on symlinked file, symlinked ancestor, `..` traversal, and > 8 MiB file
+    const symlinkFile = path.join(tmpDir, 'baseline-link.json');
+    const symlinkDir = path.join(tmpDir, 'dir-link');
+    fs.symlinkSync(fullReportPath, symlinkFile);
+    fs.symlinkSync(realDir, symlinkDir);
+
+    assert.throws(() => loadBaselineFindings(symlinkFile, { cwd: tmpDir }), /symlink/i);
+    assert.throws(
+      () => loadBaselineFindings(path.join(symlinkDir, 'prior-report-full.json'), { cwd: tmpDir }),
+      /symlink/i
+    );
+    assert.throws(
+      () =>
+        loadBaselineFindings(
+          `${symlinkDir}${path.sep}..${path.sep}prior${path.sep}prior-report-full.json`,
+          { cwd: tmpDir }
+        ),
+      /symlink/i
+    );
+
+    const oversizedPath = path.join(realDir, 'oversized.json');
+    const fd = fs.openSync(oversizedPath, 'w');
+    try {
+      fs.ftruncateSync(fd, MAX_BASELINE_BYTES + 16);
+    } finally {
+      fs.closeSync(fd);
+    }
+    assert.throws(() => loadBaselineFindings(oversizedPath, { cwd: tmpDir }), /exceeds/i);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('planFullCrewAudit({ baseline }) and CLI audit-plan --baseline isolate baseline-verifier, keep discovery workers 100% blind, and pass board audit', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-audit-baseline-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'src', 'api'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'src', 'api', 'admin.js'), 'export function adminExport() {}\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'src', 'app.js'), 'export const app = true;\n', 'utf8');
+
+    const priorReportPath = path.join(tmpDir, 'prior-report.json');
+    const priorFindings = [
+      {
+        id: 'F-01',
+        title: 'SecretBaselineToken Unauthenticated Admin Export <!-- hostile -->',
+        severity: 'critical',
+        bucket: 'security',
+        location: 'src/api/admin.js:42',
+        evidence: 'Missing auth check',
+      },
+      {
+        id: 'F-02',
+        title: 'UniqueBaselineCORS Wildcard Origin',
+        severity: 'high',
+        bucket: 'security',
+        location: 'src/app.js:12',
+        evidence: 'allow_origins=["*"]',
+      },
+    ];
+    fs.writeFileSync(priorReportPath, JSON.stringify({ findings: priorFindings }, null, 2), 'utf8');
+
+    const auditPlan = planFullCrewAudit({
+      name: 'reverify-run',
+      host: 'antigravity',
+      cwd: tmpDir,
+      target: ['.'],
+      personas: ['tinfoil', 'edgelord', 'neckbeard', 'hipster'],
+      baseline: [priorReportPath],
+      skillPaths: {},
+    });
+
+    assert.equal(auditPlan.totalAgents, 5);
+    assert.equal(auditPlan.waveCount, 1);
+    assert.equal(auditPlan.baselineCheckFormat, BASELINE_CHECK_FORMAT_TEMPLATE);
+    assert.equal(auditPlan.baseline.verifierHandle, BASELINE_VERIFIER_HANDLE);
+    assert.equal(auditPlan.baseline.findingCount, 2);
+    assert.deepEqual(auditPlan.baseline.findingIds, ['BASE-001', 'BASE-002']);
+
+    // Prior report stored in cwd must NOT leak into discovery shards
+    assert.ok(auditPlan.coverageManifest);
+    for (const shard of auditPlan.coverageManifest.shards) {
+      assert.equal(shard.targets.some((t) => t.includes('prior-report.json')), false);
+    }
+
+    const workers = auditPlan.waves[0].plan.members.filter((m) => m.kind === 'worker');
+    const verifier = workers.find((w) => w.handle === BASELINE_VERIFIER_HANDLE);
+    const discoveryWorkers = workers.filter((w) => w.handle !== BASELINE_VERIFIER_HANDLE);
+
+    assert.ok(verifier, 'expected dedicated baseline-verifier slice');
+    assert.equal(verifier.writes, false);
+    assert.equal(verifier.personaId, 'edgelord');
+    assert.equal(verifier.role, 'audit');
+    assert.equal(verifier.spawn, 'research');
+    assert.equal(verifier.baselineVerifier, true);
+    assert.deepEqual(verifier.baselineFindingIds, ['BASE-001', 'BASE-002']);
+    assert.ok(verifier.brief.includes('BASE-001'));
+    assert.ok(verifier.brief.includes('BASE-002'));
+    assert.ok(verifier.brief.includes('BASELINE_CHECK | id=<BASE-###>'));
+    assert.ok(verifier.brief.includes('UniqueBaselineCORS'));
+    assert.equal(verifier.brief.includes('<!--'), false, 'hostile HTML comment must be neutralized in brief');
+
+    assert.equal(discoveryWorkers.length, 4);
+    for (const dw of discoveryWorkers) {
+      assert.equal(dw.writes, false);
+      assert.equal(dw.brief.includes('BASE-001'), false, `${dw.handle} brief leaked BASE-001`);
+      assert.equal(dw.brief.includes('BASE-002'), false, `${dw.handle} brief leaked BASE-002`);
+      assert.equal(dw.brief.includes('SecretBaselineToken'), false, `${dw.handle} brief leaked prior title`);
+      assert.equal(dw.brief.includes('UniqueBaselineCORS'), false, `${dw.handle} brief leaked prior title`);
+      assert.equal(dw.brief.includes('BASELINE_CHECK'), false, `${dw.handle} brief leaked BASELINE_CHECK`);
+    }
+
+    // Resulting seeded & completed wave board passes all 3 board audit gates (including disjointOwnership)
+    assert.equal(
+      auditBoard({ boardText: auditPlan.waves[0].plan.board, plan: auditPlan }).gates.disjointOwnership,
+      true
+    );
+    let completedBoard = auditPlan.waves[0].plan.board;
+    for (const dw of discoveryWorkers) {
+      completedBoard = appendBoardPost(
+        completedBoard,
+        auditPlan.waves[0].flashmob,
+        parseBoard(completedBoard).posts.length + 1,
+        dw.handle,
+        'coordinator',
+        'NO_FINDINGS'
+      );
+    }
+    completedBoard = appendBoardPost(
+      completedBoard,
+      auditPlan.waves[0].flashmob,
+      parseBoard(completedBoard).posts.length + 1,
+      BASELINE_VERIFIER_HANDLE,
+      'coordinator',
+      [
+        'BASELINE_CHECK | id=BASE-001 | status=persisting | location=src/api/admin.js:42 | evidence=still unauthenticated',
+        'BASELINE_CHECK | id=BASE-002 | status=fixed | location=src/app.js:12 | evidence=restricted origins list',
+      ].join('\n')
+    );
+    for (const v of auditPlan.waves[0].plan.members.filter((m) => m.kind === 'verifier')) {
+      completedBoard = appendBoardPost(
+        completedBoard,
+        auditPlan.waves[0].flashmob,
+        parseBoard(completedBoard).posts.length + 1,
+        v.handle,
+        'coordinator',
+        'PASS'
+      );
+    }
+
+    const boardAuditReport = auditBoard({ boardText: completedBoard, plan: auditPlan });
+    assert.equal(boardAuditReport.readyToLand, true);
+    assert.deepEqual(boardAuditReport.gates, {
+      disjointOwnership: true,
+      verified1to4: true,
+      idempotentBoard: true,
+    });
+    const boardOnlyReport = auditBoard({ boardText: completedBoard });
+    assert.equal(boardOnlyReport.readyToLand, true);
+    assert.equal(boardOnlyReport.gates.disjointOwnership, true);
+
+    // CLI `audit-plan --baseline` wiring (JSON + human output)
+    const cliJson = runCli(
+      [
+        'audit-plan',
+        '--name',
+        'cli-baseline-test',
+        '--host',
+        'antigravity',
+        '--personas',
+        'tinfoil,hipster',
+        '--baseline',
+        'prior-report.json',
+        '--cwd',
+        tmpDir,
+        '--json',
+      ],
+      { cwd: tmpDir, env: {} }
+    );
+    assert.equal(cliJson.ok, true);
+    const parsedCli = JSON.parse(cliJson.stdout);
+    assert.equal(parsedCli.totalAgents, 3);
+    assert.equal(parsedCli.baseline.verifierHandle, BASELINE_VERIFIER_HANDLE);
+    assert.deepEqual(parsedCli.baseline.findingIds, ['BASE-001', 'BASE-002']);
+
+    const cliHuman = runCli(
+      [
+        'audit-plan',
+        '--name',
+        'cli-baseline-test',
+        '--host',
+        'antigravity',
+        '--personas',
+        'tinfoil,hipster',
+        '--baseline',
+        'prior-report.json',
+        '--cwd',
+        tmpDir,
+      ],
+      { cwd: tmpDir, env: {} }
+    );
+    assert.equal(cliHuman.ok, true);
+    assert.match(cliHuman.stdout, /Baseline Re-Verification: 2 prior finding\(s\) -> @baseline-verifier/);
+    assert.match(cliHuman.stdout, /Baseline Check Format: BASELINE_CHECK/);
+
+    // Clean baseline with 0 findings does not append an idle baseline-verifier
+    const emptyPath = path.join(tmpDir, 'empty-report.json');
+    fs.writeFileSync(emptyPath, JSON.stringify({ findings: [] }), 'utf8');
+    const emptyPlan = planFullCrewAudit({
+      name: 'empty-baseline',
+      host: 'claude',
+      cwd: tmpDir,
+      personas: ['tinfoil'],
+      baseline: [emptyPath],
+      skillPaths: {},
+    });
+    assert.equal(emptyPlan.totalAgents, 1);
+    assert.equal(emptyPlan.baseline.verifierHandle, null);
+    assert.equal(emptyPlan.baseline.findingCount, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -145,6 +145,17 @@ function formatAuditPlanHuman(auditPlan) {
   if (auditPlan.coverageFormat) {
     lines.push(`  Coverage Format: ${auditPlan.coverageFormat}`);
   }
+  if (auditPlan.baselineCheckFormat) {
+    lines.push(`  Baseline Check Format: ${auditPlan.baselineCheckFormat}`);
+  }
+  if (auditPlan.baseline) {
+    const bl = auditPlan.baseline;
+    const omittedSuffix =
+      bl.briefOmittedCount > 0 ? ` (${bl.briefIncludedCount} in brief, ${bl.briefOmittedCount} omitted)` : '';
+    lines.push(
+      `  Baseline Re-Verification: ${bl.findingCount} prior finding(s) -> ${bl.verifierHandle ? `@${bl.verifierHandle}` : 'none'}${omittedSuffix}`
+    );
+  }
   if (auditPlan.coverageManifest) {
     const cm = auditPlan.coverageManifest;
     lines.push(
@@ -830,7 +841,7 @@ function formatUsage() {
     '                               Recommend slice sizing and cross-family reviewer pairing (<= 8 KiB)',
     '  telemetry export --out <p> [--db <p>] [--flashmob <slug>] [--persona <id>] [--format json|ndjson] [--cwd <d>] [--json]',
     '                               Atomically export full telemetry dataset to --out',
-    '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--cwd <d>] [--max-shard-kb <n>] [--no-shard] [--json]',
+    '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--cwd <d>] [--max-shard-kb <n>] [--no-shard] [--json]',
     '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave)',
     '  report --boards <p1,p2,...> [--title <t>] [--target <t>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
     '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML risk visuals + crew.verifiable-wins.v1 ledger (<= 8 KiB JSON)',
@@ -1502,7 +1513,7 @@ function runCli(argv, io = {}) {
     const flags = parseCommandFlags(args, {
       commandName: 'audit-plan',
       booleans: ['--json', '--no-shard'],
-      values: ['--name', '--host', '--target', '--buckets', '--personas', '--cwd', '--max-shard-kb'],
+      values: ['--name', '--host', '--target', '--buckets', '--personas', '--baseline', '--cwd', '--max-shard-kb'],
       numericValues: ['--max-shard-kb'],
     });
     const asJson = flags.has('--json');
@@ -1516,6 +1527,14 @@ function runCli(argv, io = {}) {
         throw new Error(`Invalid --max-shard-kb "${maxShardKbRaw}": expected number between 0.5 and 16384`);
       }
       maxShardKb = parsedKb;
+    }
+    const baselineRaw = flags.get('--baseline');
+    let baselinePaths;
+    if (baselineRaw !== undefined) {
+      baselinePaths = baselineRaw.split(',').map((s) => s.trim()).filter(Boolean);
+      if (baselinePaths.length === 0) {
+        throw new Error('Missing value for --baseline <path1,path2,...>');
+      }
     }
     const { planFullCrewAudit } = loadReportAggregate();
     const { resolvePersonaSkillPaths } = loadCrewInfra();
@@ -1541,6 +1560,7 @@ function runCli(argv, io = {}) {
       target: splitCsv(flags.get('--target')),
       buckets: splitCsv(flags.get('--buckets')),
       personas: splitCsv(flags.get('--personas')),
+      baseline: baselinePaths,
       cwd: resolvedCwd,
       maxShardKb,
       noShard,
