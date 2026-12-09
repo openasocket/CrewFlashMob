@@ -1225,5 +1225,25 @@ test('7. resolvePersonaSkillPaths resolves Claude cache, direct plugin dirs, and
     if (trySymlink(externalSkillFile, claudeMdPath, 'file')) {
       assert.throws(() => syncClaudeStandbyDiscoveryBridge(claudeRoot, tmpDir), /symlink/i);
     }
+
+    // 7h. Isolated `.crew-homes/<profile>` agent home resolves real outer-home SKILL.md without following profile symlinks
+    const crewProfileHome = path.join(fakeHome, '.crew-homes', 'antigravity-antigravity-testprofile');
+    fs.mkdirSync(path.join(crewProfileHome, '.gemini', 'config'), { recursive: true });
+    trySymlink(
+      path.join(fakeHome, '.gemini', 'config', 'plugins'),
+      path.join(crewProfileHome, '.gemini', 'config', 'plugins'),
+      process.platform === 'win32' ? 'junction' : 'dir'
+    );
+    const profileResolved = resolvePersonaSkillPaths(
+      { HOME: crewProfileHome, USERPROFILE: crewProfileHome },
+      'antigravity',
+      ['hipster', 'hipster-verify', 'neckbeard', 'leafsym', 'ancsym'],
+      { stopDir: tmpDir }
+    );
+    assert.equal(profileResolved.hipster, hipsterAgy);
+    assert.equal(profileResolved['hipster-verify'], hipsterVerifyAgy);
+    assert.equal(profileResolved.neckbeard, neckbeardLatest);
+    assert.equal(Object.prototype.hasOwnProperty.call(profileResolved, 'leafsym'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(profileResolved, 'ancsym'), false);
   });
 });

@@ -189,8 +189,17 @@ test('full multi-wave CLI lifecycle chains plan --semantic-check -> verify-diff 
     assert.equal(recoRes.status, 0, `telemetry recommend failed: ${recoRes.stderr}`);
     assert.ok(Buffer.byteLength(recoRes.stdout, 'utf8') <= 8192);
 
-    // 6. Doctor check on the same workspace
-    const docRes = runCli(['doctor', '--cwd', tmpDir, '--json'], { cwd: tmpDir });
+    // 6. Doctor check on the same workspace (hermetic HOME so host crew-home symlinks never leak in)
+    const fakeHome = path.join(tmpDir, '.isolated-home');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    const isolatedEnv = {
+      ...process.env,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      XDG_CONFIG_HOME: path.join(fakeHome, '.config'),
+      CREW_CONFIG_DIR: path.join(fakeHome, '.config', 'crew'),
+    };
+    const docRes = runCli(['doctor', '--cwd', tmpDir, '--json'], { cwd: tmpDir, env: isolatedEnv });
     assert.equal(docRes.status, 0, `doctor failed: ${docRes.stderr}`);
     const docPayload = JSON.parse(docRes.stdout);
     assert.equal(docPayload.schemaVersion, 1);

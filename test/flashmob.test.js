@@ -416,6 +416,9 @@ test('runtime harness detector honors precedence, fails closed on bogus CREW_HAR
   assert.equal(detectRuntimeHarness({ CODEX_THREAD_ID: 't1' }).host, 'codex');
   assert.equal(detectRuntimeHarness({ GROK_SESSION_ID: 'g1' }).host, 'grok');
   assert.equal(detectRuntimeHarness({ AGY_SESSION_ID: 'a1' }).host, 'antigravity');
+  assert.equal(detectRuntimeHarness({ ANTIGRAVITY_CONVERSATION_ID: 'c1' }).host, 'antigravity');
+  assert.equal(detectRuntimeHarness({ ANTIGRAVITY_AGENT: '1' }).host, 'antigravity');
+  assert.equal(detectRuntimeHarness({ AGY_CONFIG_DIR: '/tmp/agy' }).host, 'antigravity');
   assert.equal(detectRuntimeHarness({ CLAUDECODE: '1', CREW_HARNESS: 'codex' }).host, 'codex');
   assert.throws(() => detectRuntimeHarness({ CREW_HARNESS: 'evil-host' }), /Invalid CREW_HARNESS/);
 
