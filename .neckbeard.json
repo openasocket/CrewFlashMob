@@ -1,0 +1,107 @@
+{
+  "shared": true,
+  "load": "",
+  "boundaries": {
+    "external": {
+      "ingress": [
+        "bin/crew-flashmob.js->cli-in",
+        "hooks/crew-statusline.js->cli-in",
+        "hooks/crew-telemetry-hook.js->cli-in",
+        "lib/scenario-topics.js->cli-in",
+        "scripts/build-assets.py->cli-in",
+        "scripts/install-all.js->cli-in",
+        "scripts/install-personas.js->cli-in",
+        "scripts/install-tools.js->cli-in",
+        "scripts/run-scenarios.js->cli-in",
+        "examples/scenarios/01-product-page-privacy/verify.js->cli-in",
+        "examples/scenarios/02-customer-feature-safely/verify.js->cli-in",
+        "examples/scenarios/03-boardroom-sales-pack/verify.js->cli-in",
+        "examples/scenarios/05-maestro-cue-social-marketing/reference/scripts/publish-post.js->cli-in"
+      ],
+      "egress": [],
+      "supply": [
+        ".github/workflows/ci.yml->ci"
+      ]
+    },
+    "internal": {
+      "auth": [
+        "lib/crew-infra.js->auth",
+        "scripts/install-tools.js->auth",
+        "examples/scenarios/04-executive-ppt-deck/reference/scripts/build-deck.js->auth",
+        "examples/scenarios/05-maestro-cue-social-marketing/verify.js->auth"
+      ],
+      "data": [
+        "bin/crew-flashmob.js->fs,serde",
+        "hooks/crew-statusline.js->serde",
+        "hooks/crew-telemetry-hook.js->serde",
+        "lib/agent-runner.js->fs,serde",
+        "lib/crew-infra.js->sql,fs,serde",
+        "lib/cue-yaml.js->fs",
+        "lib/fs-safe.js->fs,serde",
+        "lib/graph-owner.js->fs,serde",
+        "lib/hq-dashboard.js->serde",
+        "lib/hq-telemetry.js->sql,fs,serde",
+        "lib/live-monitor.js->fs",
+        "lib/model-profiles.js->sql,fs,serde",
+        "lib/report-aggregate.js->fs,serde",
+        "lib/scenario-topics.js->serde",
+        "lib/semantic-overlap.js->fs,serde",
+        "lib/status-bar.js->fs,serde"
+      ],
+      "exec": [
+        "lib/agent-runner.js->proc",
+        "lib/crew-infra.js->proc,crypto",
+        "lib/fs-safe.js->crypto",
+        "lib/graph-owner.js->proc",
+        "lib/hq-telemetry.js->crypto",
+        "lib/model-profiles.js->crypto",
+        "lib/report-aggregate.js->proc,crypto",
+        "lib/slice-audit.js->proc",
+        "lib/wave-telemetry.js->proc",
+        "scripts/antigravity-mode.js->crypto",
+        "scripts/build-assets.py->proc",
+        "scripts/install-all.js->proc,crypto",
+        "scripts/install-personas.js->proc",
+        "scripts/install-tools.js->proc",
+        "examples/scenarios/05-maestro-cue-social-marketing/reference/scripts/publish-post.js->crypto,env"
+      ],
+      "ai": [
+        "bin/crew-flashmob.js->ai",
+        "lib/agent-runner.js->ai",
+        "lib/crew-infra.js->ai",
+        "lib/flashmob.js->ai",
+        "lib/harness.js->ai",
+        "lib/hq-telemetry.js->ai",
+        "lib/model-profiles.js->ai",
+        "lib/wave-telemetry.js->ai",
+        "scripts/antigravity-mode.js->ai",
+        "scripts/install-all.js->ai",
+        "scripts/install-personas.js->ai",
+        "scripts/run-scenarios.js->ai"
+      ]
+    }
+  },
+  "architecture": {
+    "fileCount": 49,
+    "moduleCount": 7,
+    "boundaryFileCount": 37,
+    "bridgeCount": 13,
+    "flowCount": 5,
+    "modules": [
+      "scripts:gateway(6f,5b)",
+      "examples:gateway(16f,4b)",
+      "hooks:gateway(2f,2b)",
+      "lib:gateway(19f,1b)",
+      "bin:gateway(1f,1b)",
+      ".github/workflows:pipeline(1f,0b)",
+      "skills:core(4f,0b)"
+    ],
+    "flows": [
+      "bin->lib",
+      "examples->lib",
+      "hooks->lib",
+      "lib->scripts",
+      "scripts->lib"
+    ]
+  }
+}
