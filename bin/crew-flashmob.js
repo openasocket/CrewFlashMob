@@ -135,6 +135,80 @@ function loadModelProfiles() {
   return modelProfilesMod;
 }
 
+let funnelAuditMod = null;
+function loadFunnelAudit() {
+  if (!funnelAuditMod) {
+    funnelAuditMod = require('../lib/funnel-audit');
+  }
+  return funnelAuditMod;
+}
+
+function formatFunnelIndexHuman(stage0, cacheDiff = null) {
+  const chains = (stage0.directBypassSignals && stage0.directBypassSignals.sourceToSinkChains) || [];
+  const crossChains = chains.filter((c) => c.crossSubsystem);
+  const lines = [
+    `CrewFlashMob Funnel Stage 0 Index (graph=${stage0.graphSource}, files=${stage0.totalFiles}, bytes=${stage0.totalBytes}, subsystems=${stage0.subsystemCount})`,
+    `  Cross-Subsystem Edges: ${(stage0.crossSubsystemEdges || []).length} | Source->Sink Chains: ${chains.length} (${crossChains.length} cross-subsystem) | Trust Boundaries: ${(stage0.directBypassSignals.trustBoundaryFiles || []).length}`,
+  ];
+  if (cacheDiff) {
+    lines.push(
+      `  Dossier Cache: ${cacheDiff.cacheHitCount}/${cacheDiff.totalSubsystems} hits (${cacheDiff.cacheHitRatePct}%), ${cacheDiff.cacheMissCount} miss(es), impacted=${cacheDiff.impactedSubsystems.length}`
+    );
+  }
+  for (const s of (stage0.subsystems || []).slice(0, 12)) {
+    lines.push(
+      `  - ${s.id} (${s.fileCount}f, ${Math.round(s.totalBytes / 1024)} KiB, risk=${s.riskScore}, src=${s.sourceCount}, sink=${s.sinkCount}, crypto=${s.cryptoCount}, tb=${s.trustBoundaryFiles.length})`
+    );
+  }
+  if ((stage0.subsystems || []).length > 12) {
+    lines.push(`  ... (+${stage0.subsystems.length - 12} more subsystem(s))`);
+  }
+  if (crossChains.length > 0) {
+    lines.push(`  Top Cross-Subsystem Source->Sink Chains:`);
+    for (const c of crossChains.slice(0, 5)) {
+      lines.push(`    - ${c.id} [${c.sink.severity}] ${c.source.kind} -> ${c.sink.kind}: ${c.path.join(' -> ')}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function formatFunnelPlanHuman(plan) {
+  if (plan.stage === 'stage1-subsystems') {
+    const cs = plan.cacheSummary || {};
+    const lines = [
+      `CrewFlashMob Funnel Stage 1 Plan: ${plan.name} (host=${plan.host}, slices=${plan.totalSlices}, waves=${plan.waveCount})`,
+      `  Dossier Cache: ${cs.cacheHitCount || 0}/${cs.totalSubsystems || 0} hits (${cs.cacheHitRatePct || 0}% skipped), ${cs.cacheMissCount || 0} subsystem(s) to read (${Math.round((cs.missBytes || 0) / 1024)} KiB)`,
+    ];
+    for (const w of plan.waves || []) {
+      lines.push(`  Wave ${w.wave} (${w.flashmob}, ${w.sliceCount} slices -> ${w.boardPath}): ${(w.subsystems || []).join(', ')}`);
+    }
+    if ((plan.shardFilesWritten || []).length > 0) {
+      lines.push(`  Untruncated Shard Files: ${plan.shardFilesWritten.length} written under .crew/audit/${plan.name}/shards/`);
+    }
+    return lines.join('\n');
+  }
+  if (plan.stage === 'stage2-specialists') {
+    const lines = [
+      `CrewFlashMob Funnel Stage 2 Plan: ${plan.name} (host=${plan.host}, tier=${plan.tier}, agents=${plan.totalAgents}, waves=${plan.waveCount})`,
+      `  Dossier Context: ${plan.dossierContextBytes} bytes | Seam Assumption Pairs: ${plan.assumptionPairCount}${plan.dossierIndexPath ? ` | Index: ${plan.dossierIndexPath}` : ''}`,
+    ];
+    for (const w of plan.waves || []) {
+      lines.push(`  Wave ${w.wave} (${w.flashmob}, ${w.sliceCount} pull-based specialists -> ${w.boardPath}): ${(w.personas || []).join(', ')}`);
+    }
+    return lines.join('\n');
+  }
+  if (plan.stage === 'stage3-verifier') {
+    const lines = [
+      `CrewFlashMob Funnel Stage 3 Adversarial Verifier Plan: ${plan.name} (host=${plan.host}, candidates=${plan.candidateCount}, waves=${plan.waveCount})`,
+    ];
+    for (const w of plan.waves || []) {
+      lines.push(`  Wave ${w.wave} (${w.flashmob}, ${w.sliceCount} verifier(s), ${w.findingCount} finding(s) -> ${w.boardPath})`);
+    }
+    return lines.join('\n');
+  }
+  return `CrewFlashMob Funnel Plan: ${plan.name || 'audit'}`;
+}
+
 function formatAuditPlanHuman(auditPlan) {
   const lines = [
     `Full-Crew Audit Plan: ${auditPlan.name} (host=${auditPlan.host}, agents=${auditPlan.totalAgents}, waves=${auditPlan.waveCount})`,
@@ -892,8 +966,16 @@ function formatUsage() {
     '                               Recommend slice sizing and cross-family reviewer pairing (<= 8 KiB)',
     '  telemetry export --out <p> [--db <p>] [--flashmob <slug>] [--persona <id>] [--format json|ndjson] [--cwd <d>] [--json]',
     '                               Atomically export full telemetry dataset to --out',
-    '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--cwd <d>] [--max-shard-kb <n>] [--no-shard] [--json]',
-    '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave)',
+    '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--architecture flat|funnel|auto] [--max-shard-kb <n>] [--max-subsystem-kb <n>] [--write-artifacts] [--no-cache] [--no-shard] [--cwd <d>] [--json]',
+    '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave; auto/funnel uses 3-Stage Graph-Guided Funnel)',
+    '  funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json]',
+    '                               Stage 0 deterministic full-repo sweep: cohesive subsystems, treeHash cache diff, and Source->Sink chains (<= 8 KiB JSON)',
+    '  funnel plan [--stage 1|2|3|all] [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
+    '                               Generate Stage 1 (Subsystem Readers), Stage 2 (Pull-Based Specialists), or Stage 3 (Adversarial Verifier) waves',
+    '  funnel ingest --boards <p1,p2,...> [--name <slug>] [--target <paths>] [--graph <p>] [--cwd <d>] [--json]',
+    '                               Ingest Stage 1 DOSSIER/EDGE_ASSUMPTION/ANOMALY/COVERAGE lines into treeHash-keyed dossier cache',
+    '  funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--out <md>] [--html <html>] [--cwd <d>] [--json]',
+    '                               Aggregate Funnel Stage 0-3 boards + cached dossier coverage + Stage 3 false-positive filtering (<= 8 KiB JSON)',
     '  report --boards <p1,p2,...> [--baseline <p1,p2,...>] [--title <t>] [--target <t>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
     '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML risk visuals + crew.verifiable-wins.v1 ledger (<= 8 KiB JSON)',
     '  dashboard [--out <html>] [--theme dark|light] [--cwd <d>] [--json]',
@@ -1563,12 +1645,30 @@ function runCli(argv, io = {}) {
   if (cmd === 'audit-plan') {
     const flags = parseCommandFlags(args, {
       commandName: 'audit-plan',
-      booleans: ['--json', '--no-shard'],
-      values: ['--name', '--host', '--target', '--buckets', '--personas', '--baseline', '--cwd', '--max-shard-kb'],
-      numericValues: ['--max-shard-kb'],
+      booleans: ['--json', '--no-shard', '--write-artifacts', '--no-cache'],
+      values: [
+        '--name',
+        '--host',
+        '--target',
+        '--buckets',
+        '--personas',
+        '--baseline',
+        '--cwd',
+        '--max-shard-kb',
+        '--architecture',
+        '--max-subsystem-kb',
+        '--graph',
+      ],
+      numericValues: ['--max-shard-kb', '--max-subsystem-kb'],
     });
     const asJson = flags.has('--json');
     const noShard = flags.has('--no-shard');
+    const writeArtifacts = flags.has('--write-artifacts');
+    const useCache = !flags.has('--no-cache');
+    const archRaw = (flags.get('--architecture') || 'flat').trim().toLowerCase();
+    if (archRaw !== 'flat' && archRaw !== 'funnel' && archRaw !== 'auto') {
+      throw new Error(`Invalid --architecture "${archRaw}": expected flat, funnel, or auto`);
+    }
     const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
     let maxShardKb;
     const maxShardKbRaw = flags.get('--max-shard-kb');
@@ -1578,6 +1678,15 @@ function runCli(argv, io = {}) {
         throw new Error(`Invalid --max-shard-kb "${maxShardKbRaw}": expected number between 0.5 and 16384`);
       }
       maxShardKb = parsedKb;
+    }
+    let maxSubsystemKb;
+    const maxSubRaw = flags.get('--max-subsystem-kb');
+    if (maxSubRaw !== undefined) {
+      const parsedSubKb = Number(String(maxSubRaw).trim());
+      if (!String(maxSubRaw).trim() || !Number.isFinite(parsedSubKb) || parsedSubKb <= 0 || parsedSubKb > 4096) {
+        throw new Error(`Invalid --max-subsystem-kb "${maxSubRaw}": expected number between 1 and 4096`);
+      }
+      maxSubsystemKb = parsedSubKb;
     }
     const baselineRaw = flags.get('--baseline');
     let baselinePaths;
@@ -1605,6 +1714,84 @@ function runCli(argv, io = {}) {
     const skillPaths = VALID_HOSTS.has(effectiveHost)
       ? resolvePersonaSkillPaths(env, effectiveHost, allAuditSkills)
       : {};
+
+    const buildFunnelAuditPlan = (decisionReason) => {
+      const {
+        runStage0Index,
+        planStage1SubsystemWaves,
+        loadDossierCache,
+        planStage2SpecialistWaves,
+      } = loadFunnelAudit();
+      const auditName = flags.get('--name') || 'full-audit';
+      const stage0 = runStage0Index(resolvedCwd, {
+        target: splitCsv(flags.get('--target')),
+        graphPath: flags.get('--graph'),
+        maxSubsystemKb,
+      });
+      const cacheObj = loadDossierCache(resolvedCwd, auditName);
+      const stage1 = planStage1SubsystemWaves(stage0, {
+        name: auditName,
+        host: effectiveHost,
+        cwd: resolvedCwd,
+        cacheObj,
+        useCache,
+        writeArtifacts,
+        skillPaths,
+        env,
+      });
+      const stage2Preview = planStage2SpecialistWaves(stage0, cacheObj, {
+        name: auditName,
+        host: effectiveHost,
+        cwd: resolvedCwd,
+        buckets: splitCsv(flags.get('--buckets')),
+        personas: splitCsv(flags.get('--personas')),
+        writeArtifacts: false,
+        skillPaths,
+        env,
+      });
+      const funnelPlan = {
+        schemaVersion: 1,
+        mode: 'funnel-3-stage-read-only-audit',
+        architecture: 'funnel',
+        architectureReason: decisionReason,
+        name: stage1.name,
+        host: effectiveHost,
+        target: stage0.target,
+        stage0Summary: {
+          graphSource: stage0.graphSource,
+          totalFiles: stage0.totalFiles,
+          totalBytes: stage0.totalBytes,
+          subsystemCount: stage0.subsystemCount,
+          crossSubsystemEdgeCount: stage0.crossSubsystemEdges.length,
+          sourceToSinkChainCount: stage0.directBypassSignals.sourceToSinkChains.length,
+        },
+        stage1,
+        stage2Preview: {
+          tier: stage2Preview.tier,
+          totalAgents: stage2Preview.totalAgents,
+          waveCount: stage2Preview.waveCount,
+          boardPaths: stage2Preview.boardPaths,
+        },
+        waves: stage1.waves,
+        boardPaths: stage1.boardPaths,
+      };
+      const human = [
+        `3-Stage Graph-Guided Funnel Audit Plan: ${funnelPlan.name} (${decisionReason})`,
+        formatFunnelIndexHuman(stage0, stage1.cacheSummary),
+        formatFunnelPlanHuman(stage1),
+        `  Next Stage 2 (after ingesting Stage 1 boards): crew-flashmob funnel ingest --name ${funnelPlan.name} --boards ${stage1.boardPaths.join(',') || '<stage1-boards>'} && crew-flashmob funnel plan --stage 2 --name ${funnelPlan.name}`,
+      ].join('\n');
+      return {
+        ok: true,
+        stdout: asJson ? `${JSON.stringify(funnelPlan, null, 2)}\n` : `${human}\n`,
+        data: funnelPlan,
+      };
+    };
+
+    if (archRaw === 'funnel') {
+      return buildFunnelAuditPlan('Explicit --architecture=funnel selected.');
+    }
+
     const auditPlan = planFullCrewAudit({
       name: flags.get('--name'),
       host: rawHostFlag,
@@ -1618,10 +1805,331 @@ function runCli(argv, io = {}) {
       skillPaths,
       env,
     });
+
+    if (archRaw === 'auto' && auditPlan.coverageManifest) {
+      const { shouldPromoteToFunnel } = loadFunnelAudit();
+      const decision = shouldPromoteToFunnel({
+        totalBytes: auditPlan.coverageManifest.totalBytes,
+        totalFiles: auditPlan.coverageManifest.totalFiles,
+        shardCount: auditPlan.coverageManifest.shards.length,
+      });
+      if (decision.promoted) {
+        return buildFunnelAuditPlan(decision.reason);
+      }
+      auditPlan.architecture = 'flat';
+      auditPlan.architectureReason = decision.reason;
+    }
+
     return {
       ok: true,
       stdout: asJson ? `${JSON.stringify(auditPlan, null, 2)}\n` : `${formatAuditPlanHuman(auditPlan)}\n`,
       data: auditPlan,
+    };
+  }
+
+  if (cmd === 'funnel') {
+    const sub = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : 'index';
+    const subArgs = args[0] && !args[0].startsWith('-') ? args.slice(1) : args;
+    if (!['index', 'plan', 'ingest', 'report'].includes(sub)) {
+      throw new Error(`Unknown funnel subcommand: ${sub} (expected: index, plan, ingest, report)`);
+    }
+    const splitCsv = (val) =>
+      typeof val === 'string' && val.trim()
+        ? val.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+
+    if (sub === 'index') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'funnel index',
+        booleans: ['--json', '--no-cache'],
+        values: ['--name', '--target', '--graph', '--max-subsystem-kb', '--max-files', '--out', '--cwd'],
+        numericValues: ['--max-subsystem-kb', '--max-files'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const {
+        MAX_FUNNEL_OUTPUT_BYTES,
+        runStage0Index,
+        loadDossierCache,
+        diffDossierCache,
+        capStage0Output,
+      } = loadFunnelAudit();
+      const auditName = flags.get('--name') || 'full-audit';
+      const maxSubsystemKb = flags.get('--max-subsystem-kb') ? Number(flags.get('--max-subsystem-kb')) : undefined;
+      const maxFiles = flags.get('--max-files') ? Number(flags.get('--max-files')) : undefined;
+      const stage0 = runStage0Index(resolvedCwd, {
+        target: splitCsv(flags.get('--target')),
+        graphPath: flags.get('--graph'),
+        maxSubsystemKb,
+        maxFiles,
+      });
+      const cacheObj = loadDossierCache(resolvedCwd, auditName);
+      const cacheDiff = diffDossierCache(stage0, cacheObj, { useCache: !flags.has('--no-cache') });
+
+      const outFlag = flags.get('--out');
+      if (outFlag) {
+        if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(outFlag) || outFlag.includes('\0')) {
+          throw new Error(`Refusing unsafe --out path: ${outFlag}`);
+        }
+        const absOut = path.isAbsolute(outFlag) ? path.resolve(outFlag) : path.resolve(resolvedCwd, outFlag);
+        assertNoAncestorSymlinks(absOut, 'funnel index output');
+        assertNotSymlinkIfExists(absOut, 'funnel index output');
+        fs.mkdirSync(path.dirname(absOut), { recursive: true });
+        writeAtomicNoFollow(absOut, `${JSON.stringify({ ...stage0, cacheDiff }, null, 2)}\n`, 'funnel index', 0o600);
+      }
+
+      const capped = capStage0Output(stage0, asJson ? MAX_FUNNEL_OUTPUT_BYTES - 256 : MAX_FUNNEL_OUTPUT_BYTES);
+      const payload = {
+        ...capped,
+        cache: {
+          totalSubsystems: cacheDiff.totalSubsystems,
+          cacheHitCount: cacheDiff.cacheHitCount,
+          cacheMissCount: cacheDiff.cacheMissCount,
+          cacheHitRatePct: cacheDiff.cacheHitRatePct,
+        },
+      };
+      return {
+        ok: true,
+        stdout: asJson ? `${JSON.stringify(payload)}\n` : `${formatFunnelIndexHuman(stage0, cacheDiff)}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'plan') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'funnel plan',
+        booleans: ['--json', '--write-artifacts', '--no-cache'],
+        values: [
+          '--stage',
+          '--name',
+          '--host',
+          '--target',
+          '--graph',
+          '--buckets',
+          '--personas',
+          '--stage2-boards',
+          '--max-subsystem-kb',
+          '--cwd',
+        ],
+        numericValues: ['--max-subsystem-kb'],
+      });
+      const asJson = flags.has('--json');
+      const stageRaw = (flags.get('--stage') || '1').trim().toLowerCase();
+      if (!['1', '2', '3'].includes(stageRaw)) {
+        throw new Error(`Invalid --stage "${stageRaw}": expected 1, 2, or 3`);
+      }
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const {
+        runStage0Index,
+        loadDossierCache,
+        planStage1SubsystemWaves,
+        planStage2SpecialistWaves,
+        planStage3VerifierWave,
+      } = loadFunnelAudit();
+      const auditName = flags.get('--name') || 'full-audit';
+      const maxSubsystemKb = flags.get('--max-subsystem-kb') ? Number(flags.get('--max-subsystem-kb')) : undefined;
+
+      if (stageRaw === '3') {
+        const s2Boards = splitCsv(flags.get('--stage2-boards'));
+        if (!s2Boards || s2Boards.length === 0) {
+          throw new Error('funnel plan --stage 3 requires --stage2-boards <p1,p2,...>');
+        }
+        const plan3 = planStage3VerifierWave(s2Boards, {
+          name: auditName,
+          host: flags.get('--host') || 'auto',
+          cwd: resolvedCwd,
+          env,
+        });
+        return {
+          ok: true,
+          stdout: asJson ? `${JSON.stringify(plan3, null, 2)}\n` : `${formatFunnelPlanHuman(plan3)}\n`,
+          data: plan3,
+        };
+      }
+
+      const stage0 = runStage0Index(resolvedCwd, {
+        target: splitCsv(flags.get('--target')),
+        graphPath: flags.get('--graph'),
+        maxSubsystemKb,
+      });
+      const cacheObj = loadDossierCache(resolvedCwd, auditName);
+
+      if (stageRaw === '1') {
+        const plan1 = planStage1SubsystemWaves(stage0, {
+          name: auditName,
+          host: flags.get('--host') || 'auto',
+          cwd: resolvedCwd,
+          cacheObj,
+          useCache: !flags.has('--no-cache'),
+          writeArtifacts: flags.has('--write-artifacts'),
+          env,
+        });
+        return {
+          ok: true,
+          stdout: asJson ? `${JSON.stringify(plan1, null, 2)}\n` : `${formatFunnelPlanHuman(plan1)}\n`,
+          data: plan1,
+        };
+      }
+
+      const plan2 = planStage2SpecialistWaves(stage0, cacheObj, {
+        name: auditName,
+        host: flags.get('--host') || 'auto',
+        cwd: resolvedCwd,
+        buckets: splitCsv(flags.get('--buckets')),
+        personas: splitCsv(flags.get('--personas')),
+        writeArtifacts: flags.has('--write-artifacts'),
+        env,
+      });
+      return {
+        ok: true,
+        stdout: asJson ? `${JSON.stringify(plan2, null, 2)}\n` : `${formatFunnelPlanHuman(plan2)}\n`,
+        data: plan2,
+      };
+    }
+
+    if (sub === 'ingest') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'funnel ingest',
+        booleans: ['--json'],
+        values: ['--boards', '--name', '--target', '--graph', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const boards = splitCsv(flags.get('--boards'));
+      if (!boards || boards.length === 0) {
+        throw new Error('funnel ingest requires --boards <p1,p2,...>');
+      }
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { runStage0Index, ingestStage1Boards } = loadFunnelAudit();
+      const auditName = flags.get('--name') || 'full-audit';
+      const stage0 = runStage0Index(resolvedCwd, {
+        target: splitCsv(flags.get('--target')),
+        graphPath: flags.get('--graph'),
+      });
+      const result = ingestStage1Boards(resolvedCwd, auditName, boards, stage0);
+      const compact = {
+        schemaVersion: result.schemaVersion,
+        auditName: result.auditName,
+        totalDossiers: result.totalDossiers,
+        freshCount: result.freshCount,
+        cachedCount: result.cachedCount,
+        assumptionPairCount: result.assumptionPairCount,
+        savedCachePath: result.savedCachePath,
+      };
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(compact)}\n`
+          : `Ingested Stage 1 Dossiers (${result.auditName}): total=${result.totalDossiers} (fresh=${result.freshCount}, cached=${result.cachedCount}), seamPairs=${result.assumptionPairCount} -> ${result.savedCachePath}\n`,
+        data: compact,
+      };
+    }
+
+    // sub === 'report'
+    const flags = parseCommandFlags(subArgs, {
+      commandName: 'funnel report',
+      booleans: ['--json', '--no-cache'],
+      values: [
+        '--name',
+        '--stage1-boards',
+        '--stage2-boards',
+        '--stage3-boards',
+        '--baseline',
+        '--title',
+        '--target',
+        '--graph',
+        '--out',
+        '--html',
+        '--theme',
+        '--cwd',
+      ],
+      allowFreeTextValues: ['--title', '--target'],
+    });
+    const asJson = flags.has('--json');
+    const stage1Boards = splitCsv(flags.get('--stage1-boards')) || [];
+    const stage2Boards = splitCsv(flags.get('--stage2-boards')) || [];
+    const stage3Boards = splitCsv(flags.get('--stage3-boards')) || [];
+    if (stage1Boards.length === 0 && stage2Boards.length === 0) {
+      throw new Error('funnel report requires --stage2-boards <p1,p2,...> (and/or --stage1-boards)');
+    }
+    const themeRaw = (flags.get('--theme') || 'light').trim().toLowerCase();
+    if (themeRaw !== 'light' && themeRaw !== 'dark') {
+      throw new Error(`Invalid --theme "${themeRaw}": expected light or dark`);
+    }
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    const { aggregateFunnelReport } = loadFunnelAudit();
+    const { MAX_REPORT_OUTPUT_BYTES, capAggregateReport } = loadReportAggregate();
+    const { renderExecutiveMarkdownReport, renderExecutiveHtmlReport } = loadReportVisuals();
+
+    const fullReport = aggregateFunnelReport({
+      name: flags.get('--name') || 'full-audit',
+      stage1Boards,
+      stage2Boards,
+      stage3Boards,
+      baseline: splitCsv(flags.get('--baseline')),
+      title: flags.get('--title'),
+      target: splitCsv(flags.get('--target')),
+      graphPath: flags.get('--graph'),
+      useCache: !flags.has('--no-cache'),
+      cwd: resolvedCwd,
+      env,
+    });
+
+    try {
+      const { archiveCrewReport } = loadHqReports();
+      archiveCrewReport(fullReport, {
+        env,
+        cwd: resolvedCwd,
+        title: flags.get('--title'),
+        project: flags.get('--target'),
+        source: 'cli-funnel-report',
+        boardCount: stage1Boards.length + stage2Boards.length + stage3Boards.length,
+        forceNew: true,
+      });
+    } catch {
+      // Non-fatal
+    }
+
+    const outputs = { markdownPath: null, htmlPath: null };
+    const outFlag = flags.get('--out');
+    if (outFlag) {
+      if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(outFlag) || outFlag.includes('\0')) {
+        throw new Error(`Refusing unsafe --out path: ${outFlag}`);
+      }
+      const absOut = path.isAbsolute(outFlag) ? path.resolve(outFlag) : path.resolve(resolvedCwd, outFlag);
+      assertNoAncestorSymlinks(absOut, 'funnel markdown report');
+      assertNotSymlinkIfExists(absOut, 'funnel markdown report');
+      writeAtomicNoFollow(absOut, renderExecutiveMarkdownReport(fullReport), 'funnel markdown report', 0o600);
+      outputs.markdownPath = path.relative(resolvedCwd, absOut) || outFlag;
+    }
+    const htmlFlag = flags.get('--html');
+    if (htmlFlag) {
+      if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(htmlFlag) || htmlFlag.includes('\0')) {
+        throw new Error(`Refusing unsafe --html path: ${htmlFlag}`);
+      }
+      const absHtml = path.isAbsolute(htmlFlag) ? path.resolve(htmlFlag) : path.resolve(resolvedCwd, htmlFlag);
+      assertNoAncestorSymlinks(absHtml, 'funnel html report');
+      assertNotSymlinkIfExists(absHtml, 'funnel html report');
+      writeAtomicNoFollow(absHtml, renderExecutiveHtmlReport(fullReport, { theme: themeRaw }), 'funnel html report', 0o600);
+      outputs.htmlPath = path.relative(resolvedCwd, absHtml) || htmlFlag;
+    }
+
+    const capped = capAggregateReport(fullReport, asJson ? MAX_REPORT_OUTPUT_BYTES - 512 : MAX_REPORT_OUTPUT_BYTES);
+    const payload = { ...capped, funnel: fullReport.funnel };
+    const finalPayload =
+      asJson && Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_REPORT_OUTPUT_BYTES - 1
+        ? capped
+        : payload;
+
+    const fMeta = fullReport.funnel;
+    const humanSummary = [
+      formatAggregateReportHuman(fullReport, outputs.markdownPath || outputs.htmlPath ? outputs : null),
+      `  Funnel Telemetry: subsystems=${fMeta.stage0.subsystemCount}, chains=${fMeta.stage0.sourceToSinkChainCount} (${fMeta.stage0.crossSubsystemChainCount} cross-subsys), cacheHits=${fMeta.dossierCache.cacheHitCount}/${fMeta.dossierCache.totalSubsystems} (${fMeta.dossierCache.cacheHitRatePct}%), verified=${fMeta.verification.confirmedCount} confirmed / ${fMeta.verification.falsePositiveCount} FP quarantined`,
+    ].join('\n');
+
+    return {
+      ok: true,
+      stdout: asJson ? `${JSON.stringify(finalPayload)}\n` : `${humanSummary}\n`,
+      data: finalPayload,
     };
   }
 

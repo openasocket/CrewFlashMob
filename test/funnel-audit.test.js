@@ -1,0 +1,453 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { appendBoardPost } = require('../lib/flashmob');
+const {
+  MAX_FUNNEL_OUTPUT_BYTES,
+  shouldPromoteToFunnel,
+  runStage0Index,
+  loadDossierCache,
+  diffDossierCache,
+  planStage1SubsystemWaves,
+  ingestStage1Boards,
+  detectCrossSubsystemAssumptionPairs,
+  planStage2SpecialistWaves,
+  planStage3VerifierWave,
+  parseVerifyFindingsFromBoards,
+  aggregateFunnelReport,
+  capStage0Output,
+} = require('../lib/funnel-audit');
+const { runCli } = require('../bin/crew-flashmob');
+
+function makeTempDir(prefix = 'cfm-funnel-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writeRel(root, relPath, content) {
+  const full = path.join(root, relPath);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, 'utf8');
+  return full;
+}
+
+/**
+ * Create a realistic multi-subsystem repo with a 4-hop cross-subsystem exploit chain:
+ *   src/renderer/panel.js -> src/preload/bridge.js -> src/main/ipc-router.js -> src/runner/exec.js
+ * plus a crypto module (`src/auth/tokens.js`) and UI module (`src/ui/button.tsx`).
+ */
+function buildMultiSubsystemFixture(root) {
+  writeRel(
+    root,
+    '.neckbeard.json',
+    JSON.stringify({
+      trust_boundaries: ['src/preload/bridge.js', 'src/runner/exec.js'],
+    })
+  );
+
+  writeRel(
+    root,
+    'src/renderer/panel.js',
+    [
+      "const bridge = require('../preload/bridge');",
+      'function onSubmitCommand(cmd) {',
+      '  window.addEventListener("message", (ev) => bridge.sendCommand(ev.data));',
+      '  return bridge.sendCommand(cmd);',
+      '}',
+      'module.exports = { onSubmitCommand };',
+      '',
+    ].join('\n')
+  );
+
+  writeRel(
+    root,
+    'src/preload/bridge.js',
+    [
+      "const { contextBridge, ipcRenderer } = require('electron');",
+      "const router = require('../main/ipc-router');",
+      'function sendCommand(cmd) {',
+      '  return router.dispatch(cmd);',
+      '}',
+      'contextBridge.exposeInMainWorld("api", { sendCommand });',
+      'module.exports = { sendCommand };',
+      '',
+    ].join('\n')
+  );
+
+  writeRel(
+    root,
+    'src/main/ipc-router.js',
+    [
+      "const { ipcMain } = require('electron');",
+      "const runner = require('../runner/exec');",
+      'function dispatch(cmd) {',
+      '  return runner.runShell(cmd);',
+      '}',
+      'ipcMain.handle("run-cmd", (_e, cmd) => dispatch(cmd));',
+      'module.exports = { dispatch };',
+      '',
+    ].join('\n')
+  );
+
+  writeRel(
+    root,
+    'src/runner/exec.js',
+    [
+      "const { execSync } = require('child_process');",
+      'function runShell(cmd) {',
+      '  return execSync(cmd, { shell: true, encoding: "utf8" });',
+      '}',
+      'module.exports = { runShell };',
+      '',
+    ].join('\n')
+  );
+
+  writeRel(
+    root,
+    'src/auth/tokens.js',
+    [
+      "const crypto = require('crypto');",
+      'function weakDigest(secret) {',
+      "  return crypto.createHash('md5').update(secret).digest('hex');",
+      '}',
+      'module.exports = { weakDigest };',
+      '',
+    ].join('\n')
+  );
+
+  writeRel(
+    root,
+    'src/ui/button.tsx',
+    [
+      'export function ActionButton({ label }: { label: string }) {',
+      '  return label;',
+      '}',
+      '',
+    ].join('\n')
+  );
+}
+
+test('shouldPromoteToFunnel stays flat on small repos and promotes large/multi-shard repos', () => {
+  const small = shouldPromoteToFunnel({ totalBytes: 250 * 1024, totalFiles: 25, shardCount: 4 });
+  assert.equal(small.architecture, 'flat');
+  assert.equal(small.promoted, false);
+
+  const bigBytes = shouldPromoteToFunnel({ totalBytes: 2 * 1024 * 1024, totalFiles: 120, shardCount: 10 });
+  assert.equal(bigBytes.architecture, 'funnel');
+  assert.equal(bigBytes.promoted, true);
+
+  const manyShards = shouldPromoteToFunnel({ totalBytes: 800 * 1024, totalFiles: 180, shardCount: 20 });
+  assert.equal(manyShards.architecture, 'funnel');
+  assert.equal(manyShards.promoted, true);
+});
+
+test('Stage 0 clusters cohesive subsystems, traces multi-hop cross-subsystem Source->Sink chains, and detects crypto/trust signals', () => {
+  const tmp = makeTempDir();
+  try {
+    buildMultiSubsystemFixture(tmp);
+    const stage0 = runStage0Index(tmp);
+
+    assert.equal(stage0.totalFiles, 6);
+    assert.ok(stage0.subsystemCount >= 5, `expected >=5 subsystems, got ${stage0.subsystemCount}`);
+    assert.ok(stage0.crossSubsystemEdges.length >= 3, 'expected cross-subsystem edges from static import fallback');
+
+    const crossChains = stage0.directBypassSignals.sourceToSinkChains.filter((c) => c.crossSubsystem);
+    assert.ok(crossChains.length >= 1, 'expected at least one multi-hop cross-subsystem Source->Sink chain');
+    const fullChain = crossChains.find(
+      (c) => c.path.includes('src/renderer/panel.js') && c.path.includes('src/runner/exec.js')
+    );
+    assert.ok(fullChain, 'expected chain linking src/renderer/panel.js to src/runner/exec.js');
+    assert.equal(fullChain.hopCount, 3);
+
+    assert.ok(
+      stage0.directBypassSignals.cryptoSignals.some((c) => c.kind === 'weak-hash-md5' && c.file === 'src/auth/tokens.js'),
+      'expected Stage 0 to detect weak MD5 hash directly'
+    );
+    assert.deepEqual(
+      [...stage0.directBypassSignals.trustBoundaryFiles].sort(),
+      ['src/preload/bridge.js', 'src/runner/exec.js']
+    );
+
+    // Highest-risk subsystem should be prioritized first (trust boundary / sink heavy)
+    assert.ok(stage0.subsystems[0].riskScore >= stage0.subsystems[stage0.subsystems.length - 1].riskScore);
+
+    // Output cap invariant (<= 8192 bytes)
+    const capped = capStage0Output(stage0);
+    assert.ok(Buffer.byteLength(JSON.stringify(capped), 'utf8') <= MAX_FUNNEL_OUTPUT_BYTES);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Stage 0 splits oversized subsystems cleanly under maxSubsystemKb budget and honors .crew/graph.json communities', () => {
+  const tmp = makeTempDir();
+  try {
+    // Write 4 files of ~6 KiB each in same module, then cap maxSubsystemKb to 10 KiB
+    for (let i = 1; i <= 4; i += 1) {
+      writeRel(tmp, `src/core/file${i}.js`, `// padding\n${'const x = 1;\n'.repeat(450)}`);
+    }
+    const splitStage0 = runStage0Index(tmp, { maxSubsystemKb: 10 });
+    assert.ok(splitStage0.subsystemCount >= 3, `expected subsystem splitting into >=3 parts, got ${splitStage0.subsystemCount}`);
+    for (const sub of splitStage0.subsystems) {
+      assert.ok(sub.totalBytes <= 10 * 1024, `subsystem ${sub.id} exceeded 10 KiB cap (${sub.totalBytes} B)`);
+    }
+
+    // Now write a .crew/graph.json with 2 explicit communities and verify graph clustering is used
+    writeRel(
+      tmp,
+      '.crew/graph.json',
+      JSON.stringify({
+        schema: 'crew.graph.v1',
+        nodes: [
+          { id: 'n1', file: 'src/core/file1.js', community: 'alpha', fan_in: 5 },
+          { id: 'n2', file: 'src/core/file2.js', community: 'alpha', fan_in: 2 },
+          { id: 'n3', file: 'src/core/file3.js', community: 'beta', fan_in: 1 },
+          { id: 'n4', file: 'src/core/file4.js', community: 'beta', fan_in: 0 },
+        ],
+        edges: [{ from: 'n3', to: 'n1', relation: 'imports' }],
+      })
+    );
+    const graphStage0 = runStage0Index(tmp, { maxSubsystemKb: 64 });
+    assert.equal(graphStage0.graphSource, 'crew-graph');
+    assert.ok(graphStage0.subsystems.every((s) => s.clusteringSource === 'graph-community'));
+    assert.equal(graphStage0.crossSubsystemEdges.length, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Stage 1 -> ingest -> incremental PR cache hits -> Stage 2 pull-based specialists -> Stage 3 adversarial verification -> unified report', () => {
+  const tmp = makeTempDir();
+  try {
+    buildMultiSubsystemFixture(tmp);
+    const stage0 = runStage0Index(tmp);
+
+    // Cold Stage 1 plan writes untruncated shard files on disk
+    const s1Cold = planStage1SubsystemWaves(stage0, {
+      name: 'maestro-sim',
+      host: 'claude',
+      cwd: tmp,
+      writeArtifacts: true,
+    });
+    assert.equal(s1Cold.cacheSummary.cacheHitCount, 0);
+    assert.equal(s1Cold.totalSlices, stage0.subsystemCount);
+    assert.equal(s1Cold.shardFilesWritten.length, stage0.subsystemCount);
+    for (const relShard of s1Cold.shardFilesWritten) {
+      assert.ok(fs.existsSync(path.join(tmp, relShard)), `expected shard manifest ${relShard}`);
+    }
+
+    // Simulate Stage 1 board output with DOSSIER, mutual EDGE_ASSUMPTION mismatch, ANOMALY, and COVERAGE lines
+    const s1BoardPath = path.join(tmp, '.crew/flashmob/maestro-sim-s1-w1/board.md');
+    fs.mkdirSync(path.dirname(s1BoardPath), { recursive: true });
+    let s1Board = appendBoardPost('', 'maestro-sim-s1-w1', 1, 'coordinator', 'all', 'Roster: @reader-1 reader');
+    let postNum = 2;
+    for (const sub of stage0.subsystems) {
+      const covLines = sub.files.map((f) => `COVERAGE | file=${f.relPath} | lines=all | mode=full`).join('\n');
+      const extraAssumptions =
+        sub.id === 'src-preload'
+          ? '\nEDGE_ASSUMPTION | from=src-preload | to=src-main | assumption=main ipc-router validates and allowlists commands | location=src/preload/bridge.js:4'
+          : sub.id === 'src-main'
+            ? '\nEDGE_ASSUMPTION | from=src-main | to=src-preload | assumption=preload bridge sanitizes untrusted renderer commands | location=src/main/ipc-router.js:4'
+            : '';
+      const body = [
+        `DOSSIER | subsystem=${sub.id} | summary=Handles ${sub.label} | contracts=exports | invariants=trust-boundary`,
+        extraAssumptions.trim(),
+        sub.id === 'src-runner'
+          ? 'ANOMALY | domain=security | severity=critical | location=src/runner/exec.js:3 | summary=Unsanitized shell=true execSync'
+          : '',
+        covLines,
+      ]
+        .filter(Boolean)
+        .join('\n');
+      s1Board = appendBoardPost(s1Board, 'maestro-sim-s1-w1', postNum, `reader-${postNum}`, 'coordinator', body);
+      postNum += 1;
+    }
+    fs.writeFileSync(s1BoardPath, s1Board, 'utf8');
+
+    // Ingest Stage 1 dossiers into persistent content-hash cache
+    const ingested = ingestStage1Boards(tmp, 'maestro-sim', [s1BoardPath], stage0);
+    assert.equal(ingested.totalDossiers, stage0.subsystemCount);
+    assert.equal(ingested.freshCount, stage0.subsystemCount);
+    assert.ok(ingested.assumptionPairCount >= 1);
+    const mutualSeam = ingested.assumptionPairs.find((p) => p.mutualAssumptionMismatchRisk);
+    assert.ok(mutualSeam, 'expected mutual assumption mismatch between src-preload and src-main');
+
+    // Incremental PR simulation: edit ONE file in src/ui/button.tsx -> 5/6 subsystems MUST be cache hits!
+    writeRel(tmp, 'src/ui/button.tsx', 'export function ActionButton({ label }: { label: string }) {\n  return `[${label}]`;\n}\n');
+    const stage0Inc = runStage0Index(tmp);
+    const cacheLoaded = loadDossierCache(tmp, 'maestro-sim');
+    const cacheDiff = diffDossierCache(stage0Inc, cacheLoaded);
+    assert.equal(cacheDiff.cacheMissCount, 1);
+    assert.equal(cacheDiff.cacheHitCount, stage0Inc.subsystemCount - 1);
+    assert.ok(cacheDiff.cacheHitRatePct >= 80, `expected >=80% cache hit rate, got ${cacheDiff.cacheHitRatePct}%`);
+
+    const s1Warm = planStage1SubsystemWaves(stage0Inc, {
+      name: 'maestro-sim',
+      host: 'claude',
+      cwd: tmp,
+      cacheObj: cacheLoaded,
+    });
+    assert.equal(s1Warm.totalSlices, 1, 'incremental Stage 1 should only schedule the 1 changed subsystem');
+
+    // Stage 2 pull-based specialists get Stage 0 bypass signals & mutual seam pairs
+    const s2Plan = planStage2SpecialistWaves(stage0Inc, cacheLoaded, {
+      name: 'maestro-sim',
+      host: 'claude',
+      cwd: tmp,
+      personas: ['tinfoil', 'cipherpunk', 'edgelord'],
+      writeArtifacts: true,
+    });
+    assert.equal(s2Plan.tier, 'dossier-funnel');
+    assert.ok(s2Plan.dossierIndexPath && fs.existsSync(path.join(tmp, s2Plan.dossierIndexPath)));
+    const allS2Members = s2Plan.waves.flatMap((w) => w.plan.members);
+    const tinfoil = allS2Members.find((m) => m.handle === 'tinfoil-investigator');
+    const cipherpunk = allS2Members.find((m) => m.handle === 'cipherpunk-investigator');
+    const edgelord = allS2Members.find((m) => m.handle === 'edgelord-investigator');
+    assert.ok(tinfoil.brief.includes('Stage 0 Source->Sink Chains'), 'TinFoil brief must include raw Stage 0 chains');
+    assert.ok(cipherpunk.brief.includes('weak-hash-md5'), 'CipherPunk brief must include raw Stage 0 crypto hits');
+    assert.ok(edgelord.brief.includes('MUTUAL-RISK'), 'EdgeLord brief must highlight mutual seam assumption mismatch');
+
+    // Mega-monorepo hierarchical rollup trigger check (low threshold forces rollup)
+    const s2Mega = planStage2SpecialistWaves(stage0Inc, cacheLoaded, {
+      name: 'maestro-sim',
+      host: 'claude',
+      cwd: tmp,
+      personas: ['tinfoil'],
+      maxDossierContextBytes: 50,
+      writeArtifacts: true,
+    });
+    assert.equal(s2Mega.tier, 'hierarchical-rollup');
+    assert.ok(s2Mega.teamRollupPaths.length >= 1, 'expected exec/team-*.md rollup files on mega-monorepo trigger');
+
+    // Simulate Stage 2 specialist board with 1 real critical finding + 1 false positive
+    const s2BoardPath = path.join(tmp, '.crew/flashmob/maestro-sim-s2-w1/board.md');
+    fs.mkdirSync(path.dirname(s2BoardPath), { recursive: true });
+    let s2Board = appendBoardPost('', 'maestro-sim-s2-w1', 1, 'coordinator', 'all', 'Roster: @tinfoil-investigator worker');
+    s2Board = appendBoardPost(
+      s2Board,
+      'maestro-sim-s2-w1',
+      2,
+      'tinfoil-investigator',
+      'coordinator',
+      [
+        'FINDING | severity=critical | bucket=security | likelihood=high | impact=critical | risk=breach | title=Unvalidated IPC command reaches shell execSync | location=src/runner/exec.js:3 | evidence=renderer -> preload -> ipc-router -> execSync(cmd, { shell: true }) | recommendation=Use execFileSync with allowlisted binary and argv array',
+        'FINDING | severity=high | bucket=security | likelihood=medium | impact=high | risk=breach | title=Alleged XSS in ActionButton | location=src/ui/button.tsx:2 | evidence=Returns label string | recommendation=Escape string',
+        'COVERAGE | file=src/ui/button.tsx | lines=all | mode=full',
+      ].join('\n')
+    );
+    fs.writeFileSync(s2BoardPath, s2Board, 'utf8');
+
+    // Stage 3 adversarial verifier wave picks up the 2 critical/high findings
+    const s3Plan = planStage3VerifierWave([s2BoardPath], { name: 'maestro-sim', host: 'claude', cwd: tmp });
+    assert.equal(s3Plan.candidateCount, 2);
+    assert.equal(s3Plan.waveCount, 1);
+
+    // Simulate Stage 3 verifier confirming exec.js:3 and refuting button.tsx:2 as false_positive
+    const s3BoardPath = path.join(tmp, '.crew/flashmob/maestro-sim-s3-w1/board.md');
+    fs.mkdirSync(path.dirname(s3BoardPath), { recursive: true });
+    let s3Board = appendBoardPost('', 'maestro-sim-s3-w1', 1, 'coordinator', 'all', 'Roster: @adv-check-1 worker');
+    s3Board = appendBoardPost(
+      s3Board,
+      'maestro-sim-s3-w1',
+      2,
+      'adv-check-1',
+      'coordinator',
+      [
+        'VERIFY_FINDING | id=V-001 | verdict=confirmed | location=src/runner/exec.js:3 | evidence=Verified reachable from preload without allowlist',
+        'VERIFY_FINDING | id=V-002 | verdict=false_positive | location=src/ui/button.tsx:2 | evidence=React text node auto-escapes; no innerHTML sink',
+      ].join('\n')
+    );
+    fs.writeFileSync(s3BoardPath, s3Board, 'utf8');
+
+    const verdicts = parseVerifyFindingsFromBoards([s3BoardPath], { cwd: tmp });
+    assert.equal(verdicts.length, 2);
+
+    // Aggregate unified funnel report using cached Stage 1 coverage + fresh Stage 2 + Stage 3 verdicts!
+    const report = aggregateFunnelReport({
+      name: 'maestro-sim',
+      stage2Boards: [s2BoardPath],
+      stage3Boards: [s3BoardPath],
+      cwd: tmp,
+    });
+
+    assert.equal(report.funnel.architecture, 'funnel');
+    assert.equal(report.findings.length, 1, 'false_positive finding must be quarantined out of verified findings');
+    assert.equal(report.findings[0].location, 'src/runner/exec.js:3');
+    assert.equal(report.findings[0].adversarialVerification.verdict, 'confirmed');
+    assert.equal(report.funnel.verification.confirmedCount, 1);
+    assert.equal(report.funnel.verification.falsePositiveCount, 1);
+    assert.equal(report.coverage.byteCoveragePct, 100, 'cached Stage 1 + fresh Stage 2 coverage should reach 100%');
+    assert.equal(report.coverage.isProvisional, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('CLI integration: audit-plan --architecture flat|funnel|auto and funnel index|plan|ingest|report', () => {
+  const tmp = makeTempDir();
+  try {
+    buildMultiSubsystemFixture(tmp);
+
+    // audit-plan --architecture auto stays flat on tiny repo
+    const autoSmall = runCli(['audit-plan', '--architecture', 'auto', '--cwd', tmp, '--json'], { cwd: tmp });
+    assert.equal(autoSmall.ok, true);
+    assert.equal(autoSmall.data.architecture, 'flat');
+
+    // audit-plan --architecture funnel emits 3-stage plan
+    const explicitFunnel = runCli(['audit-plan', '--architecture', 'funnel', '--name', 'cli-test', '--cwd', tmp, '--json'], { cwd: tmp });
+    assert.equal(explicitFunnel.ok, true);
+    assert.equal(explicitFunnel.data.architecture, 'funnel');
+    assert.equal(explicitFunnel.data.mode, 'funnel-3-stage-read-only-audit');
+
+    // funnel index --json respects <= 8 KiB cap
+    const idxRes = runCli(['funnel', 'index', '--name', 'cli-test', '--cwd', tmp, '--json'], { cwd: tmp });
+    assert.equal(idxRes.ok, true);
+    assert.ok(Buffer.byteLength(idxRes.stdout, 'utf8') <= MAX_FUNNEL_OUTPUT_BYTES);
+    assert.ok(idxRes.data.subsystemCount >= 5);
+
+    // funnel plan --stage 1 --write-artifacts
+    const plan1Res = runCli(['funnel', 'plan', '--stage', '1', '--name', 'cli-test', '--write-artifacts', '--cwd', tmp, '--json'], { cwd: tmp });
+    assert.equal(plan1Res.ok, true);
+    assert.ok(plan1Res.data.shardFilesWritten.length >= 5);
+
+    // funnel plan --stage 2
+    const plan2Res = runCli(['funnel', 'plan', '--stage', '2', '--name', 'cli-test', '--personas', 'tinfoil,edgelord', '--cwd', tmp, '--json'], { cwd: tmp });
+    assert.equal(plan2Res.ok, true);
+    assert.equal(plan2Res.data.totalAgents, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Stage 0 down-weights docs/tests and excludes markdown prose from executable sinks', () => {
+  const tmp = makeTempDir();
+  try {
+    buildMultiSubsystemFixture(tmp);
+    writeRel(
+      tmp,
+      'plans/architecture-notes.md',
+      '# Notes\nNever call eval(userInput) or execSync(cmd) or ipcMain.handle without checks.\n'
+    );
+    writeRel(
+      tmp,
+      'test/runner.test.js',
+      "const r = require('../src/runner/exec');\nprocess.argv.slice(2);\nr.runShell('echo hi');\n"
+    );
+
+    const stage0 = runStage0Index(tmp);
+    const plansSub = stage0.subsystems.find((s) => s.id === 'plans');
+    assert.ok(plansSub, 'expected plans subsystem to be scanned');
+    assert.equal(plansSub.sinkCount, 0, 'markdown docs must not emit executable sink signals');
+    assert.equal(plansSub.sourceCount, 0, 'markdown docs must not emit executable source signals');
+
+    // Production chains must take priority over test harness imports
+    const topChain = stage0.directBypassSignals.sourceToSinkChains[0];
+    assert.ok(topChain && !topChain.source.file.startsWith('test/'), 'top Source->Sink chain must start in production code');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
