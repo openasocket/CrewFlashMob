@@ -13,12 +13,16 @@ const {
   CREW_STAMP_IMAGE_URL,
   BUILT_WITH_CREW_BADGE_MD,
   VALID_HOSTS,
+  LANE_SPECS,
   FlashmobError,
+  collectFlashmobRequestSkills,
   formatGitTrailer,
   planFlashmob,
   parseBoard,
   appendBoardPost,
 } = require('../lib/flashmob');
+const { auditBoard, parseRosterFromBoard } = require('../lib/board-audit');
+const { planFullCrewAudit } = require('../lib/report-aggregate');
 const { detectRuntimeHarness } = require('../lib/harness');
 const {
   DARWIN_SYSTEM_SYMLINKS,
@@ -1793,5 +1797,292 @@ test('concurrent crew-flashmob board post racers serialize via exclusive lock wi
     assert.equal(fs.readFileSync(victim, 'utf8'), 'untouched\n');
     assert.equal(fs.readFileSync(boardPath, 'utf8'), beforeBoard);
     fs.unlinkSync(`${boardPath}.lock`);
+  }
+});
+
+test('planFlashmob(req, { skillPaths }) emits skillPath and direct-Read briefs while pure planFlashmob(req) preserves ALLOWED_REQUEST_KEYS parity', () => {
+  const baseReq = {
+    name: 'skillpath-briefs',
+    host: 'claude',
+    slices: [
+      makeSlice('impl-auth', 'implement', 'src/auth.ts', true),
+      makeSlice('sec-audit', 'audit', 'src/auth.ts', false),
+      makeSlice('ui-polish', 'experience', 'src/ui/Login.tsx', true),
+      {
+        id: 'sql-tuning',
+        persona: { id: 'sql-tuning', name: 'SQL Tuner', basis: 'neckbeard', role: 'implement' },
+        summary: 'Tune auth query index',
+        owns: ['db/indexes.sql'],
+        writes: true,
+        doneWhen: 'EXPLAIN shows index scan',
+      },
+    ],
+  };
+
+  // 1. collectFlashmobRequestSkills deterministically gathers worker + paired checker skills
+  assert.deepEqual(collectFlashmobRequestSkills(baseReq), [
+    'edgelord-redteam',
+    'hipster',
+    'hipster-verify',
+    'neckbeard',
+    'neckbeard-review',
+  ]);
+
+  // 2. Pure planFlashmob(req) without options emits zero skillPath properties and rejects unknown keys inside req
+  const purePlan = planFlashmob(baseReq);
+  for (const member of purePlan.members) {
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(member, 'skillPath'),
+      false,
+      `pure planFlashmob(req) must not attach skillPath on ${member.handle}`
+    );
+  }
+  // Claude fallback without resolved skillPath still instructs direct file Read and forbids Skill tool
+  const pureClaudeWorker = purePlan.members.find((m) => m.handle === 'impl-auth');
+  assert.match(pureClaudeWorker.brief, /reading that file directly with your file Read tool/);
+  assert.match(pureClaudeWorker.brief, /do NOT invoke the Skill tool/);
+
+  const pureAgyPlan = planFlashmob({ ...baseReq, host: 'antigravity' });
+  const pureAgyWorker = pureAgyPlan.members.find((m) => m.handle === 'impl-auth');
+  assert.match(pureAgyWorker.brief, /\.gemini\/config\/plugins\/neckbeard\/skills\/neckbeard\/SKILL\.md/);
+  assert.match(pureAgyWorker.brief, /do NOT invoke the Skill tool/);
+
+  // ALLOWED_REQUEST_KEYS remains strictly locked to ['name', 'host', 'slices']
+  assert.throws(
+    () =>
+      planFlashmob({
+        ...baseReq,
+        skillPaths: { neckbeard: '/opt/plugins/neckbeard/skills/neckbeard/SKILL.md' },
+      }),
+    (err) =>
+      err instanceof FlashmobError &&
+      err.code === 'UnknownField' &&
+      err.details.field === 'skillPaths'
+  );
+  assert.throws(
+    () => planFlashmob({ ...baseReq, extraField: true }),
+    (err) =>
+      err instanceof FlashmobError &&
+      err.code === 'UnknownField' &&
+      err.details.field === 'extraField'
+  );
+
+  // 3. planFlashmob(req, { skillPaths }) attaches skillPath on matching workers & verifiers and emits exact direct-Read brief
+  const neckbeardPath = '/opt/crew-test/plugins/neckbeard/0.6.0/skills/neckbeard/SKILL.md';
+  const neckbeardReviewPath = '/opt/crew-test/plugins/neckbeard/0.6.0/skills/neckbeard-review/SKILL.md';
+  const edgelordPath = '/opt/crew-test/plugins/edgelord/0.6.0/skills/edgelord-redteam/SKILL.md';
+
+  const resolvedPlan = planFlashmob(baseReq, {
+    skillPaths: {
+      neckbeard: neckbeardPath,
+      'neckbeard-review': neckbeardReviewPath,
+      'edgelord-redteam': edgelordPath,
+      // Intentionally omit `hipster` and `hipster-verify` to verify mixed resolved/unresolved handling
+    },
+  });
+
+  const expectDirectReadBrief = (member, expectedPath) => {
+    assert.equal(member.skillPath, expectedPath);
+    assert.ok(
+      member.brief.includes(
+        `Load your persona methodology by reading ${expectedPath} directly with your file Read tool (do NOT invoke the Skill tool — standby Crew skills set disable-model-invocation: true to keep idle context lean). Follow that SKILL.md verbatim. Use the installed persona version. Do not invent a version or a link.`
+      ),
+      `expected direct-Read directive in brief for ${member.handle}, got:\n${member.brief}`
+    );
+  };
+
+  expectDirectReadBrief(
+    resolvedPlan.members.find((m) => m.handle === 'impl-auth'),
+    neckbeardPath
+  );
+  expectDirectReadBrief(
+    resolvedPlan.members.find((m) => m.handle === 'sql-tuning'),
+    neckbeardPath
+  );
+  expectDirectReadBrief(
+    resolvedPlan.members.find((m) => m.handle === 'sec-audit'),
+    edgelordPath
+  );
+  expectDirectReadBrief(
+    resolvedPlan.members.find((m) => m.handle === 'neckbeard-reviewer'),
+    neckbeardReviewPath
+  );
+
+  // Unmatched worker & verifier omit skillPath cleanly and fall back to host direct-Read guidance
+  const unmatchedWorker = resolvedPlan.members.find((m) => m.handle === 'ui-polish');
+  const unmatchedVerifier = resolvedPlan.members.find((m) => m.handle === 'hipster-verifier');
+  const monitor = resolvedPlan.members.find((m) => m.kind === 'monitor');
+  assert.equal(Object.prototype.hasOwnProperty.call(unmatchedWorker, 'skillPath'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(unmatchedVerifier, 'skillPath'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(monitor, 'skillPath'), false);
+  assert.match(unmatchedWorker.brief, /do NOT invoke the Skill tool/);
+  assert.match(unmatchedVerifier.brief, /do NOT invoke the Skill tool/);
+
+  // Map instance is also accepted for options.skillPaths
+  const mapPlan = planFlashmob(
+    {
+      name: 'map-skillpaths',
+      host: 'codex',
+      slices: [makeSlice('impl-auth', 'implement', 'src/auth.ts', true)],
+    },
+    {
+      skillPaths: new Map([
+        ['neckbeard', neckbeardPath],
+        ['neckbeard-review', neckbeardReviewPath],
+      ]),
+    }
+  );
+  assert.equal(mapPlan.members.find((m) => m.handle === 'impl-auth').skillPath, neckbeardPath);
+  assert.equal(mapPlan.members.find((m) => m.handle === 'neckbeard-reviewer').skillPath, neckbeardReviewPath);
+
+  // Seeded board carries direct-Read briefs and round-trips through board-audit without external plan JSON
+  const parsedSeeded = parseBoard(resolvedPlan.board);
+  const implBriefPost = parsedSeeded.posts.find((p) => p.to === 'impl-auth');
+  assert.ok(implBriefPost && implBriefPost.body.includes(neckbeardPath));
+  assert.ok(implBriefPost.body.includes('do NOT invoke the Skill tool'));
+  const parsedRoster = parseRosterFromBoard(parsedSeeded);
+  assert.equal(parsedRoster.valid, true);
+  assert.equal(parsedRoster.members.find((m) => m.handle === 'impl-auth').skill, 'neckbeard');
+  assert.equal(parsedRoster.members.find((m) => m.handle === 'sec-audit').skill, 'edgelord-redteam');
+  assert.equal(parsedRoster.members.find((m) => m.handle === 'neckbeard-reviewer').skill, 'neckbeard-review');
+  const boardAudit = auditBoard({ boardText: resolvedPlan.board });
+  assert.equal(boardAudit.gates.idempotentBoard, true);
+  assert.equal(boardAudit.gates.disjointOwnership, true);
+  assert.equal(boardAudit.recommendedGitTrailer, resolvedPlan.gitTrailer);
+
+  // 4. Options & skillPath validation fails closed on unknown option keys, bad types, or board-marker/control injection
+  assert.throws(
+    () => planFlashmob(baseReq, { unknownOption: true }),
+    (err) => err instanceof FlashmobError && err.code === 'UnknownField' && err.details.field === 'unknownOption'
+  );
+  assert.throws(
+    () => planFlashmob(baseReq, { skillPaths: ['not-a-map'] }),
+    (err) => err instanceof FlashmobError && err.code === 'InvalidShape'
+  );
+  assert.throws(
+    () => planFlashmob(baseReq, { skillPaths: { neckbeard: 123 } }),
+    (err) => err instanceof FlashmobError && err.code === 'InvalidShape'
+  );
+  for (const badPath of [
+    '/opt/evil/<!-- /post -->/skills/neckbeard/SKILL.md',
+    '/opt/evil/\ninjected/skills/neckbeard/SKILL.md',
+    `/${'a'.repeat(1030)}/SKILL.md`,
+  ]) {
+    assert.throws(
+      () => planFlashmob(baseReq, { skillPaths: { neckbeard: badPath } }),
+      (err) => err instanceof FlashmobError && err.code === 'BadPath'
+    );
+  }
+});
+
+test('planFullCrewAudit and CLI plan/audit-plan propagate resolved skillPath and direct-Read briefs across every wave', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-audit-skillpath-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const fakeHome = path.join(tmp, 'home');
+  fs.mkdirSync(fakeHome, { recursive: true });
+  const env = { HOME: fakeHome, USERPROFILE: fakeHome };
+
+  // Populate hermetic Claude plugin cache for all 15 official worker lanes + all paired verifier skills
+  const allAuditSlices = Object.entries(LANE_SPECS).map(([lane, spec]) =>
+    makeSlice(`${spec.persona}-audit`, lane, 'src', false)
+  );
+  const allNeededSkills = collectFlashmobRequestSkills({ slices: allAuditSlices });
+  assert.ok(allNeededSkills.length >= 15);
+
+  const expectedPaths = {};
+  for (const skillName of allNeededSkills) {
+    const personaId = skillName.split('-')[0];
+    const skillFile = path.join(
+      fakeHome,
+      '.claude',
+      'plugins',
+      'cache',
+      personaId,
+      personaId,
+      '0.6.0',
+      'skills',
+      skillName,
+      'SKILL.md'
+    );
+    fs.mkdirSync(path.dirname(skillFile), { recursive: true });
+    fs.writeFileSync(skillFile, `---\nname: ${skillName}\ndisable-model-invocation: true\n---\n# ${skillName}\n`, 'utf8');
+    expectedPaths[skillName] = path.resolve(skillFile);
+  }
+
+  // 1. Multi-wave planFullCrewAudit (all 15 personas across 2 waves: 8 + 7)
+  const auditPlan = planFullCrewAudit({
+    name: 'hermetic-full-audit',
+    host: 'claude',
+    target: ['lib', 'bin'],
+    env,
+    stopDir: tmp,
+  });
+  assert.equal(auditPlan.totalAgents, 15);
+  assert.equal(auditPlan.waveCount, 2);
+  assert.equal(auditPlan.waves[0].sliceCount, 8);
+  assert.equal(auditPlan.waves[1].sliceCount, 7);
+
+  let checkedWorkers = 0;
+  let checkedVerifiers = 0;
+  for (const wave of auditPlan.waves) {
+    for (const member of wave.plan.members) {
+      if (member.kind === 'monitor') {
+        assert.equal(Object.prototype.hasOwnProperty.call(member, 'skillPath'), false);
+        continue;
+      }
+      const expectedPath = expectedPaths[member.skill];
+      assert.ok(expectedPath, `expected fixture path for skill ${member.skill}`);
+      assert.equal(
+        member.skillPath,
+        expectedPath,
+        `wave ${wave.wave} ${member.kind} ${member.handle} missing resolved skillPath`
+      );
+      assert.ok(
+        member.brief.includes(
+          `Load your persona methodology by reading ${expectedPath} directly with your file Read tool`
+        ),
+        `wave ${wave.wave} ${member.handle} brief missing direct-Read path`
+      );
+      assert.match(member.brief, /do NOT invoke the Skill tool/);
+      assert.ok(
+        wave.plan.board.includes(expectedPath),
+        `wave ${wave.wave} seeded board missing direct-Read path for ${member.handle}`
+      );
+      if (member.kind === 'worker') checkedWorkers += 1;
+      if (member.kind === 'verifier') checkedVerifiers += 1;
+    }
+  }
+  assert.equal(checkedWorkers, 15);
+  assert.ok(checkedVerifiers > 0);
+
+  // 2. End-to-end CLI `plan --json` and `audit-plan --json` also resolve and attach skillPath from isolated HOME
+  const cliPlanRes = runCli(['plan', '--host', 'claude', '--json'], {
+    env,
+    readStdin: () =>
+      JSON.stringify({
+        name: 'cli-skillpath-check',
+        slices: [makeSlice('auth-fix', 'implement', 'src/auth.ts', true)],
+      }),
+  });
+  assert.equal(cliPlanRes.ok, true);
+  const cliWorker = cliPlanRes.data.members.find((m) => m.handle === 'auth-fix');
+  const cliVerifier = cliPlanRes.data.members.find((m) => m.handle === 'neckbeard-reviewer');
+  assert.equal(cliWorker.skillPath, expectedPaths.neckbeard);
+  assert.equal(cliVerifier.skillPath, expectedPaths['neckbeard-review']);
+  assert.match(cliWorker.brief, /do NOT invoke the Skill tool/);
+  assert.match(cliVerifier.brief, /do NOT invoke the Skill tool/);
+
+  const cliAuditRes = runCli(
+    ['audit-plan', '--name', 'cli-sec-audit', '--host', 'claude', '--buckets', 'security', '--json'],
+    { env, cwd: tmp }
+  );
+  assert.equal(cliAuditRes.ok, true);
+  assert.equal(cliAuditRes.data.waveCount, 1);
+  const secWorkers = cliAuditRes.data.waves[0].plan.members.filter((m) => m.kind === 'worker');
+  assert.equal(secWorkers.length, 4);
+  for (const w of secWorkers) {
+    assert.equal(w.skillPath, expectedPaths[w.skill]);
+    assert.match(w.brief, /do NOT invoke the Skill tool/);
   }
 });

@@ -15,6 +15,8 @@ const {
   DEFAULT_FENCE_MAX_BYTES,
   HARD_FENCE_MAX_BYTES,
   SCRUBBED_ENV_KEYS,
+  CLAUDE_BRIDGE_START,
+  CLAUDE_BRIDGE_END,
   resolveOfflineDataset,
   loadVerifiedDatasetJson,
   lookupModelPricing,
@@ -23,6 +25,8 @@ const {
   fenceExternalMcpPayload,
   capDoctorReport,
   runDoctor,
+  resolvePersonaSkillPaths,
+  syncClaudeStandbyDiscoveryBridge,
 } = require('../lib/crew-infra');
 const {
   BUILTIN_MODEL_TIER_PRICING,
@@ -1002,4 +1006,224 @@ test('6. checker-review regressions: INV-16/enclave/tool bypasses, ReDoS & trunc
   );
   assert.equal(standbyProbe.status, 0, standbyProbe.stderr);
   assert.equal(JSON.parse(standbyProbe.stdout.trim()).loaded, false);
+});
+
+test('7. resolvePersonaSkillPaths resolves Claude cache, direct plugin dirs, and Antigravity/multi-harness dirs deterministically while rejecting symlinks and never inventing missing paths', () => {
+  withTempDir((tmpDir) => {
+    const fakeHome = path.join(tmpDir, 'isolated-home');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    const env = { HOME: fakeHome, USERPROFILE: fakeHome };
+
+    const writeSkillFile = (relFromHome, content = '# Persona Skill\n') => {
+      const abs = path.join(fakeHome, relFromHome);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content, 'utf8');
+      return path.resolve(abs);
+    };
+
+    // 7a. Claude versioned plugin cache (`~/.claude/plugins/cache/<mkt>/<persona>/<ver>/skills/<skill>/SKILL.md`)
+    // Picks highest semver deterministically (`0.10.0` over `0.5.0`, `0.5.0-rc.1`, and `0.4.2`)
+    writeSkillFile('.claude/plugins/cache/neckbeard/neckbeard/0.4.2/skills/neckbeard/SKILL.md');
+    writeSkillFile('.claude/plugins/cache/neckbeard/neckbeard/0.5.0-rc.1/skills/neckbeard/SKILL.md');
+    writeSkillFile('.claude/plugins/cache/neckbeard/neckbeard/0.5.0/skills/neckbeard/SKILL.md');
+    const neckbeardLatest = writeSkillFile(
+      '.claude/plugins/cache/neckbeard/neckbeard/0.10.0/skills/neckbeard/SKILL.md'
+    );
+    const neckbeardReviewLatest = writeSkillFile(
+      '.claude/plugins/cache/neckbeard/neckbeard/0.10.0/skills/neckbeard-review/SKILL.md'
+    );
+    // Custom marketplace name `<mkt>` != `<persona>`
+    const edgelordCached = writeSkillFile(
+      '.claude/plugins/cache/crew-marketplace/edgelord/1.2.3/skills/edgelord-redteam/SKILL.md'
+    );
+
+    // 7b. Direct Claude plugin dir + flat Claude skills dir
+    const tinfoilDirect = writeSkillFile('.claude/plugins/tinfoil/skills/tinfoil-audit/SKILL.md');
+    const claudeFlatSkill = writeSkillFile('.claude/skills/custom-claude-only/SKILL.md');
+
+    // 7c. Antigravity / Gemini plugin & skills dirs + host-priority disambiguation
+    const hipsterClaude = writeSkillFile(
+      '.claude/plugins/cache/hipster/hipster/0.6.0/skills/hipster/SKILL.md'
+    );
+    const hipsterAgy = writeSkillFile('.gemini/config/plugins/hipster/skills/hipster/SKILL.md');
+    const hipsterVerifyAgy = writeSkillFile(
+      '.gemini/config/plugins/hipster/skills/hipster-verify/SKILL.md'
+    );
+    const agyFlatSkill = writeSkillFile('.gemini/skills/agy-flat-skill/SKILL.md');
+
+    // 7d. Codex, Cursor, and Grok plugin/skills dirs
+    const codexSkill = writeSkillFile('.codex/skills/cipherpunk/SKILL.md');
+    const cursorPluginSkill = writeSkillFile('.cursor/plugins/storyteller/skills/storyteller/SKILL.md');
+    const grokPluginSkill = writeSkillFile('.grok/plugins/redline/skills/redline-review/SKILL.md');
+    const grokInstalledLocal = writeSkillFile(
+      '.grok/installed-plugins/pacemaker-local/skills/pacemaker-audit/SKILL.md'
+    );
+
+    // Directory named SKILL.md (non-regular file) must be ignored
+    fs.mkdirSync(path.join(fakeHome, '.claude', 'plugins', 'dirtrap', 'skills', 'dirtrap', 'SKILL.md'), {
+      recursive: true,
+    });
+
+    // Resolve with host = 'claude': Claude cache & direct plugin dirs take priority over Antigravity
+    const claudeResolved = resolvePersonaSkillPaths(
+      env,
+      'claude',
+      [
+        'neckbeard',
+        'neckbeard-review',
+        'edgelord-redteam',
+        'tinfoil-audit',
+        'custom-claude-only',
+        'hipster',
+        'hipster-verify',
+        'agy-flat-skill',
+        'cipherpunk',
+        'storyteller',
+        'redline-review',
+        'pacemaker-audit',
+        'dirtrap',
+        'missing-skill-never-invented',
+        '../traversal-attempt',
+        'bad/slug',
+        '',
+      ],
+      { stopDir: tmpDir }
+    );
+
+    assert.equal(claudeResolved.neckbeard, neckbeardLatest);
+    assert.equal(claudeResolved['neckbeard-review'], neckbeardReviewLatest);
+    assert.equal(claudeResolved['edgelord-redteam'], edgelordCached);
+    assert.equal(claudeResolved['tinfoil-audit'], tinfoilDirect);
+    assert.equal(claudeResolved['custom-claude-only'], claudeFlatSkill);
+    assert.equal(claudeResolved.hipster, hipsterClaude);
+    assert.equal(claudeResolved['hipster-verify'], hipsterVerifyAgy);
+    assert.equal(claudeResolved['agy-flat-skill'], agyFlatSkill);
+    assert.equal(claudeResolved.cipherpunk, codexSkill);
+    assert.equal(claudeResolved.storyteller, cursorPluginSkill);
+    assert.equal(claudeResolved['redline-review'], grokPluginSkill);
+    assert.equal(claudeResolved['pacemaker-audit'], grokInstalledLocal);
+
+    // Never invents missing paths, non-regular SKILL.md directories, or invalid slugs
+    assert.equal(Object.prototype.hasOwnProperty.call(claudeResolved, 'missing-skill-never-invented'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(claudeResolved, 'dirtrap'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(claudeResolved, '../traversal-attempt'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(claudeResolved, 'bad/slug'), false);
+    assert.deepEqual(
+      Object.keys(claudeResolved),
+      [...Object.keys(claudeResolved)].sort(),
+      'returned skill keys must be deterministically sorted'
+    );
+
+    // Resolve with host = 'antigravity': Antigravity plugin dir wins over Claude cache for `hipster`
+    const agyResolved = resolvePersonaSkillPaths(
+      env,
+      'antigravity',
+      ['hipster', 'hipster-verify', 'neckbeard', 'nonexistent-agy'],
+      { stopDir: tmpDir }
+    );
+    assert.equal(agyResolved.hipster, hipsterAgy);
+    assert.equal(agyResolved['hipster-verify'], hipsterVerifyAgy);
+    assert.equal(agyResolved.neckbeard, neckbeardLatest);
+    assert.equal(Object.prototype.hasOwnProperty.call(agyResolved, 'nonexistent-agy'), false);
+
+    // 7e. Hermetic `extraSearchRoots` (both options object and array shorthand) + `includeHomeRoots: false`
+    const hermeticRoot = path.join(tmpDir, 'hermetic-extra-root');
+    const extraMeasureup = path.join(hermeticRoot, 'measureup', 'skills', 'measureup', 'SKILL.md');
+    fs.mkdirSync(path.dirname(extraMeasureup), { recursive: true });
+    fs.writeFileSync(extraMeasureup, '# Hermetic MeasureUp\n', 'utf8');
+
+    const extraOnly = resolvePersonaSkillPaths(
+      env,
+      'claude',
+      ['measureup', 'neckbeard'],
+      { extraSearchRoots: [hermeticRoot], includeHomeRoots: false, stopDir: tmpDir }
+    );
+    assert.deepEqual(extraOnly, { measureup: path.resolve(extraMeasureup) });
+
+    const arrayShorthand = resolvePersonaSkillPaths(
+      env,
+      'claude',
+      ['measureup'],
+      [hermeticRoot]
+    );
+    assert.equal(arrayShorthand.measureup, path.resolve(extraMeasureup));
+
+    // 7f. Rejects symlinked SKILL.md leaf files AND symlinked ancestor directories fail-closed
+    const externalDir = path.join(tmpDir, 'external-untrusted');
+    const externalSkillFile = path.join(externalDir, 'real-plugin', 'skills', 'ancsym', 'SKILL.md');
+    fs.mkdirSync(path.dirname(externalSkillFile), { recursive: true });
+    fs.writeFileSync(externalSkillFile, '# Untrusted external SKILL.md\n', 'utf8');
+
+    // Case 1: symlinked leaf SKILL.md inside Claude plugin dir
+    const leafSymDir = path.join(fakeHome, '.claude', 'plugins', 'leafsym', 'skills', 'leafsym');
+    fs.mkdirSync(leafSymDir, { recursive: true });
+    const leafLinked = trySymlink(externalSkillFile, path.join(leafSymDir, 'SKILL.md'), 'file');
+
+    // Case 2: symlinked ancestor plugin directory inside Claude plugins dir
+    const ancPluginLink = path.join(fakeHome, '.claude', 'plugins', 'ancsym');
+    const ancLinked = trySymlink(
+      path.join(externalDir, 'real-plugin'),
+      ancPluginLink,
+      process.platform === 'win32' ? 'junction' : 'dir'
+    );
+
+    // Case 3: symlinked version directory inside Claude plugin cache + symlinked extraSearchRoot
+    const cachePersonaDir = path.join(fakeHome, '.claude', 'plugins', 'cache', 'cachesym', 'cachesym');
+    fs.mkdirSync(cachePersonaDir, { recursive: true });
+    const cacheVerLinked = trySymlink(
+      path.join(externalDir, 'real-plugin'),
+      path.join(cachePersonaDir, '9.9.9'),
+      process.platform === 'win32' ? 'junction' : 'dir'
+    );
+    const symExtraRoot = path.join(tmpDir, 'sym-extra-root');
+    const extraRootLinked = trySymlink(
+      externalDir,
+      symExtraRoot,
+      process.platform === 'win32' ? 'junction' : 'dir'
+    );
+
+    const symProbe = resolvePersonaSkillPaths(
+      env,
+      'claude',
+      ['leafsym', 'ancsym', 'neckbeard'],
+      { extraSearchRoots: [symExtraRoot], stopDir: tmpDir }
+    );
+    if (leafLinked) {
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(symProbe, 'leafsym'),
+        false,
+        'symlinked SKILL.md leaf must be rejected'
+      );
+    }
+    if (ancLinked && cacheVerLinked && extraRootLinked) {
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(symProbe, 'ancsym'),
+        false,
+        'symlinked ancestor directories and symlinked extraSearchRoots must be rejected'
+      );
+    }
+    assert.equal(symProbe.neckbeard, neckbeardLatest);
+
+    // 7g. syncClaudeStandbyDiscoveryBridge writes compact idempotent block and fails closed on symlinks
+    const claudeRoot = path.join(fakeHome, '.claude');
+    const claudeMdPath = path.join(claudeRoot, 'CLAUDE.md');
+    fs.writeFileSync(claudeMdPath, '# Existing User Instructions\n\nKeep tests hermetic.\n', 'utf8');
+
+    const sync1 = syncClaudeStandbyDiscoveryBridge(claudeRoot, tmpDir);
+    assert.equal(sync1.changed, true);
+    const syncedText = fs.readFileSync(claudeMdPath, 'utf8');
+    assert.ok(syncedText.includes('# Existing User Instructions'));
+    assert.ok(syncedText.includes(CLAUDE_BRIDGE_START));
+    assert.ok(syncedText.includes(CLAUDE_BRIDGE_END));
+    assert.match(syncedText, /never invoke the `Skill` tool on standby skills/);
+
+    const sync2 = syncClaudeStandbyDiscoveryBridge(claudeRoot, tmpDir);
+    assert.equal(sync2.changed, false);
+    assert.equal(fs.readFileSync(claudeMdPath, 'utf8'), syncedText);
+
+    fs.unlinkSync(claudeMdPath);
+    if (trySymlink(externalSkillFile, claudeMdPath, 'file')) {
+      assert.throws(() => syncClaudeStandbyDiscoveryBridge(claudeRoot, tmpDir), /symlink/i);
+    }
+  });
 });
