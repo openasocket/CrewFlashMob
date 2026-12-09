@@ -32,8 +32,11 @@
 const fs = require('fs');
 const path = require('path');
 const {
+  LANE_SPECS,
   OFFICIAL_HANDLES,
+  VALID_HOSTS,
   FlashmobError,
+  collectFlashmobRequestSkills,
   planFlashmob,
   parseBoard,
   validateBoardPostInput,
@@ -559,6 +562,22 @@ function formatTelemetryRecommendHuman(report) {
   return lines.join('\n');
 }
 
+function resolveSkillPathsForRequest(req, env) {
+  if (
+    !req ||
+    typeof req !== 'object' ||
+    Array.isArray(req) ||
+    typeof req.host !== 'string' ||
+    !VALID_HOSTS.has(req.host)
+  ) {
+    return {};
+  }
+  const skills = collectFlashmobRequestSkills(req);
+  if (skills.length === 0) return {};
+  const { resolvePersonaSkillPaths } = loadCrewInfra();
+  return resolvePersonaSkillPaths(env, req.host, skills);
+}
+
 function resolvePlanInput(parsed, env, sourceLabel = 'stdin') {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`Invalid input on ${sourceLabel}: expected a validated flashmob plan or FlashmobRequest object`);
@@ -574,7 +593,8 @@ function resolvePlanInput(parsed, env, sourceLabel = 'stdin') {
       const detected = detectRuntimeHarness(env, null);
       req = { ...req, host: detected.host || 'crew' };
     }
-    return planFlashmob(req);
+    const skillPaths = resolveSkillPathsForRequest(req, env);
+    return planFlashmob(req, { skillPaths });
   }
   if (hasMembers) {
     if (!Array.isArray(parsed.members) || parsed.members.length === 0) {
@@ -633,7 +653,8 @@ function formatPlanHuman(plan) {
     const mode = m.writes ? 'write' : 'read-only';
     const scope = m.owns.length > 0 ? ` owns=[${m.owns.join(', ')}]` : '';
     const checks = m.checks.length > 0 ? ` checks=[${m.checks.join(', ')}]` : '';
-    lines.push(`  - @${m.handle} [${m.kind}] persona=${m.personaId} skill=${m.skill} spawn=${m.spawn} (${mode})${scope}${checks}`);
+    const skillRef = m.skillPath ? ` skillPath=${m.skillPath}` : '';
+    lines.push(`  - @${m.handle} [${m.kind}] persona=${m.personaId} skill=${m.skill}${skillRef} spawn=${m.spawn} (${mode})${scope}${checks}`);
   }
   if (plan.semanticWarnings) {
     lines.push(formatSemanticReportHuman(plan.semanticWarnings));
@@ -918,7 +939,8 @@ function runCli(argv, io = {}) {
       }
       req = { ...req, host: detected.host };
     }
-    const plan = planFlashmob(req);
+    const skillPaths = resolveSkillPathsForRequest(req, env);
+    const plan = planFlashmob(req, { skillPaths });
     let outputPlan = shouldRunSemanticCheck
       ? {
           ...plan,
@@ -1390,16 +1412,30 @@ function runCli(argv, io = {}) {
     });
     const asJson = flags.has('--json');
     const { planFullCrewAudit } = loadReportAggregate();
+    const { resolvePersonaSkillPaths } = loadCrewInfra();
     const splitCsv = (val) =>
       typeof val === 'string' && val.trim()
         ? val.split(',').map((s) => s.trim()).filter(Boolean)
         : undefined;
+    const rawHostFlag = flags.get('--host');
+    let effectiveHost = typeof rawHostFlag === 'string' && rawHostFlag.trim() ? rawHostFlag.trim().toLowerCase() : 'auto';
+    if (effectiveHost === 'auto') {
+      const detected = detectRuntimeHarness(env, null);
+      effectiveHost = detected.host || 'claude';
+    }
+    const allAuditSkills = collectFlashmobRequestSkills({
+      slices: Object.keys(LANE_SPECS).map((lane) => ({ lane })),
+    });
+    const skillPaths = VALID_HOSTS.has(effectiveHost)
+      ? resolvePersonaSkillPaths(env, effectiveHost, allAuditSkills)
+      : {};
     const auditPlan = planFullCrewAudit({
       name: flags.get('--name'),
-      host: flags.get('--host'),
+      host: rawHostFlag,
       target: splitCsv(flags.get('--target')),
       buckets: splitCsv(flags.get('--buckets')),
       personas: splitCsv(flags.get('--personas')),
+      skillPaths,
       env,
     });
     return {

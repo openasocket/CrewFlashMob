@@ -29,6 +29,7 @@ const {
   MAX_DOCTOR_OUTPUT_BYTES,
   MAX_DATASET_QUERY_OUTPUT_BYTES,
   DEFAULT_FENCE_MAX_BYTES,
+  buildClaudeStandbyDiscoveryBridgeBody,
   fenceExternalMcpPayload,
   capDoctorReport,
   runDoctor,
@@ -423,6 +424,11 @@ test('AGENTS.md and rules/AGENTS.md stay <= 24 KiB and rules/AGENTS.md matches A
     0,
     'rules/AGENTS.md must be byte-identical to buildAntigravityDiscoveryBridgeBody("skills") + "\\n"',
   );
+
+  const claudeBridgeBody = buildClaudeStandbyDiscoveryBridgeBody();
+  const claudeBridgeBytes = Buffer.byteLength(claudeBridgeBody, 'utf8');
+  assert.ok(claudeBridgeBytes > 0 && claudeBridgeBytes <= 1024, `Claude standby bridge must stay <= 1 KiB, got ${claudeBridgeBytes}`);
+  assertNoInlineDatasetBlobs(claudeBridgeBody, 'Claude standby bridge');
 });
 
 test('all 11 versioned manifests stay in lockstep, crew-persona.json.tooling is repo-contained, and zero custom plugin agents/ exist', () => {
@@ -634,6 +640,21 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
   }
 
   // CLI `plan --json` without `--semantic-check` must emit identical top-level & member keys to planFlashmob
+  // (omitting `skillPath` when no SKILL.md resolves on disk, and appending only `skillPath` when resolved).
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-parity-empty-home-'));
+  t.after(() => fs.rmSync(emptyHome, { recursive: true, force: true }));
+  const hermeticCliRes = runCli(['plan', '--json'], {
+    readStdin: () => JSON.stringify(req),
+    cwd: ROOT,
+    env: { HOME: emptyHome, USERPROFILE: emptyHome },
+  });
+  assert.equal(hermeticCliRes.ok, true);
+  const parsedHermeticPlan = JSON.parse(hermeticCliRes.stdout);
+  assert.deepEqual(Object.keys(parsedHermeticPlan), Object.keys(plan));
+  for (const member of parsedHermeticPlan.members) {
+    assert.deepEqual(Object.keys(member), expectedMemberKeys);
+  }
+
   const cliRes = runCli(['plan', '--json'], {
     readStdin: () => JSON.stringify(req),
     cwd: ROOT,
@@ -642,8 +663,15 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
   const parsedCliPlan = JSON.parse(cliRes.stdout);
   assert.deepEqual(Object.keys(parsedCliPlan), Object.keys(plan));
   assert.equal(parsedCliPlan.members.length, plan.members.length);
+  const expectedMemberKeysWithSkillPath = [...expectedMemberKeys, 'skillPath'];
   for (const member of parsedCliPlan.members) {
-    assert.deepEqual(Object.keys(member), expectedMemberKeys);
+    if (member.kind !== 'monitor' && Object.prototype.hasOwnProperty.call(member, 'skillPath')) {
+      assert.equal(typeof member.skillPath, 'string');
+      assert.ok(member.skillPath.endsWith('SKILL.md'));
+      assert.deepEqual(Object.keys(member), expectedMemberKeysWithSkillPath);
+    } else {
+      assert.deepEqual(Object.keys(member), expectedMemberKeys);
+    }
   }
   assert.equal(Object.prototype.hasOwnProperty.call(parsedCliPlan, 'semanticCheck'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(parsedCliPlan, 'semanticWarnings'), false);

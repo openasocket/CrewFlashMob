@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { planFlashmob } = require('../lib/flashmob');
+const { collectFlashmobRequestSkills, planFlashmob } = require('../lib/flashmob');
+const { resolvePersonaSkillPaths } = require('../lib/crew-infra');
 const {
   SCHEMA_VERSION,
   MAX_SEMANTIC_OUTPUT_BYTES,
@@ -686,14 +687,28 @@ test('6. CLI integration: plan --json --semantic-check and semantic-check --json
       ],
     };
     const corePlan = planFlashmob(req);
+    const hermeticEnv = { HOME: tmpDir, USERPROFILE: tmpDir };
+    const envSkillPaths = resolvePersonaSkillPaths(
+      process.env,
+      req.host,
+      collectFlashmobRequestSkills(req)
+    );
+    const expectedEnvPlan = planFlashmob(req, { skillPaths: envSkillPaths });
 
     // 6a. `plan --json` without `--semantic-check` remains 100% parity-identical to planFlashmob
+    const hermeticPlainRes = runCli(['plan', '--json', '--cwd', tmpDir], {
+      readStdin: () => JSON.stringify(req),
+      env: hermeticEnv,
+    });
+    assert.equal(hermeticPlainRes.ok, true);
+    assert.deepEqual(JSON.parse(hermeticPlainRes.stdout), corePlan);
+
     const plainRes = runCli(['plan', '--json', '--cwd', tmpDir], {
       readStdin: () => JSON.stringify(req),
     });
     assert.equal(plainRes.ok, true);
     const plainParsed = JSON.parse(plainRes.stdout);
-    assert.deepEqual(plainParsed, corePlan);
+    assert.deepEqual(plainParsed, expectedEnvPlan);
     assert.equal(Object.prototype.hasOwnProperty.call(plainParsed, 'semanticWarnings'), false);
 
     // 6b. `plan --json --semantic-check --cwd <tmpDir>` preserves all core fields and attaches semanticWarnings
@@ -703,7 +718,7 @@ test('6. CLI integration: plan --json --semantic-check and semantic-check --json
     assert.equal(planRes.ok, true);
     const planParsed = JSON.parse(planRes.stdout);
     const { semanticWarnings, ...planWithoutSemantic } = planParsed;
-    assert.deepEqual(planWithoutSemantic, corePlan);
+    assert.deepEqual(planWithoutSemantic, expectedEnvPlan);
     assert.equal(semanticWarnings.schemaVersion, SCHEMA_VERSION);
     assert.equal(semanticWarnings.source, 'fallback-ast');
     assert.equal(semanticWarnings.writerSlicesChecked, 2);

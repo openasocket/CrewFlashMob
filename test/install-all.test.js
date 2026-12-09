@@ -92,6 +92,7 @@ test('syncAllHarnesses deploys harness-tailored bundles, prunes duplicate standa
 
   fs.mkdirSync(path.join(home, '.claude', 'plugins'), { recursive: true });
   fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}\n', 'utf8');
+  fs.writeFileSync(path.join(home, '.claude', 'CLAUDE.md'), '<!-- existing -->\nKeepClaude\n', 'utf8');
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
   fs.writeFileSync(path.join(home, '.codex', 'config.toml'), '', 'utf8');
   fs.mkdirSync(path.join(home, '.gemini', 'config', 'plugins'), { recursive: true });
@@ -185,9 +186,14 @@ test('syncAllHarnesses deploys harness-tailored bundles, prunes duplicate standa
   assert.ok(gmdSkills.includes('<!-- crew-antigravity-1x:start -->'));
   assert.ok(gmdSkills.includes('crew-flashmob plan --json'));
 
-  // Claude settings & registry
+  // Claude settings, standby discovery bridge & registry
   const claudeSettings = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
   assert.equal(claudeSettings.enabledPlugins[`${PLUGIN_ID}@${PLUGIN_ID}`], true);
+  const claudeMd = fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8');
+  assert.ok(claudeMd.includes('KeepClaude'));
+  assert.ok(claudeMd.includes('<!-- crew-claude-bridge:start -->'));
+  assert.ok(claudeMd.includes('disable-model-invocation: true'));
+  assert.ok(claudeMd.includes('never invoke the `Skill` tool'));
 
   // Codex config.toml uses canonical .git suffix
   const codexToml = fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8');
@@ -232,6 +238,7 @@ test('CLI --harness claude targets ONLY claude, rejects --harness bogus, and str
   // Seed ALL 9 harness roots on disk so every harness would be detected if not filtered
   fs.mkdirSync(path.join(home, '.claude', 'plugins'), { recursive: true });
   fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}\n', 'utf8');
+  fs.writeFileSync(path.join(home, '.claude', 'CLAUDE.md'), '<!-- existing -->\nKeepClaude\n', 'utf8');
 
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
   fs.writeFileSync(path.join(home, '.codex', 'config.toml'), '# codex sentinel\n', 'utf8');
@@ -840,6 +847,7 @@ test('fresh $HOME binary detection creates configs, isolates malformed harness c
     assert.equal(fs.existsSync(path.join(isoHome, '.claude', 'plugins', 'known_marketplaces.json')), false);
     assert.equal(fs.existsSync(path.join(isoHome, '.claude', 'plugins', 'installed_plugins.json')), false);
     assert.equal(fs.existsSync(path.join(isoHome, '.claude', 'plugins', 'marketplaces', PLUGIN_ID)), false);
+    assert.equal(fs.existsSync(path.join(isoHome, '.claude', 'CLAUDE.md')), false);
 
     // Peer harnesses (Codex, Grok), CLI shims, and Crew registry STILL synced cleanly
     assert.equal(isoById.codex.error, undefined);

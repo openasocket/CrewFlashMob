@@ -49,6 +49,7 @@ const {
   harnessUsesOpenAiYaml,
 } = require('../lib/harness');
 const { claimGraphOwnership } = require('../lib/graph-owner');
+const { syncClaudeStandbyDiscoveryBridge } = require('../lib/crew-infra');
 
 const ROOT = path.resolve(__dirname, '..');
 const PLUGIN_ID = 'crew-flashmob';
@@ -1246,9 +1247,11 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
   const knownMpFile = path.join(pluginsRoot, 'known_marketplaces.json');
   const installedFile = path.join(pluginsRoot, 'installed_plugins.json');
   const settingsFile = path.join(claudeRoot, 'settings.json');
+  const claudeMdFile = path.join(claudeRoot, 'CLAUDE.md');
   const key = `${PLUGIN_ID}@${PLUGIN_ID}`;
 
-  // Step 1: Read and validate ALL existing JSON configs BEFORE mutating disk
+  // Step 1: Read and validate ALL existing JSON configs (and CLAUDE.md safety) BEFORE mutating disk
+  readOptionalConfigText(claudeMdFile, 'Claude CLAUDE.md', stopDir);
   const knownRaw = readOptionalConfigText(knownMpFile, 'Claude known_marketplaces.json', stopDir);
   const known = knownRaw.exists ? parseJsonObjectConfig(knownRaw.text, 'Claude known_marketplaces.json') : {};
 
@@ -1395,6 +1398,7 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
     }
   }
   writeAtomicNoFollow(settingsFile, `${JSON.stringify(settings, null, 2)}\n`, 'Claude settings.json', 0o600, stopDir);
+  syncClaudeStandbyDiscoveryBridge(claudeRoot, stopDir);
 
   const skillsDir = path.join(claudeRoot, 'skills');
   let note = `plugin-only${statusBarNote}`;
