@@ -19,6 +19,9 @@ const {
   loadGraphBlastIndex,
   planFullCrewAudit,
   parseFindingsFromBoard,
+  buildRepoFileIndex,
+  parseAndNormalizeLocation,
+  locationsMatchForDedupe,
   aggregateCrewReport,
   capAggregateReport,
 } = require('../lib/report-aggregate');
@@ -685,4 +688,179 @@ test('planFullCrewAudit + board audit end-to-end compatibility on 10-agent pure 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('parseAndNormalizeLocation and locationsMatchForDedupe normalize paths, parse line specifiers, guard monorepo suffixes, and run in O(N)', () => {
+  const { performance } = require('node:perf_hooks');
+
+  // 1. Trailing line specifier forms + file-only
+  assert.deepEqual(
+    {
+      normPath: parseAndNormalizeLocation('dashboard/backend/app.py:1059').normPath,
+      lineStart: parseAndNormalizeLocation('dashboard/backend/app.py:1059').lineStart,
+      lineEnd: parseAndNormalizeLocation('dashboard/backend/app.py:1059').lineEnd,
+      isGeneric: parseAndNormalizeLocation('dashboard/backend/app.py:1059').isGeneric,
+    },
+    { normPath: 'dashboard/backend/app.py', lineStart: 1059, lineEnd: 1059, isGeneric: false }
+  );
+  assert.deepEqual(
+    {
+      normPath: parseAndNormalizeLocation('./dashboard\\backend\\app.py:940-1140').normPath,
+      lineStart: parseAndNormalizeLocation('./dashboard\\backend\\app.py:940-1140').lineStart,
+      lineEnd: parseAndNormalizeLocation('./dashboard\\backend\\app.py:940-1140').lineEnd,
+    },
+    { normPath: 'dashboard/backend/app.py', lineStart: 940, lineEnd: 1140 }
+  );
+  assert.deepEqual(
+    {
+      normPath: parseAndNormalizeLocation('dashboard/backend/app.py:1059:12').normPath,
+      lineStart: parseAndNormalizeLocation('dashboard/backend/app.py:1059:12').lineStart,
+      lineEnd: parseAndNormalizeLocation('dashboard/backend/app.py:1059:12').lineEnd,
+    },
+    { normPath: 'dashboard/backend/app.py', lineStart: 1059, lineEnd: 1059 }
+  );
+  assert.deepEqual(
+    {
+      normPath: parseAndNormalizeLocation('dashboard/backend/app.py#L940-L1140').normPath,
+      lineStart: parseAndNormalizeLocation('dashboard/backend/app.py#L940-L1140').lineStart,
+      lineEnd: parseAndNormalizeLocation('dashboard/backend/app.py#L940-L1140').lineEnd,
+    },
+    { normPath: 'dashboard/backend/app.py', lineStart: 940, lineEnd: 1140 }
+  );
+  assert.deepEqual(
+    {
+      normPath: parseAndNormalizeLocation('`dashboard/backend/app.py (lines 940-1140)`').normPath,
+      lineStart: parseAndNormalizeLocation('`dashboard/backend/app.py (lines 940-1140)`').lineStart,
+      lineEnd: parseAndNormalizeLocation('`dashboard/backend/app.py (lines 940-1140)`').lineEnd,
+    },
+    { normPath: 'dashboard/backend/app.py', lineStart: 940, lineEnd: 1140 }
+  );
+  const fileOnly = parseAndNormalizeLocation('dashboard/backend/app.py');
+  assert.equal(fileOnly.normPath, 'dashboard/backend/app.py');
+  assert.equal(fileOnly.lineStart, null);
+  assert.equal(fileOnly.lineEnd, null);
+  assert.equal(fileOnly.isGeneric, false);
+
+  // 2. --cwd stripping: case-aware on POSIX, case-insensitive on Windows
+  assert.equal(
+    parseAndNormalizeLocation('/Users/alice/proj/dashboard/backend/app.py:1059', { cwd: '/Users/alice/proj' }).normPath,
+    'dashboard/backend/app.py'
+  );
+  assert.equal(
+    parseAndNormalizeLocation('/Users/alice/proj/dashboard/backend/app.py:1059', { cwd: '/Users/Alice/Proj' }).normPath,
+    '/Users/alice/proj/dashboard/backend/app.py'
+  );
+  assert.equal(
+    parseAndNormalizeLocation('C:\\Users\\Alice\\Proj\\dashboard\\backend\\app.py:1059', { cwd: 'c:\\users\\alice\\proj' }).normPath,
+    'dashboard/backend/app.py'
+  );
+
+  // 3. /Users/.../ and /home/.../ workspace stripping + unambiguous repoFileIndex suffix resolution
+  const inferredIdx = buildRepoFileIndex({
+    scanDisk: false,
+    observedLocations: [
+      '/Users/alice/proj/dashboard/backend/app.py:1059',
+      'backend/app.py:1059',
+    ],
+  });
+  const absParsed = parseAndNormalizeLocation('/Users/alice/proj/dashboard/backend/app.py:1059', {
+    repoFileIndex: inferredIdx,
+  });
+  const homeParsed = parseAndNormalizeLocation('/home/ci/build/dashboard/backend/app.py:1055-1065', {
+    repoFileIndex: inferredIdx,
+  });
+  const shortRelParsed = parseAndNormalizeLocation('backend/app.py:1059', {
+    repoFileIndex: inferredIdx,
+  });
+  assert.equal(absParsed.normPath, 'dashboard/backend/app.py');
+  assert.equal(homeParsed.normPath, 'dashboard/backend/app.py');
+  assert.equal(shortRelParsed.normPath, 'dashboard/backend/app.py');
+  // Unrelated home dotfile without matching repo-relative suffix is never stripped
+  assert.equal(
+    parseAndNormalizeLocation('/Users/alice/.ssh/authorized_keys:1', { repoFileIndex: inferredIdx }).normPath,
+    '/Users/alice/.ssh/authorized_keys'
+  );
+
+  // Disk-backed repoFileIndex + monorepo ambiguity guard
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-loc-index-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'svc-a', 'backend'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'svc-b', 'backend'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'dashboard', 'frontend'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'svc-a', 'backend', 'app.py'), '# a\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'svc-b', 'backend', 'app.py'), '# b\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'dashboard', 'frontend', 'App.jsx'), '// ui\n', 'utf8');
+
+    const diskIdx = buildRepoFileIndex({ cwd: tmpDir });
+    // Unambiguous suffix resolves cleanly
+    assert.equal(
+      parseAndNormalizeLocation('frontend/App.jsx:42', { cwd: tmpDir, repoFileIndex: diskIdx }).normPath,
+      'dashboard/frontend/App.jsx'
+    );
+    // Ambiguous suffix `backend/app.py` across `svc-a` and `svc-b` NEVER false-merges
+    const svcA = parseAndNormalizeLocation('svc-a/backend/app.py:10', { cwd: tmpDir, repoFileIndex: diskIdx });
+    const svcB = parseAndNormalizeLocation('svc-b/backend/app.py:10', { cwd: tmpDir, repoFileIndex: diskIdx });
+    const ambig = parseAndNormalizeLocation('backend/app.py:10', { cwd: tmpDir, repoFileIndex: diskIdx });
+    assert.equal(svcA.normPath, 'svc-a/backend/app.py');
+    assert.equal(svcB.normPath, 'svc-b/backend/app.py');
+    assert.equal(ambig.normPath, 'backend/app.py');
+    assert.deepEqual(locationsMatchForDedupe(svcA, svcB), { matched: false, kind: 'none' });
+    assert.deepEqual(locationsMatchForDedupe(svcA, ambig), { matched: false, kind: 'none' });
+    assert.deepEqual(locationsMatchForDedupe(svcB, ambig), { matched: false, kind: 'none' });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 4. Generic placeholders
+  for (const placeholder of ['repository', 'repo', 'project', 'unknown', 'n/a', 'N/A', '', '   ']) {
+    const g = parseAndNormalizeLocation(placeholder);
+    assert.equal(g.isGeneric, true, `expected '${placeholder}' to be generic`);
+    assert.deepEqual(locationsMatchForDedupe(g, g), { matched: false, kind: 'none' });
+  }
+
+  // 5. locationsMatchForDedupe interval overlap, proximity (<= 15), same_file, and distant_lines (> 15)
+  assert.deepEqual(locationsMatchForDedupe(absParsed, homeParsed), { matched: true, kind: 'line_overlap' });
+  assert.deepEqual(
+    locationsMatchForDedupe(
+      parseAndNormalizeLocation('dashboard/backend/app.py:100'),
+      parseAndNormalizeLocation('dashboard/backend/app.py:115')
+    ),
+    { matched: true, kind: 'line_overlap' }
+  );
+  assert.deepEqual(
+    locationsMatchForDedupe(
+      parseAndNormalizeLocation('dashboard/backend/app.py:100'),
+      parseAndNormalizeLocation('dashboard/backend/app.py:116')
+    ),
+    { matched: true, kind: 'same_file_distant_lines' }
+  );
+  assert.deepEqual(
+    locationsMatchForDedupe(
+      parseAndNormalizeLocation('dashboard/backend/app.py'),
+      parseAndNormalizeLocation('dashboard/backend/app.py:1059')
+    ),
+    { matched: true, kind: 'same_file' }
+  );
+  assert.deepEqual(
+    locationsMatchForDedupe(
+      parseAndNormalizeLocation('dashboard/backend/app.py:10'),
+      parseAndNormalizeLocation('dashboard/backend/other.py:10')
+    ),
+    { matched: false, kind: 'none' }
+  );
+
+  // 6. Adversarial 10,000-char inputs complete in < 20 ms without exceptions
+  const adversarial = [
+    ':'.repeat(10000),
+    '-'.repeat(10000),
+    '/Users/alice/' + 'a/'.repeat(5000) + 'app.py:1059:12',
+    'app.py' + ' (lines '.repeat(1250) + '940-1140)',
+  ];
+  const t0 = performance.now();
+  for (const input of adversarial) {
+    const p = parseAndNormalizeLocation(input, { repoFileIndex: inferredIdx });
+    assert.equal(typeof p.isGeneric, 'boolean');
+  }
+  const dt = performance.now() - t0;
+  assert.ok(dt < 20, `expected adversarial location parsing < 20ms, took ${dt.toFixed(2)}ms`);
 });
