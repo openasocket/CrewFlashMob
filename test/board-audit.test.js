@@ -12,10 +12,12 @@ const {
   SCHEMA_VERSION,
   MAX_BOARD_AUDIT_OUTPUT_BYTES,
   DEFAULT_MAX_REVIEW_ROUNDS,
+  parseRosterFromBoard,
   countReviewRoundsForSlice,
   capBoardAuditReport,
   auditBoard,
 } = require('../lib/board-audit');
+const { planFullCrewAudit } = require('../lib/report-aggregate');
 const { runCli } = require('../bin/crew-flashmob');
 
 const CLI_BIN = path.resolve(__dirname, '..', 'bin', 'crew-flashmob.js');
@@ -625,4 +627,327 @@ test('4. checker-review regressions: 1:4 early-verifier round count, Gate 1 empt
       /symlink/i
     );
   });
+});
+
+test('5. Bug 5 regression: 10-persona read-only planFullCrewAudit sharing owns: ["dashboard"] with empty mustNotTouch passes gates.disjointOwnership === true', () => {
+  const personas10 = [
+    'neckbeard',
+    'hipster',
+    'infrasmith',
+    'propellerhead',
+    'measureup',
+    'userchamp',
+    'cipherpunk',
+    'edgelord',
+    'tinfoil',
+    'redline',
+  ];
+
+  const auditPlan = planFullCrewAudit({
+    name: 'bug5-ro-10',
+    host: 'antigravity',
+    target: ['dashboard'],
+    personas: personas10,
+    skillPaths: {},
+  });
+
+  assert.equal(auditPlan.totalAgents, 10);
+  assert.equal(auditPlan.waveCount, 2);
+
+  const allWorkers = [];
+  const allVerifiers = [];
+  for (const wave of auditPlan.waves) {
+    for (const member of wave.plan.members) {
+      assert.strictEqual(member.writes, false, `expected writes: false on ${member.handle}`);
+      if (member.kind === 'worker') {
+        assert.deepEqual(member.owns, ['dashboard']);
+        assert.deepEqual(member.mustNotTouch, []);
+        assert.match(member.brief, /You inspect \(read-only\): dashboard/);
+        allWorkers.push(member);
+      } else if (member.kind === 'verifier') {
+        allVerifiers.push(member);
+      }
+    }
+
+    // Seeded wave board passes Gate 1 under wave.plan, full auditPlan, and board-only mode
+    assert.equal(auditBoard({ boardText: wave.plan.board, plan: wave.plan }).gates.disjointOwnership, true);
+    assert.equal(auditBoard({ boardText: wave.plan.board, plan: auditPlan }).gates.disjointOwnership, true);
+    assert.equal(auditBoard({ boardText: wave.plan.board }).gates.disjointOwnership, true);
+
+    // Completed wave board passes all 3 gates and is readyToLand
+    let completedWaveBoard = wave.plan.board;
+    for (const worker of wave.plan.members.filter((m) => m.kind === 'worker')) {
+      completedWaveBoard = appendNext(completedWaveBoard, wave.flashmob, worker.handle, 'coordinator', 'NO_FINDINGS');
+    }
+    for (const verifier of wave.plan.members.filter((m) => m.kind === 'verifier')) {
+      completedWaveBoard = appendNext(completedWaveBoard, wave.flashmob, verifier.handle, 'coordinator', 'PASS');
+    }
+    const waveReport = auditBoard({ boardText: completedWaveBoard, plan: wave.plan });
+    assert.equal(waveReport.readyToLand, true);
+    assert.deepEqual(waveReport.gates, {
+      disjointOwnership: true,
+      verified1to4: true,
+      idempotentBoard: true,
+    });
+  }
+
+  assert.equal(allWorkers.length, 10);
+  assert.deepEqual(
+    allWorkers.map((w) => w.personaId).sort(),
+    [...personas10].sort()
+  );
+
+  // Combined 10-persona read-only board sharing owns: ["dashboard"] with empty mustNotTouch
+  const combinedMembers = [...allWorkers, ...allVerifiers];
+  const rosterLine = `Roster:${combinedMembers.map((m) => ` @${m.handle} ${m.role}`).join('')}`;
+  let combinedBoard = appendBoardPost('', auditPlan.name, 1, 'coordinator', 'all', rosterLine);
+  for (const member of combinedMembers) {
+    combinedBoard = appendNext(combinedBoard, auditPlan.name, 'coordinator', member.handle, member.brief);
+  }
+  for (const worker of allWorkers) {
+    combinedBoard = appendNext(combinedBoard, auditPlan.name, worker.handle, 'coordinator', 'NO_FINDINGS');
+  }
+  for (const verifier of allVerifiers) {
+    combinedBoard = appendNext(combinedBoard, auditPlan.name, verifier.handle, 'coordinator', 'PASS');
+  }
+
+  const reconstructed = parseRosterFromBoard(parseBoard(combinedBoard));
+  assert.equal(reconstructed.valid, true);
+  for (const member of reconstructed.members) {
+    assert.strictEqual(member.writes, false, `board-only reconstruction misclassified ${member.handle} as writes: true`);
+  }
+
+  const combinedPlanReport = auditBoard({ boardText: combinedBoard, plan: auditPlan });
+  assert.equal(combinedPlanReport.readyToLand, true);
+  assert.deepEqual(combinedPlanReport.gates, {
+    disjointOwnership: true,
+    verified1to4: true,
+    idempotentBoard: true,
+  });
+
+  const combinedBoardOnlyReport = auditBoard({ boardText: combinedBoard });
+  assert.equal(combinedBoardOnlyReport.readyToLand, true);
+  assert.deepEqual(combinedBoardOnlyReport.gates, {
+    disjointOwnership: true,
+    verified1to4: true,
+    idempotentBoard: true,
+  });
+});
+
+test('6. Bug 5 regression: legacy plan JSON omitting entry.writes with "You inspect (read-only): dashboard" brief classifies as writes: false and passes disjointOwnership', () => {
+  const legacyWorkers = [
+    { handle: 'neckbeard-audit', role: 'implement', displayName: 'NeckBeard' },
+    { handle: 'hipster-audit', role: 'experience', displayName: 'Hipster' },
+    { handle: 'infrasmith-audit', role: 'infra', displayName: 'InfraSmith' },
+    { handle: 'propellerhead-audit', role: 'decompose', displayName: 'PropellerHead' },
+    { handle: 'measureup-audit', role: 'metrics', displayName: 'MeasureUp' },
+    { handle: 'userchamp-audit', role: 'support', displayName: 'UserChamp' },
+    { handle: 'cipherpunk-audit', role: 'crypto', displayName: 'CipherPunk' },
+  ];
+
+  const legacyPlan = {
+    name: 'legacy-ro-dashboard',
+    members: legacyWorkers.map((w) => ({
+      handle: w.handle,
+      kind: 'worker',
+      role: w.role,
+      owns: ['dashboard'],
+      mustNotTouch: [],
+      checks: [],
+      brief: [
+        `You are ${w.displayName} (${w.role}).`,
+        'You inspect (read-only): dashboard',
+        'You must not touch: (none)',
+        'Done when: Post structured audit findings on the board.',
+      ].join('\n'),
+    })),
+  };
+
+  for (const member of legacyPlan.members) {
+    assert.equal(Object.prototype.hasOwnProperty.call(member, 'writes'), false);
+  }
+
+  const rosterLine = `Roster:${legacyPlan.members.map((m) => ` @${m.handle} ${m.role}`).join('')}`;
+  let legacyBoard = appendBoardPost('', legacyPlan.name, 1, 'coordinator', 'all', rosterLine);
+  for (const member of legacyPlan.members) {
+    legacyBoard = appendNext(legacyBoard, legacyPlan.name, 'coordinator', member.handle, member.brief);
+  }
+  for (const member of legacyPlan.members) {
+    legacyBoard = appendNext(legacyBoard, legacyPlan.name, member.handle, 'coordinator', 'NO_FINDINGS');
+  }
+
+  // Legacy plan JSON passed directly to auditBoard
+  const planReport = auditBoard({ boardText: legacyBoard, plan: legacyPlan });
+  assert.equal(planReport.readyToLand, true);
+  assert.deepEqual(planReport.gates, {
+    disjointOwnership: true,
+    verified1to4: true,
+    idempotentBoard: true,
+  });
+  assert.deepEqual(planReport.unverifiedSlices, []);
+
+  // Board-only reconstruction from legacy briefs also classifies every worker as writes: false
+  const reconstructed = parseRosterFromBoard(parseBoard(legacyBoard));
+  assert.equal(reconstructed.valid, true);
+  for (const member of reconstructed.members) {
+    assert.strictEqual(member.writes, false, `expected writes: false on ${member.handle}`);
+  }
+  const boardOnlyReport = auditBoard({ boardText: legacyBoard });
+  assert.equal(boardOnlyReport.readyToLand, true);
+  assert.equal(boardOnlyReport.gates.disjointOwnership, true);
+
+  // Alternate legacy read-only headers ("You inspect:" / "You review:") with omitted writes and empty mustNotTouch
+  const altLegacyPlan = {
+    name: 'legacy-ro-alt-headers',
+    members: [
+      {
+        handle: 'neckbeard-audit',
+        kind: 'worker',
+        role: 'implement',
+        owns: ['dashboard'],
+        mustNotTouch: [],
+        checks: [],
+        brief: 'You are NeckBeard (implement).\nYou inspect: dashboard\nYou must not touch: (none)\n',
+      },
+      {
+        handle: 'hipster-audit',
+        kind: 'worker',
+        role: 'experience',
+        owns: ['dashboard'],
+        mustNotTouch: [],
+        checks: [],
+        brief: 'You are Hipster (experience).\nYou review: dashboard\nYou must not touch: (none)\n',
+      },
+    ],
+  };
+  let altBoard = appendBoardPost('', altLegacyPlan.name, 1, 'coordinator', 'all', 'Roster: @neckbeard-audit implement @hipster-audit experience');
+  for (const member of altLegacyPlan.members) {
+    altBoard = appendNext(altBoard, altLegacyPlan.name, 'coordinator', member.handle, member.brief);
+  }
+  altBoard = appendNext(altBoard, altLegacyPlan.name, 'neckbeard-audit', 'coordinator', 'NO_FINDINGS');
+  altBoard = appendNext(altBoard, altLegacyPlan.name, 'hipster-audit', 'coordinator', 'NO_FINDINGS');
+  assert.equal(auditBoard({ boardText: altBoard, plan: altLegacyPlan }).gates.disjointOwnership, true);
+  assert.equal(auditBoard({ boardText: altBoard, plan: altLegacyPlan }).readyToLand, true);
+  assert.equal(auditBoard({ boardText: altBoard }).gates.disjointOwnership, true);
+
+  // CLI round-trip with serialized legacy plan JSON on disk (no `writes` key)
+  withTempDir((tmpDir) => {
+    const boardPath = path.join(tmpDir, 'board.md');
+    const planPath = path.join(tmpDir, 'legacy-plan.json');
+    fs.writeFileSync(boardPath, legacyBoard, 'utf8');
+    fs.writeFileSync(planPath, JSON.stringify(legacyPlan, null, 2), 'utf8');
+
+    const cliRes = runCli(['board', 'audit', '--file', boardPath, '--plan', planPath, '--json']);
+    assert.equal(cliRes.ok, true);
+    assert.equal(cliRes.exitCode, 0);
+    const parsed = JSON.parse(cliRes.stdout);
+    assert.equal(parsed.readyToLand, true);
+    assert.equal(parsed.gates.disjointOwnership, true);
+  });
+});
+
+test('7. Gate 1 integrity: write plan with two writes: true workers (neckbeard + hipster) overlapping on dashboard fails gates.disjointOwnership === false', () => {
+  const overlappingWritePlan = {
+    name: 'write-overlap-dashboard',
+    members: [
+      {
+        handle: 'neckbeard',
+        kind: 'worker',
+        role: 'implement',
+        writes: true,
+        owns: ['dashboard'],
+        checks: [],
+        brief: 'You are NeckBeard (implement).\nYou own: dashboard\nYou must not touch: (none)\n',
+      },
+      {
+        handle: 'hipster',
+        kind: 'worker',
+        role: 'experience',
+        writes: true,
+        owns: ['dashboard'],
+        checks: [],
+        brief: 'You are Hipster (experience).\nYou own: dashboard\nYou must not touch: (none)\n',
+      },
+      {
+        handle: 'neckbeard-reviewer',
+        kind: 'verifier',
+        role: 'review',
+        writes: false,
+        owns: ['dashboard'],
+        checks: ['neckbeard', 'hipster'],
+        brief: 'You are NeckBeard (review).\nYou check: dashboard\nCheck these workers: neckbeard, hipster\n',
+      },
+    ],
+  };
+
+  let overlapBoard = appendBoardPost(
+    '',
+    overlappingWritePlan.name,
+    1,
+    'coordinator',
+    'all',
+    'Roster: @neckbeard implement @hipster experience @neckbeard-reviewer review'
+  );
+  for (const member of overlappingWritePlan.members) {
+    overlapBoard = appendNext(overlapBoard, overlappingWritePlan.name, 'coordinator', member.handle, member.brief);
+  }
+  overlapBoard = appendNext(overlapBoard, overlappingWritePlan.name, 'neckbeard', 'coordinator', 'DONE neckbeard');
+  overlapBoard = appendNext(overlapBoard, overlappingWritePlan.name, 'hipster', 'coordinator', 'DONE hipster');
+  overlapBoard = appendNext(overlapBoard, overlappingWritePlan.name, 'neckbeard-reviewer', 'coordinator', 'PASS');
+
+  // Exact overlap with explicit writes: true fails Gate 1 while Gates 2 & 3 stay green
+  const report = auditBoard({ boardText: overlapBoard, plan: overlappingWritePlan });
+  assert.equal(report.readyToLand, false);
+  assert.deepEqual(report.gates, {
+    disjointOwnership: false,
+    verified1to4: true,
+    idempotentBoard: true,
+  });
+
+  // Board-only mode also rejects the overlapping "You own: dashboard" writers
+  const boardOnlyReport = auditBoard({ boardText: overlapBoard });
+  assert.equal(boardOnlyReport.readyToLand, false);
+  assert.equal(boardOnlyReport.gates.disjointOwnership, false);
+
+  // Case-insensitive subpath overlap (`dashboard` vs `Dashboard/Panel.tsx`) still fails Gate 1
+  const subpathOverlapPlan = {
+    ...overlappingWritePlan,
+    members: [
+      { ...overlappingWritePlan.members[0], owns: ['dashboard'] },
+      { ...overlappingWritePlan.members[1], owns: ['Dashboard/Panel.tsx'] },
+      overlappingWritePlan.members[2],
+    ],
+  };
+  const subpathReport = auditBoard({ boardText: overlapBoard, plan: subpathOverlapPlan });
+  assert.equal(subpathReport.readyToLand, false);
+  assert.equal(subpathReport.gates.disjointOwnership, false);
+
+  // Legacy plan omitting `writes` with contradictory "You own:" + "You inspect (read-only):" headers fails closed as writers
+  const mixedHeaderPlan = {
+    name: overlappingWritePlan.name,
+    members: [
+      {
+        handle: 'neckbeard',
+        kind: 'worker',
+        role: 'implement',
+        owns: ['dashboard'],
+        mustNotTouch: [],
+        checks: [],
+        brief: 'You are NeckBeard (implement).\nYou own: dashboard\nYou inspect (read-only): dashboard\n',
+      },
+      {
+        handle: 'hipster',
+        kind: 'worker',
+        role: 'experience',
+        owns: ['dashboard'],
+        mustNotTouch: [],
+        checks: [],
+        brief: 'You are Hipster (experience).\nYou own: dashboard\n',
+      },
+      overlappingWritePlan.members[2],
+    ],
+  };
+  const mixedReport = auditBoard({ boardText: overlapBoard, plan: mixedHeaderPlan });
+  assert.equal(mixedReport.readyToLand, false);
+  assert.equal(mixedReport.gates.disjointOwnership, false);
 });
