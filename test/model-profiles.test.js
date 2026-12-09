@@ -171,7 +171,7 @@ test('model_runs SQLite store aggregates metrics and derives head-to-head tuning
   assert.equal(planObj.modelProfile.recommendedTopology, 'single-freehand');
 });
 
-test('buildE2ePrompt produces lean single-freehand and full-auto pushback-resolving flashmob prompts', () => {
+test('buildE2ePrompt defaults to standard mode and enables full-auto pushback resolution only when opted in', () => {
   const scenario = {
     id: '02-customer-feature-safely',
     promptPath: path.join(__dirname, '..', 'examples', 'scenarios', '02-customer-feature-safely', 'PROMPT.md'),
@@ -183,11 +183,27 @@ test('buildE2ePrompt produces lean single-freehand and full-auto pushback-resolv
 
   assert.match(leanSingle, /Single Frontier Agent/);
   assert.ok(!leanSingle.includes('CRITICAL E2E ISOLATION'));
+  assert.ok(!/Full-Auto Pushback Resolution/i.test(leanSingle));
   assert.match(leanMob, /CrewFlashMob Lean/);
-  assert.match(leanMob, /Full-Auto Pushback Resolution/i);
-  assert.match(guidedMob, /FULL-AUTO PUSHBACK RESOLUTION/i);
+  assert.ok(!/Full-Auto Pushback Resolution/i.test(leanMob), 'flashmob-lean must not enable full-auto by default');
+  assert.match(guidedMob, /CRITICAL E2E ISOLATION & COMPLETION RULES/);
+  assert.ok(!/FULL-AUTO PUSHBACK RESOLUTION/i.test(guidedMob), 'flashmob-guided must not enable full-auto by default');
   assert.ok(leanSingle.length < guidedMob.length);
   assert.ok(leanMob.length < guidedMob.length);
+
+  // Explicit opt-in enables Full-Auto Pushback Resolution (e.g. for crew-bench benchmark runs)
+  const leanMobAuto = buildE2ePrompt(scenario, 'claude', '/tmp/ws', {
+    promptWeight: 'lean',
+    topology: 'flashmob-lean',
+    fullAuto: true,
+  });
+  const guidedMobAuto = buildE2ePrompt(scenario, 'claude', '/tmp/ws', {
+    promptWeight: 'guided',
+    topology: 'flashmob-guided',
+    fullAuto: true,
+  });
+  assert.match(leanMobAuto, /Full-Auto Pushback Resolution/i);
+  assert.match(guidedMobAuto, /FULL-AUTO PUSHBACK RESOLUTION/i);
 });
 
 test('crew-flashmob models record accepts external crew-bench runs via CLI flags and stdin JSON', (t) => {

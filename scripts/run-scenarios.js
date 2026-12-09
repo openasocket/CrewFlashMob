@@ -558,6 +558,7 @@ async function runLiveE2eScenario({
   streamOutput = false,
   watch = false,
   watchIntervalMs = 2000,
+  fullAuto = false,
   cleanup = false,
   createdTempRoot = false,
   writeReport = true,
@@ -579,7 +580,7 @@ async function runLiveE2eScenario({
   const baselineFailedAsExpected = !baseline.passed && baseline.lanes.every((l) => !l.passed);
 
   // 3. Build zero-leakage E2E prompt and save to .e2e-artifacts/prompt.txt
-  const prompt = buildE2ePrompt(scenario, harness.id, resolvedSandbox);
+  const prompt = buildE2ePrompt(scenario, harness.id, resolvedSandbox, { fullAuto });
   const promptFile = path.join(artifactsDir, 'prompt.txt');
   writeAtomicNoFollow(promptFile, prompt, 'E2E prompt file');
 
@@ -727,6 +728,7 @@ function parseArgs(argv) {
     watchDir: null,
     watchOnce: false,
     watchIntervalMs: 2000,
+    fullAuto: false,
     cleanup: false,
     json: false,
     help: false,
@@ -810,6 +812,8 @@ function parseArgs(argv) {
       }
       opts.watchIntervalMs = parsedMs;
       i += 1;
+    } else if (arg === '--full-auto' || arg === '--full-auto-pushback') {
+      opts.fullAuto = true;
     } else if (arg === '--cleanup') {
       opts.cleanup = true;
     } else if (arg === '--json') {
@@ -855,7 +859,7 @@ function printUsage(stream = process.stdout) {
       '  # Live E2E runs (drives real local AI agent harnesses from scratch; persists outputs in ./crew-flashmob-e2e-runs/ or --out <dir>):',
       '  node scripts/run-scenarios.js --harnesses [--json]',
       '  node scripts/run-scenarios.js --list-topics [--json]',
-      '  node scripts/run-scenarios.js --e2e <1..6|all|slug> [--harness <auto|codex|claude|gemini|grok|antigravity|cursor|copilot|opencode|pi>] [--watch] [--topic <1..5|slug|rotate|custom>] [--non-interactive] [--out <dir>] [--model <m>] [--effort <e>] [--timeout <sec>] [--dry-run] [--stream] [--cleanup] [--report <path>|--no-report] [--json]',
+      '  node scripts/run-scenarios.js --e2e <1..6|all|slug> [--harness <auto|codex|claude|gemini|grok|antigravity|cursor|copilot|opencode|pi>] [--watch] [--topic <1..5|slug|rotate|custom>] [--non-interactive] [--full-auto] [--out <dir>] [--model <m>] [--effort <e>] [--timeout <sec>] [--dry-run] [--stream] [--cleanup] [--report <path>|--no-report] [--json]',
       '',
       '  # Attach a live CLI monitor to any running or existing scenario workspace:',
       '  node scripts/run-scenarios.js --watch <dir> --scenario <1..6|slug> [--interval <ms>] [--once]',
@@ -1130,6 +1134,7 @@ async function runCli(
             streamOutput: opts.stream && !opts.json,
             watch: opts.watch && !opts.json,
             watchIntervalMs: opts.watchIntervalMs,
+            fullAuto: opts.fullAuto,
             cleanup: opts.cleanup,
             createdTempRoot: createdDefaultRoot,
             writeReport: !opts.noReport,
