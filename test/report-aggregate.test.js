@@ -1928,3 +1928,124 @@ test('report aggregates COVERAGE and NOT CHECKED across boards, gates PROVISIONA
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('closed-loop audit-plan sharding -> worker COVERAGE execution -> report stitches split mega-file shards and gates provisional vs authoritative posture', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-closed-loop-cov-'));
+  try {
+    const buildExactBytes = (bytes, lines, tag) => {
+      const base = Math.floor(bytes / lines);
+      const rem = bytes - base * lines;
+      const out = [];
+      for (let i = 0; i < lines; i += 1) {
+        const len = base + (i < rem ? 1 : 0);
+        const prefix = `${tag}_${String(i + 1).padStart(5, '0')}=`;
+        out.push(`${prefix}${'z'.repeat(len - prefix.length - 1)}`);
+      }
+      return `${out.join('\n')}\n`;
+    };
+
+    // 180 KB App.jsx + 148 KB app.py + trust-boundary Python bridges + small helper
+    fs.writeFileSync(path.join(tmpDir, 'App.jsx'), buildExactBytes(180 * 1024, 2400, 'ui'), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'app.py'), buildExactBytes(148 * 1024, 1800, 'py'), 'utf8');
+    fs.writeFileSync(
+      path.join(tmpDir, 'sharepoint_pilot_production.py'),
+      buildExactBytes(16 * 1024, 320, 'sp'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'shared_confirmation_production.py'),
+      buildExactBytes(12 * 1024, 240, 'cf'),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(tmpDir, 'small_helper.js'), buildExactBytes(4 * 1024, 80, 'sm'), 'utf8');
+    fs.writeFileSync(
+      path.join(tmpDir, '.neckbeard.json'),
+      JSON.stringify({
+        trust_boundaries: [
+          'app.py->sharepoint,mongodb',
+          'sharepoint_pilot_production.py',
+          'shared_confirmation_production.py',
+        ],
+      }),
+      'utf8'
+    );
+
+    const plan = planFullCrewAudit({
+      name: 'closed-loop-audit',
+      host: 'antigravity',
+      cwd: tmpDir,
+      target: ['.'],
+      personas: ['tinfoil', 'edgelord', 'neckbeard', 'hipster'],
+      skillPaths: {},
+    });
+    assert.equal(plan.waveCount, 1);
+    assert.ok(plan.coverageManifest);
+
+    // Execute every assigned shard directly from `plan.waves[0].plan.members`:
+    //   - Run A (shallow): Hipster greps its assigned App.jsx shard(s) and other workers skip app.py shards
+    let shallowBoard = plan.waves[0].plan.board;
+    for (const member of plan.waves[0].plan.members) {
+      if (member.kind !== 'worker') continue;
+      const lines = ['NO_FINDINGS'];
+      for (const target of member.shardTargets || []) {
+        const colonIdx = target.lastIndexOf(':');
+        const file = colonIdx > 0 ? target.slice(0, colonIdx) : target;
+        const range = colonIdx > 0 ? target.slice(colonIdx + 1) : 'all';
+        if (file === 'App.jsx') {
+          lines.push(`COVERAGE | file=${file} | lines=${range} | mode=grep | reason=rg skim`);
+        } else if (file === 'sharepoint_pilot_production.py' || file === 'shared_confirmation_production.py') {
+          lines.push(`COVERAGE | file=${file} | lines=${range} | mode=full`);
+        } else {
+          lines.push(`COVERAGE | file=${file} | lines=${range} | mode=skipped | reason=time cap`);
+        }
+      }
+      shallowBoard = appendBoardPost(
+        shallowBoard,
+        plan.waves[0].flashmob,
+        parseBoard(shallowBoard).posts.length + 1,
+        member.handle,
+        'coordinator',
+        lines.join('\n')
+      );
+    }
+
+    const shallowReport = aggregateCrewReport({ boards: [shallowBoard], cwd: tmpDir });
+    assert.equal(shallowReport.coverage.isProvisional, true);
+    assert.ok(shallowReport.coverage.byteCoveragePct < 50);
+    assert.deepEqual(shallowReport.coverage.unreadTrustBoundaryFiles, ['app.py']);
+    assert.deepEqual(shallowReport.coverage.grepOnlyFiles, ['App.jsx']);
+    assert.ok(shallowReport.overallPosture.includes(PROVISIONAL_POSTURE_TAG));
+
+    //   - Run B (authoritative): Every worker reads all assigned shards in full -> split app.py & App.jsx shards stitch to 100%
+    let fullBoard = plan.waves[0].plan.board;
+    for (const member of plan.waves[0].plan.members) {
+      if (member.kind !== 'worker') continue;
+      const lines = ['NO_FINDINGS'];
+      for (const target of member.shardTargets || []) {
+        const colonIdx = target.lastIndexOf(':');
+        const file = colonIdx > 0 ? target.slice(0, colonIdx) : target;
+        const range = colonIdx > 0 ? target.slice(colonIdx + 1) : 'all';
+        lines.push(`COVERAGE | file=${file} | lines=${range} | mode=full`);
+      }
+      fullBoard = appendBoardPost(
+        fullBoard,
+        plan.waves[0].flashmob,
+        parseBoard(fullBoard).posts.length + 1,
+        member.handle,
+        'coordinator',
+        lines.join('\n')
+      );
+    }
+
+    const authoritativeReport = aggregateCrewReport({ boards: [fullBoard], cwd: tmpDir });
+    assert.equal(authoritativeReport.coverage.byteCoveragePct, 100);
+    assert.equal(authoritativeReport.coverage.fileCoveragePct, 100);
+    assert.equal(authoritativeReport.coverage.trustBoundaryTotal, 3);
+    assert.equal(authoritativeReport.coverage.trustBoundaryRead, 3);
+    assert.deepEqual(authoritativeReport.coverage.unreadTrustBoundaryFiles, []);
+    assert.equal(authoritativeReport.coverage.isProvisional, false);
+    assert.equal(authoritativeReport.overallPosture, 'Low Risk');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
