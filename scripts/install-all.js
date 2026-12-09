@@ -1268,6 +1268,17 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
   const settings = settingsRaw.exists ? parseJsonObjectConfig(settingsRaw.text, 'Claude settings.json') : {};
   const enabledPlugins = ensureOptionalPlainObjectField(settings, 'enabledPlugins', 'Claude settings.json');
   const extraMarketplaces = ensureOptionalPlainObjectField(settings, 'extraKnownMarketplaces', 'Claude settings.json');
+  if (
+    !opts.noStatusBar &&
+    settings.statusLine !== undefined &&
+    settings.statusLine !== null &&
+    !isPlainObject(settings.statusLine)
+  ) {
+    throw new ConfigFormatError('Invalid Claude settings.json.statusLine: expected a JSON object');
+  }
+  const hooksObj = !opts.noStatusBar
+    ? ensureOptionalPlainObjectField(settings, 'hooks', 'Claude settings.json')
+    : null;
 
   // Step 2: Stage and swap plugin bundles + clean stale cache entries
   fs.mkdirSync(pluginsRoot, { recursive: true });
@@ -1364,7 +1375,6 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
       statusBarNote = ' + statusLine & zero-token hooks';
     }
 
-    const hooksObj = ensureOptionalPlainObjectField(settings, 'hooks', 'Claude settings.json');
     for (const [evtName, evtArg] of [['Stop', 'stop'], ['SessionEnd', 'session-end']]) {
       const existingArr = Array.isArray(hooksObj[evtName]) ? hooksObj[evtName] : [];
       const hookCmd = `node "${telemetryHookScript}" --harness claude --event ${evtArg}`;
@@ -1442,7 +1452,7 @@ function syncCodex(binPath, home, version, opts) {
   // Safely wire zero-token Codex notify telemetry hook when no custom top-level notify exists
   if (!opts.noStatusBar) {
     const codexHookScript = path.join(cacheDir, 'hooks', 'crew-telemetry-hook.js').replace(/\\/g, '/');
-    const notifyLine = `notify = ["node", "${codexHookScript}", "--harness", "codex", "--event", "notify"]`;
+    const notifyLine = `notify = ["node", ${formatTomlBasicString(codexHookScript)}, "--harness", "codex", "--event", "notify"]`;
     const existingNotifyMatch = /^notify\s*=\s*([^\n]+)$/m.exec(toml);
     if (!existingNotifyMatch) {
       toml = `${notifyLine}\n${toml ? `\n${toml}` : ''}`;
@@ -1450,6 +1460,7 @@ function syncCodex(binPath, home, version, opts) {
       toml = toml.replace(/^notify\s*=\s*[^\n]+$/m, notifyLine);
     }
   }
+  validateCodexTomlSanity(toml);
 
   // Step 3: Write config.toml atomically (creating minimal valid config on fresh $HOME)
   if (!cfgRaw.exists || toml !== cfgRaw.text) {

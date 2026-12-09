@@ -805,8 +805,16 @@ test('fresh $HOME binary detection creates configs, isolates malformed harness c
   const createdGrokToml = fs.readFileSync(grokTomlPath, 'utf8');
   assert.equal(createdGrokToml, `[plugins]\nenabled = ["${PLUGIN_ID}"]\n`);
 
-  // 2. Malformed Claude settings.json (broken JSON, [] array root, non-object nested map) isolates error to Claude
-  for (const badSettingsContent of ['{\n  "broken": true\n', '[]\n', '{"enabledPlugins": ["not-a-map"]}\n']) {
+  // 2. Malformed Claude settings.json (broken JSON, [] array root, non-object nested map/hooks/statusLine) isolates error to Claude with zero partial writes
+  for (const badSettingsContent of [
+    '{\n  "broken": true\n',
+    '[]\n',
+    '"primitive-root"\n',
+    'null\n',
+    '{"enabledPlugins": ["not-a-map"]}\n',
+    '{"hooks": ["not-a-map"]}\n',
+    '{"statusLine": ["not-an-object"]}\n',
+  ]) {
     const isoHome = fs.mkdtempSync(path.join(tmp, 'iso-home-'));
     fs.mkdirSync(path.join(isoHome, '.claude'), { recursive: true });
     fs.mkdirSync(path.join(isoHome, '.local', 'bin'), { recursive: true });
@@ -820,12 +828,15 @@ test('fresh $HOME binary detection creates configs, isolates malformed harness c
     });
     const isoById = Object.fromEntries(isoRes.results.map((r) => [r.id, r]));
 
-    // Claude reported error WITHOUT overwriting settings.json
+    // Claude reported error WITHOUT overwriting settings.json or creating partial plugin artifacts
     assert.equal(isoById.claude.detected, true);
     assert.ok(typeof isoById.claude.error === 'string' && isoById.claude.error.length > 0);
     assert.match(isoById.claude.action, /^error:/);
     assert.match(formatSyncReport(isoRes), /✗ Claude Code/);
     assert.equal(fs.readFileSync(badSettingsPath, 'utf8'), badSettingsContent);
+    assert.equal(fs.existsSync(path.join(isoHome, '.claude', 'plugins', 'known_marketplaces.json')), false);
+    assert.equal(fs.existsSync(path.join(isoHome, '.claude', 'plugins', 'installed_plugins.json')), false);
+    assert.equal(fs.existsSync(path.join(isoHome, '.claude', 'plugins', 'marketplaces', PLUGIN_ID)), false);
 
     // Peer harnesses (Codex, Grok), CLI shims, and Crew registry STILL synced cleanly
     assert.equal(isoById.codex.error, undefined);
