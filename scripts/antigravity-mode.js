@@ -13,7 +13,6 @@ const {
 } = require('../lib/fs-safe');
 
 const MAX_CONFIG_BYTES = 1024 * 1024;
-const VALID_ANTIGRAVITY_MODES = new Set(['skills', 'agents']);
 const AGY_RULE_START = '<!-- crew-antigravity-1x:start -->';
 const AGY_RULE_END = '<!-- crew-antigravity-1x:end -->';
 const AGY_BRIDGE_START = '<!-- crew-antigravity-bridge:start -->';
@@ -62,10 +61,7 @@ function normalizeAntigravityMode(raw, flagName = '--antigravity-mode', opts = {
   if (['agents', 'agent', 'custom', '4x', 'on', 'enabled', 'true', '1'].includes(normalized)) {
     return 'agents';
   }
-  if (!VALID_ANTIGRAVITY_MODES.has(normalized)) {
-    throw new Error(`Invalid ${flagName}: expected skills or agents`);
-  }
-  return normalized;
+  throw new Error(`Invalid ${flagName}: expected skills or agents`);
 }
 
 function resolveAntigravityMode(options = {}, env = process.env) {

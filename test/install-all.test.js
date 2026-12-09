@@ -27,6 +27,8 @@ const {
   AGY_BRIDGE_START,
   AGY_BRIDGE_END,
   buildAntigravityDiscoveryBridgeBody,
+  normalizeAntigravityMode,
+  resolveAntigravityMode,
   applyAntigravityPluginMode,
   syncAntigravityDiscoveryBridge,
   syncAntigravityGlobalRule,
@@ -41,6 +43,7 @@ const {
   shellSingleQuote,
   formatWindowsCmdShim,
   installLocalBinShims,
+  loadAndValidatePersonaManifest,
   registerCrewPresence,
 } = require('../scripts/install-all');
 
@@ -1054,4 +1057,58 @@ test('Antigravity discovery bridge: rules/AGENTS.md stays in lockstep across ski
     fs.symlinkSync(outsideDir, rulesDir);
     assert.throws(() => syncAntigravityDiscoveryBridge(pluginDir, 'skills', tmp), /symlink/i);
   }
+});
+
+test('loadAndValidatePersonaManifest wraps malformed crew-persona.json and normalizeAntigravityMode fails closed (#12 tail, #16 tail)', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flashmob-manifest-agy-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  // Malformed JSON in crew-persona.json throws filename-tagged ConfigFormatError (never a raw SyntaxError)
+  const malformedPath = path.join(tmp, 'malformed-persona.json');
+  fs.writeFileSync(malformedPath, '{ "schemaVersion": 1, "id": "flashmob",\n', 'utf8');
+  assert.throws(
+    () => loadAndValidatePersonaManifest(malformedPath),
+    (err) => {
+      assert.ok(err instanceof ConfigFormatError, `expected ConfigFormatError, got ${err && err.name}`);
+      assert.equal(err instanceof SyntaxError, false);
+      assert.match(err.message, /Invalid JSON in crew-persona\.json:/);
+      return true;
+    }
+  );
+  assert.throws(
+    () => registerCrewPresence({ manifestPath: malformedPath, dryRun: true, env: { HOME: tmp } }),
+    (err) => err instanceof ConfigFormatError && /Invalid JSON in crew-persona\.json:/.test(err.message)
+  );
+
+  // Non-object JSON roots also fail closed with filename-tagged ConfigFormatError
+  for (const nonObjectBody of ['[]\n', 'null\n', '"flashmob"\n', '42\n']) {
+    const nonObjPath = path.join(tmp, 'non-object-persona.json');
+    fs.writeFileSync(nonObjPath, nonObjectBody, 'utf8');
+    assert.throws(
+      () => loadAndValidatePersonaManifest(nonObjPath),
+      (err) => err instanceof ConfigFormatError && /Invalid crew-persona\.json: root must be a JSON object/.test(err.message)
+    );
+  }
+
+  // normalizeAntigravityMode / resolveAntigravityMode handle aliases and throw cleanly on invalid modes
+  assert.equal(normalizeAntigravityMode(undefined), 'skills');
+  assert.equal(normalizeAntigravityMode('  1X  '), 'skills');
+  assert.equal(normalizeAntigravityMode('4x'), 'agents');
+  assert.equal(normalizeAntigravityMode('custom'), 'agents');
+  assert.throws(
+    () => normalizeAntigravityMode('', '--antigravity-mode', { requireValue: true }),
+    /^Error: Invalid --antigravity-mode: expected skills or agents$/
+  );
+  assert.throws(
+    () => normalizeAntigravityMode('bogus', '--antigravity-mode'),
+    /^Error: Invalid --antigravity-mode: expected skills or agents$/
+  );
+  assert.throws(
+    () => resolveAntigravityMode({}, { CREW_ANTIGRAVITY_MODE: 'invalid-mode' }),
+    /^Error: Invalid CREW_ANTIGRAVITY_MODE: expected skills or agents$/
+  );
+  assert.throws(
+    () => parseCliArgs(['--antigravity-mode=nope']),
+    /^Error: Invalid --antigravity-mode: expected skills or agents$/
+  );
 });

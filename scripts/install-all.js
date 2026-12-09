@@ -202,10 +202,7 @@ function loadAndValidatePersonaManifest(manifestPath = path.join(ROOT, 'crew-per
     throw new Error('Invalid crew-persona.json: contains forbidden URL, local path, or secret');
   }
 
-  const parsed = JSON.parse(rawText);
-  if (!isPlainObject(parsed)) {
-    throw new Error('Invalid crew-persona.json: root must be a JSON object');
-  }
+  const parsed = parseJsonObjectConfig(rawText, 'crew-persona.json');
   if (parsed.schemaVersion !== 1) {
     throw new Error(`Invalid crew-persona.json: schemaVersion must be 1, got ${JSON.stringify(parsed.schemaVersion)}`);
   }
