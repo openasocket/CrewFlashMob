@@ -36,6 +36,7 @@ const {
   FlashmobError,
   planFlashmob,
   parseBoard,
+  validateBoardPostInput,
   appendBoardPost,
   normalizePath,
   slugOk,
@@ -1132,27 +1133,26 @@ function runCli(argv, io = {}) {
 
       // Read stdin before acquiring the exclusive file lock so slow pipes never stall concurrent writers.
       let body = flags.get('--body');
-      if (body === undefined) body = readStdin();
-      if (typeof body !== 'string') {
-        throw new Error('Invalid board post body: expected UTF-8 string');
+      if (body === undefined) {
+        body = readStdin(MAX_STDIN_BYTES);
+        if (typeof body !== 'string') {
+          throw new Error('Invalid board post body: expected UTF-8 string');
+        }
+        if (Buffer.byteLength(body, 'utf8') > MAX_STDIN_BYTES) {
+          throw new Error(`Input exceeds ${MAX_STDIN_BYTES} byte limit`);
+        }
       }
+      // Validate stateless post fields before locking so invalid calls never create parent dirs or contend on .lock.
+      validateBoardPostInput(flashmob, number, from, to, body);
 
       withExclusiveLock(
         file,
         () => {
           const existingStat = assertNoAncestorSymlinks(file, 'board file');
-          let existing = '';
-          if (existingStat) {
-            if (!existingStat.isFile()) {
-              throw new Error(`Invalid board file: must be a regular file (${file})`);
-            }
-            if (existingStat.size > MAX_BOARD_BYTES) {
-              throw new Error(
-                `Invalid board file: size ${existingStat.size} bytes exceeds ${MAX_BOARD_BYTES} byte limit (${file})`
-              );
-            }
-            existing = readRegularFileBounded(file, MAX_BOARD_BYTES, 'board file');
-          }
+          // readRegularFileBounded re-checks lstatSync (isFile() && size <= MAX_BOARD_BYTES) + O_NOFOLLOW inside the lock.
+          const existing = existingStat
+            ? readRegularFileBounded(file, MAX_BOARD_BYTES, 'board file')
+            : '';
           const updated = appendBoardPost(existing, flashmob, number, from, to, body);
           if (Buffer.byteLength(updated, 'utf8') > MAX_BOARD_BYTES) {
             throw new Error(

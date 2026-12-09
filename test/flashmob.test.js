@@ -1511,6 +1511,20 @@ test('strict slice schema rejects non-boolean writes and non-string lane with In
     ],
   });
   assert.equal(nullLanePlan.members.find((m) => m.handle === 'sql-tuning').writes, true);
+
+  // Non-object entries in request.slices fail closed with InvalidShape (not BadHandle)
+  for (const badSlice of [null, [], 'not-an-object', 42]) {
+    assert.throws(
+      () =>
+        planFlashmob({
+          name: 'bad-slice-entry',
+          host: 'antigravity',
+          slices: [badSlice],
+        }),
+      (err) => err instanceof FlashmobError && err.code === 'InvalidShape',
+      `expected InvalidShape for slice=${JSON.stringify(badSlice)}`
+    );
+  }
 });
 
 test('producing rainmaker session personas fail closed so no writer ships with 0 verifiers (#9)', () => {
@@ -1587,7 +1601,7 @@ test('concurrent crew-flashmob board post racers serialize via exclusive lock wi
       child.on('close', (exitCode) => resolve({ exitCode, stdout, stderr }));
     });
 
-  // 1. Seed #1, then race 6 concurrent child processes on --number 2 with distinct bodies
+  // 1. Seed #1, then race 8 concurrent child processes (named load) on --number 2 with distinct bodies
   const boardPath = path.join(tmp, 'board.md');
   const seedRes = await spawnBoardPost([
     'board', 'post',
@@ -1600,7 +1614,7 @@ test('concurrent crew-flashmob board post racers serialize via exclusive lock wi
   ]);
   assert.equal(seedRes.exitCode, 0, seedRes.stderr);
 
-  const racerCount = 6;
+  const racerCount = 8;
   const racers = Array.from({ length: racerCount }, (_, idx) => {
     const body = `Unique racer payload #${idx}`;
     return spawnBoardPost([
@@ -1635,6 +1649,93 @@ test('concurrent crew-flashmob board post racers serialize via exclusive lock wi
     .readdirSync(tmp)
     .filter((name) => name.endsWith('.lock') || name.endsWith('.recover') || name.endsWith('.tmp'));
   assert.deepEqual(leftovers, [], `unexpected lock/tmp leftovers: ${leftovers.join(', ')}`);
+
+  // 1b. Concurrent idempotent replay (8 identical racers on --number 3) -> all 8 succeed cleanly
+  const idempotentBody = 'Idempotent wave verdict: Ship.';
+  const idempotentResults = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      spawnBoardPost([
+        'board', 'post',
+        '--file', boardPath,
+        '--flashmob', 'race-mob',
+        '--number', '3',
+        '--from', 'neckbeard-reviewer',
+        '--to', 'coordinator',
+        '--body', idempotentBody,
+      ])
+    )
+  );
+  for (const res of idempotentResults) {
+    assert.equal(res.exitCode, 0, `idempotent replay failed: ${res.stderr}`);
+  }
+  const parsedAfterReplay = parseBoard(fs.readFileSync(boardPath, 'utf8'));
+  assert.equal(parsedAfterReplay.posts.length, 3);
+  assert.equal(parsedAfterReplay.posts[2].body, idempotentBody);
+  assert.deepEqual(
+    fs.readdirSync(tmp).filter((name) => name.endsWith('.lock') || name.endsWith('.recover') || name.endsWith('.tmp')),
+    []
+  );
+
+  // 1c. Invalid stateless fields fail before creating parent dirs or .lock; programmatic stdin enforces MAX_STDIN_BYTES
+  const untouchedDir = path.join(tmp, 'never-created-dir');
+  const untouchedBoard = path.join(untouchedDir, 'board.md');
+  assert.throws(
+    () =>
+      runCli([
+        'board', 'post',
+        '--file', untouchedBoard,
+        '--flashmob', 'BAD_SLUG',
+        '--number', '1',
+        '--from', 'coordinator',
+        '--to', 'all',
+        '--body', 'Hello',
+      ]),
+    (err) => err instanceof FlashmobError && err.code === 'BadName'
+  );
+  assert.throws(
+    () =>
+      runCli([
+        'board', 'post',
+        '--file', untouchedBoard,
+        '--flashmob', 'race-mob',
+        '--number', '0',
+        '--from', 'coordinator',
+        '--to', 'all',
+        '--body', 'Zero rejected',
+      ]),
+    (err) => err instanceof FlashmobError && err.code === 'PostGap'
+  );
+  assert.throws(
+    () =>
+      runCli([
+        'board', 'post',
+        '--file', untouchedBoard,
+        '--flashmob', 'race-mob',
+        '--number', '1',
+        '--from', 'coordinator',
+        '--to', 'all',
+        '--body', 'Injected <!-- /post -->',
+      ]),
+    (err) => err instanceof FlashmobError && err.code === 'PostShape'
+  );
+  assert.equal(fs.existsSync(untouchedDir), false, 'invalid board post must not create parent directory');
+
+  assert.throws(
+    () =>
+      runCli(
+        [
+          'board', 'post',
+          '--file', untouchedBoard,
+          '--flashmob', 'race-mob',
+          '--number', '1',
+          '--from', 'coordinator',
+          '--to', 'all',
+        ],
+        { readStdin: () => 'x'.repeat(MAX_STDIN_BYTES + 1) }
+      ),
+    /Input exceeds 262144 byte limit/
+  );
+  assert.equal(fs.existsSync(untouchedDir), false);
 
   // 2. Race 2 concurrent child processes creating a brand-new board file on --number 1
   const freshDir = path.join(tmp, 'fresh');
@@ -1682,7 +1783,7 @@ test('concurrent crew-flashmob board post racers serialize via exclusive lock wi
       'board', 'post',
       '--file', boardPath,
       '--flashmob', 'race-mob',
-      '--number', '3',
+      '--number', '4',
       '--from', 'worker-0',
       '--to', 'coordinator',
       '--body', 'Blocked by symlink lock',
