@@ -656,6 +656,40 @@ function resolvePlanInput(parsed, env, sourceLabel = 'stdin') {
   throw new Error(`Invalid input on ${sourceLabel}: expected a validated flashmob plan (members) or FlashmobRequest (slices)`);
 }
 
+function resolveBoardAuditPlanInput(parsed, env, sourceLabel = '--plan') {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return resolvePlanInput(parsed, env, sourceLabel);
+  }
+  if (parsed.waves !== undefined && parsed.members === undefined && parsed.slices === undefined) {
+    if (!Array.isArray(parsed.waves) || parsed.waves.length === 0) {
+      throw new Error(`Invalid audit plan on ${sourceLabel}: waves must be a non-empty array`);
+    }
+    if (parsed.waves.length > 16) {
+      throw new Error(`Invalid audit plan on ${sourceLabel}: wave count ${parsed.waves.length} exceeds maximum 16`);
+    }
+    if (parsed.name !== undefined && parsed.name !== null && !slugOk(parsed.name)) {
+      throw new Error(`Invalid audit plan on ${sourceLabel}: name must be a lowercase slug`);
+    }
+    const resolvedWaves = parsed.waves.map((wave, idx) => {
+      if (!wave || typeof wave !== 'object' || Array.isArray(wave)) {
+        throw new Error(`Invalid audit plan on ${sourceLabel}: wave[${idx}] must be an object`);
+      }
+      if (wave.flashmob !== undefined && wave.flashmob !== null && !slugOk(wave.flashmob)) {
+        throw new Error(`Invalid audit plan on ${sourceLabel}: wave[${idx}] flashmob must be a lowercase slug`);
+      }
+      return {
+        ...wave,
+        plan: resolvePlanInput(wave.plan, env, `${sourceLabel}.waves[${idx}].plan`),
+      };
+    });
+    return {
+      ...parsed,
+      waves: resolvedWaves,
+    };
+  }
+  return resolvePlanInput(parsed, env, sourceLabel);
+}
+
 function formatPlanHuman(plan) {
   const lines = [
     `Flashmob Plan: ${plan.name} (host=${plan.host}, separateWorkingCopies=${plan.separateWorkingCopies})`,
@@ -1238,7 +1272,7 @@ function runCli(argv, io = {}) {
         } catch (err) {
           throw new Error(`Invalid JSON in --plan: ${err.message}`);
         }
-        plan = resolvePlanInput(parsedPlan, env, '--plan');
+        plan = resolveBoardAuditPlanInput(parsedPlan, env, '--plan');
       }
 
       const maxRoundsRaw = flags.get('--max-rounds');

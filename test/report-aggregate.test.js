@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { appendBoardPost } = require('../lib/flashmob');
+const { appendBoardPost, parseBoard } = require('../lib/flashmob');
+const { auditBoard } = require('../lib/board-audit');
 const {
   CREW_WINS_SCHEMA,
   MAX_REPORT_OUTPUT_BYTES,
@@ -520,6 +521,167 @@ test('verifiable agent wins ledger enforces strict proof-first VVUs (unverified 
       () => runCli(['report', '--cwd', tmpDir, '--boards', 'hq-board.md', '--wins-out', '../escape.jsonl'], { cwd: tmpDir, env: {} }),
       /path traversal/i
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('planFullCrewAudit + board audit end-to-end compatibility on 10-agent pure read-only audit boards sharing one target root', () => {
+  const personas10 = [
+    'neckbeard',
+    'hipster',
+    'infrasmith',
+    'propellerhead',
+    'measureup',
+    'userchamp',
+    'cipherpunk',
+    'edgelord',
+    'tinfoil',
+    'redline',
+  ];
+  const auditPlan = planFullCrewAudit({
+    name: 'ro-10-audit',
+    host: 'claude',
+    target: ['dashboard'],
+    personas: personas10,
+    skillPaths: {},
+  });
+
+  assert.equal(auditPlan.totalAgents, 10);
+  assert.equal(auditPlan.waveCount, 2);
+  assert.deepEqual(auditPlan.boardPaths, [
+    '.crew/flashmob/ro-10-audit-w1/board.md',
+    '.crew/flashmob/ro-10-audit-w2/board.md',
+  ]);
+
+  // Every generated wave slice & member explicitly carries writes: false and read-only scope header
+  const allWorkers = [];
+  const allVerifiers = [];
+  for (const w of auditPlan.waves) {
+    assert.equal(w.boardPath, `.crew/flashmob/${w.flashmob}/board.md`);
+    assert.equal(w.plan.separateWorkingCopies, false);
+    for (const m of w.plan.members) {
+      assert.strictEqual(m.writes, false, `expected explicit writes: false on ${m.handle}`);
+      if (m.kind === 'worker') {
+        assert.deepEqual(m.owns, ['dashboard']);
+        assert.deepEqual(m.mustNotTouch, []);
+        assert.match(m.brief, /You inspect \(read-only\): dashboard/);
+        allWorkers.push(m);
+      } else if (m.kind === 'verifier') {
+        allVerifiers.push(m);
+      }
+    }
+
+    // Seeded wave board passes Gate 1 (disjointOwnership) with wave.plan, full auditPlan, and board-only
+    assert.equal(auditBoard({ boardText: w.plan.board, plan: w.plan }).gates.disjointOwnership, true);
+    assert.equal(auditBoard({ boardText: w.plan.board, plan: auditPlan }).gates.disjointOwnership, true);
+    assert.equal(auditBoard({ boardText: w.plan.board }).gates.disjointOwnership, true);
+  }
+  assert.equal(allWorkers.length, 10);
+
+  // Seeded + completed single 10-agent read-only audit board sharing `dashboard`
+  const combinedMembers = [...allWorkers, ...allVerifiers];
+  const rosterLine = `Roster:${combinedMembers.map((m) => ` @${m.handle} ${m.role}`).join('')}`;
+  let combinedSeeded = appendBoardPost('', auditPlan.name, 1, 'coordinator', 'all', rosterLine);
+  let postNum = 2;
+  for (const m of combinedMembers) {
+    combinedSeeded = appendBoardPost(combinedSeeded, auditPlan.name, postNum, 'coordinator', m.handle, m.brief);
+    postNum += 1;
+  }
+
+  const combinedSeededReport = auditBoard({ boardText: combinedSeeded, plan: auditPlan });
+  assert.equal(combinedSeededReport.gates.disjointOwnership, true);
+  assert.equal(combinedSeededReport.gates.idempotentBoard, true);
+  assert.equal(auditBoard({ boardText: combinedSeeded }).gates.disjointOwnership, true);
+
+  let combinedCompleted = combinedSeeded;
+  for (const w of allWorkers) {
+    combinedCompleted = appendBoardPost(
+      combinedCompleted,
+      auditPlan.name,
+      parseBoard(combinedCompleted).posts.length + 1,
+      w.handle,
+      'coordinator',
+      'NO_FINDINGS'
+    );
+  }
+  for (const v of allVerifiers) {
+    combinedCompleted = appendBoardPost(
+      combinedCompleted,
+      auditPlan.name,
+      parseBoard(combinedCompleted).posts.length + 1,
+      v.handle,
+      'coordinator',
+      'PASS: read-only audit receipts verified'
+    );
+  }
+  const combinedCompletedReport = auditBoard({ boardText: combinedCompleted, plan: auditPlan });
+  assert.equal(combinedCompletedReport.readyToLand, true);
+  assert.deepEqual(combinedCompletedReport.gates, {
+    disjointOwnership: true,
+    verified1to4: true,
+    idempotentBoard: true,
+  });
+
+  // Unrelated board slug fails closed under multi-wave auditPlan
+  const wrongSlugBoard = appendBoardPost('', 'unrelated-mob', 1, 'coordinator', 'all', 'Roster: @tinfoil-audit audit');
+  const mismatchReport = auditBoard({ boardText: wrongSlugBoard, plan: auditPlan });
+  assert.equal(mismatchReport.readyToLand, false);
+  assert.equal(mismatchReport.gates.idempotentBoard, false);
+  assert.equal(mismatchReport.boardError.code, 'BoardFlashmob');
+
+  // CLI round-trip: `audit-plan --json` -> `board audit --file <wave-board> --plan <audit-plan.json> --json`
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-audit-plan-board-'));
+  try {
+    const cliPlan = runCli(
+      [
+        'audit-plan',
+        '--name', 'ro-10-cli',
+        '--host', 'claude',
+        '--target', 'dashboard',
+        '--personas', personas10.join(','),
+        '--json',
+      ],
+      { cwd: tmpDir, env: {} }
+    );
+    assert.equal(cliPlan.ok, true);
+    const parsedCliPlan = JSON.parse(cliPlan.stdout);
+    assert.equal(parsedCliPlan.waveCount, 2);
+    for (const w of parsedCliPlan.waves) {
+      assert.equal(w.boardPath, `.crew/flashmob/${w.flashmob}/board.md`);
+      for (const m of w.plan.members) {
+        assert.strictEqual(m.writes, false);
+      }
+    }
+
+    const planFile = path.join(tmpDir, 'audit-plan.json');
+    fs.writeFileSync(planFile, cliPlan.stdout, 'utf8');
+
+    for (const w of parsedCliPlan.waves) {
+      let board = w.plan.board;
+      for (const m of w.plan.members.filter((x) => x.kind === 'worker')) {
+        board = appendBoardPost(board, w.flashmob, parseBoard(board).posts.length + 1, m.handle, 'coordinator', 'NO_FINDINGS');
+      }
+      for (const v of w.plan.members.filter((x) => x.kind === 'verifier')) {
+        board = appendBoardPost(board, w.flashmob, parseBoard(board).posts.length + 1, v.handle, 'coordinator', 'PASS');
+      }
+      const boardFile = path.join(tmpDir, `${w.flashmob}-board.md`);
+      fs.writeFileSync(boardFile, board, 'utf8');
+
+      const auditRes = runCli(
+        ['board', 'audit', '--cwd', tmpDir, '--file', `${w.flashmob}-board.md`, '--plan', 'audit-plan.json', '--json'],
+        { cwd: tmpDir, env: {} }
+      );
+      assert.equal(auditRes.ok, true);
+      assert.equal(auditRes.exitCode, 0);
+      const reportJson = JSON.parse(auditRes.stdout);
+      assert.equal(reportJson.readyToLand, true);
+      assert.deepEqual(reportJson.gates, {
+        disjointOwnership: true,
+        verified1to4: true,
+        idempotentBoard: true,
+      });
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
