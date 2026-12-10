@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'
   pull_request:
 
 permissions:
@@ -14,8 +16,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lazy-plugin-gate:
+    name: Hard Release Gate — Lazy Plugin Loading & Per-Agent Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Enforce non-greedy plugin scoping & per-agent loading gate
+        run: npm run test:lazy-loading
+
   test:
     name: Test (Node ${{ matrix.node-version }})
+    needs: lazy-plugin-gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -33,7 +54,10 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
 
-      - name: Run test suite
+      - name: Run lazy-loading hard gate
+        run: npm run test:lazy-loading
+
+      - name: Run full test suite
         run: npm test
 
       - name: Verify npm package dry-run
