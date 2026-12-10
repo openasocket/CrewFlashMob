@@ -419,6 +419,14 @@ function loadContextPack() {
   return contextPackMod;
 }
 
+let preReviewGateMod = null;
+function loadPreReviewGate() {
+  if (!preReviewGateMod) {
+    preReviewGateMod = require('../lib/pre-review-gate');
+  }
+  return preReviewGateMod;
+}
+
 let crewInfraMod = null;
 function loadCrewInfra() {
   if (!crewInfraMod) {
@@ -1064,6 +1072,8 @@ function formatUsage() {
     '                               Deterministic sub-5ms wave state machine & next coordinator action (<= 2 KiB)',
     '  pack [--files <p1,p2>] [--plan <p> --slice <h>] [--graph <p>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
     '                               Pre-baked 1-hop graph callers/callees, exported signatures, and matching tests (<= 8 KiB stdout, <= 16 KiB --out)',
+    '  gate [--handle <h>] [--plan <p>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--cwd <d>] [--json]',
+    '                               Mechanical pre-review gate: ownership, LOC/file budget, O(N) sink scan, <=1KiB condensed test failure (<= 8 KiB)',
     '  telemetry record [--db <p>] [--cwd <d>] [--json]',
     '                               Record wave event or array (<= 256 KiB JSON on stdin) into SQLite',
     '  telemetry summary [--db <p>] [--flashmob <slug>] [--persona <id>] [--limit <n>] [--cwd <d>] [--json]',
@@ -2073,6 +2083,168 @@ function runCli(argv, io = {}) {
       exitCode: 0,
       stdout: `${formatContextPackHuman(pack)}\n`,
       data: pack,
+    };
+  }
+
+  if (cmd === 'gate') {
+    const gateHelpText = [
+      'Usage:',
+      '  crew-flashmob gate [--handle <h>] [--plan <plan.json>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--timeout-ms <ms>] [--allowlist <rules>] [--max-bytes <n>] [--fail-fast] [--cwd <d>] [--json]',
+    ].join('\n');
+    if (args.includes('-h') || args.includes('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${gateHelpText}\n` };
+    }
+
+    const flags = parseCommandFlags(args, {
+      commandName: 'gate',
+      booleans: ['--json', '--fail-fast'],
+      values: [
+        '--handle',
+        '--slice',
+        '--plan',
+        '--base',
+        '--max-added-lines',
+        '--max-files',
+        '--test-cmd',
+        '--timeout-ms',
+        '--allowlist',
+        '--max-bytes',
+        '--cwd',
+      ],
+      allowFreeTextValues: ['--test-cmd'],
+      numericValues: ['--max-added-lines', '--max-files', '--timeout-ms', '--max-bytes'],
+    });
+
+    const asJson = flags.has('--json');
+    const failFast = flags.has('--fail-fast');
+    const handleFlag = flags.get('--handle') !== undefined ? flags.get('--handle') : flags.get('--slice');
+    const planFlag = flags.get('--plan');
+    const baseRef = flags.get('--base');
+    const maxAddedLinesRaw = flags.get('--max-added-lines');
+    const maxFilesRaw = flags.get('--max-files');
+    const testCmd = flags.get('--test-cmd');
+    const timeoutMsRaw = flags.get('--timeout-ms');
+    const allowlistFlag = flags.get('--allowlist');
+    const maxBytesRaw = flags.get('--max-bytes');
+    const explicitCwdFlag = flags.get('--cwd');
+
+    const { hasExplicitCwd, rawCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+
+    const {
+      MAX_PRE_REVIEW_GATE_OUTPUT_BYTES,
+      MIN_PRE_REVIEW_GATE_MAX_BYTES,
+      runPreReviewGate,
+      formatPreReviewGateHuman,
+    } = loadPreReviewGate();
+
+    let maxAddedLines;
+    if (maxAddedLinesRaw !== undefined) {
+      if (!/^\d+$/.test(maxAddedLinesRaw)) {
+        throw new Error(`Invalid --max-added-lines "${maxAddedLinesRaw}": expected non-negative integer`);
+      }
+      maxAddedLines = Number.parseInt(maxAddedLinesRaw, 10);
+      if (!Number.isSafeInteger(maxAddedLines) || maxAddedLines < 0) {
+        throw new Error(`Invalid --max-added-lines "${maxAddedLinesRaw}": expected non-negative integer`);
+      }
+    }
+
+    let maxFiles;
+    if (maxFilesRaw !== undefined) {
+      if (!/^\d+$/.test(maxFilesRaw)) {
+        throw new Error(`Invalid --max-files "${maxFilesRaw}": expected non-negative integer`);
+      }
+      maxFiles = Number.parseInt(maxFilesRaw, 10);
+      if (!Number.isSafeInteger(maxFiles) || maxFiles < 0) {
+        throw new Error(`Invalid --max-files "${maxFilesRaw}": expected non-negative integer`);
+      }
+    }
+
+    let testTimeoutMs;
+    if (timeoutMsRaw !== undefined) {
+      if (!/^\d+$/.test(timeoutMsRaw)) {
+        throw new Error(`Invalid --timeout-ms "${timeoutMsRaw}": expected integer between 50 and 300000`);
+      }
+      testTimeoutMs = Number.parseInt(timeoutMsRaw, 10);
+      if (!Number.isSafeInteger(testTimeoutMs) || testTimeoutMs < 50 || testTimeoutMs > 300000) {
+        throw new Error(`Invalid --timeout-ms "${timeoutMsRaw}": expected integer between 50 and 300000`);
+      }
+    }
+
+    let parsedMaxBytes;
+    if (maxBytesRaw !== undefined) {
+      if (!/^\d+$/.test(maxBytesRaw)) {
+        throw new Error(
+          `Invalid --max-bytes "${maxBytesRaw}": expected integer between ${MIN_PRE_REVIEW_GATE_MAX_BYTES} and ${MAX_PRE_REVIEW_GATE_OUTPUT_BYTES}`
+        );
+      }
+      parsedMaxBytes = Number.parseInt(maxBytesRaw, 10);
+      if (
+        !Number.isSafeInteger(parsedMaxBytes) ||
+        parsedMaxBytes < MIN_PRE_REVIEW_GATE_MAX_BYTES ||
+        parsedMaxBytes > MAX_PRE_REVIEW_GATE_OUTPUT_BYTES
+      ) {
+        throw new Error(
+          `Invalid --max-bytes "${maxBytesRaw}": expected integer between ${MIN_PRE_REVIEW_GATE_MAX_BYTES} and ${MAX_PRE_REVIEW_GATE_OUTPUT_BYTES}`
+        );
+      }
+    }
+
+    let plan;
+    if (planFlag !== undefined) {
+      if (!path.isAbsolute(planFlag) && planFlag.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --plan: ${planFlag}`);
+      }
+      const planTarget = resolveOptionalCwdPath(planFlag, hasExplicitCwd, rawCwd);
+      assertNoAncestorSymlinks(planTarget, 'plan file');
+      const rawPlan = readRegularFileBounded(path.resolve(planTarget), MAX_PLAN_BYTES, 'plan file');
+      let parsedPlan;
+      try {
+        parsedPlan = JSON.parse(rawPlan);
+      } catch (err) {
+        throw new Error(`Invalid JSON in --plan: ${err.message}`);
+      }
+      plan = resolveBoardAuditPlanInput(parsedPlan, env, '--plan');
+    }
+
+    const requestedBudget =
+      parsedMaxBytes !== undefined ? parsedMaxBytes : MAX_PRE_REVIEW_GATE_OUTPUT_BYTES;
+    const effectiveMaxBytes = asJson
+      ? Math.max(MIN_PRE_REVIEW_GATE_MAX_BYTES, requestedBudget - 1)
+      : requestedBudget;
+
+    const verdict = runPreReviewGate({
+      cwd: rawCwd,
+      plan,
+      handle: handleFlag,
+      baseRef,
+      maxAddedLines,
+      maxFiles,
+      testCmd,
+      testTimeoutMs,
+      allowlist: allowlistFlag,
+      failFast,
+      maxBytes: effectiveMaxBytes,
+      env,
+    });
+
+    if (asJson) {
+      const jsonStdout = `${JSON.stringify(verdict)}\n`;
+      if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_PRE_REVIEW_GATE_OUTPUT_BYTES) {
+        throw new Error(`gate JSON exceeds ${MAX_PRE_REVIEW_GATE_OUTPUT_BYTES} byte stdout limit`);
+      }
+      return {
+        ok: verdict.passed,
+        exitCode: verdict.passed ? 0 : 1,
+        stdout: jsonStdout,
+        data: verdict,
+      };
+    }
+
+    return {
+      ok: verdict.passed,
+      exitCode: verdict.passed ? 0 : 1,
+      stdout: `${formatPreReviewGateHuman(verdict)}\n`,
+      data: verdict,
     };
   }
 
