@@ -483,7 +483,60 @@ test('3. supports --plan + --slice resolution (FlashmobPlan, FlashmobRequest, mu
         { path: 'src/feature/sub/helper.js', exists: true },
       ]
     );
+    assert.equal(parsed.files[1].deps.includes('src/feature/sub/helper.js'), true);
+    assert.equal(parsed.files[2].rdeps.includes('src/feature/index.js'), true);
     assert.deepEqual(parsed.testFiles, ['test/feature.test.js']);
+
+    // Broad repo-wide directory slice (`owns: ['docs', 'src', 'test']`) preserves intra-slice
+    // deps/rdeps, includes matching `testFiles` even when `test` is owned, and prioritizes
+    // trust-boundary / cross-directory seam files ahead of filler docs/modules when truncating.
+    for (let i = 1; i <= 24; i += 1) {
+      const idx = String(i).padStart(2, '0');
+      writeRel(tmp, `docs/runbook-${idx}.md`, `${'# Runbook\n'.repeat(20)}`);
+      writeRel(
+        tmp,
+        `src/filler/filler-mod-${idx}.js`,
+        `exports.fillerMetric${idx} = (a, b, c) => [a, b, c];\n`
+      );
+    }
+    writeRel(
+      tmp,
+      'src/ipc/router.js',
+      "const { runCmd } = require('../runner/exec');\nfunction registerIpc(ipcMain) { ipcMain.handle('run', runCmd); }\nmodule.exports = { registerIpc };\n"
+    );
+    writeRel(
+      tmp,
+      'src/runner/exec.js',
+      "const { execFileSync } = require('child_process');\nfunction runCmd(bin) { return execFileSync(bin, []); }\nmodule.exports = { runCmd };\n"
+    );
+    const broadPlan = {
+      name: 'broad-slice',
+      members: [
+        {
+          handle: 'neckbeard',
+          kind: 'worker',
+          role: 'implement',
+          personaId: 'neckbeard',
+          skill: 'neckbeard',
+          writes: true,
+          owns: ['docs', 'src', 'test'],
+          checks: [],
+        },
+      ],
+    };
+    const broadPack = buildContextPack({
+      cwd: tmp,
+      plan: broadPlan,
+      slice: 'neckbeard',
+      maxBytes: 4096,
+    });
+    assert.ok(broadPack.bytes <= 4096);
+    assert.equal(broadPack.truncated, true);
+    assert.ok(broadPack.testFiles.includes('test/feature.test.js'));
+    const broadPaths = broadPack.files.map((f) => f.path);
+    assert.ok(broadPaths.includes('src/ipc/router.js'), 'trust-boundary file prioritized ahead of filler');
+    assert.ok(broadPaths.includes('src/runner/exec.js'), 'security-sink file prioritized ahead of filler');
+    assert.equal(broadPaths.some((p) => p.startsWith('docs/runbook-')), false, 'prose runbooks shed before trust boundaries');
 
     // Multi-wave AuditPlan object also resolves member handle
     const multiWavePack = buildContextPack({

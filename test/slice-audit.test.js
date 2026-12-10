@@ -413,6 +413,8 @@ test('4. ASCII case-insensitive containment, paths with spaces, and .crew/flashm
       // 4c. `.crew/flashmob/<slug>/board.md` exclusions
       assert.equal(isFlashmobBoardPath('.crew/flashmob/cfm-tooling-p1/board.md'), true);
       assert.equal(isFlashmobBoardPath('.CREW/FlashMob/cfm-tooling-p1/Board.md'), true);
+      assert.equal(isFlashmobBoardPath('.crew/flashmob/cfm-tooling-p1/context-pack.json'), true);
+      assert.equal(isFlashmobBoardPath('.crew/flashmob/cfm-tooling-p1/gate.json'), true);
       assert.equal(isFlashmobBoardPath('.crew/flashmob/cfm-tooling-p1/notes.md'), false);
       assert.equal(isFlashmobBoardPath('.crew/flashmob/INVALID_SLUG/board.md'), false);
 
