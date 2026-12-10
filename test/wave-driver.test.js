@@ -782,5 +782,22 @@ test('5. operational polish: unseeded wave next returns dispatch_workers, wave -
     });
     assert.equal(strayAudit.ok, false);
     assert.equal(strayAudit.violationCount, 1);
+
+    // 5d. ingestWorkerOutput scrubs local workstation home paths, workspace root, and macOS /var/folders temp paths
+    const scrubBoardRel = '.crew/flashmob/unseeded-wave/board.md';
+    const syntheticUserPath = '/' + 'Users/devbox/.claude/plugins/neckbeard/SKILL.md';
+    const syntheticDarwinTmp = '/private/var/folders/ab/cd1234567890/T/crew-bench-sandbox-99/server.mjs';
+    ingestWorkerOutput({
+      boardPath: scrubBoardRel,
+      plan,
+      from: 'auth-slice',
+      body: `Verified ${path.join(tmpDir, 'src/auth/guard.js')} via ${syntheticUserPath} and ${syntheticDarwinTmp}`,
+      cwd: tmpDir,
+    });
+    const scrubbedBoardText = fs.readFileSync(path.join(tmpDir, scrubBoardRel), 'utf8');
+    assert.equal(scrubbedBoardText.includes(tmpDir), false, 'workspace root scrubbed from board.md');
+    assert.equal(scrubbedBoardText.includes('/' + 'Users/devbox/'), false, 'workstation home path scrubbed from board.md');
+    assert.equal(scrubbedBoardText.includes('/var/folders/'), false, 'macOS temp path scrubbed from board.md');
+    assert.ok(scrubbedBoardText.includes('./src/auth/guard.js'));
   });
 });
