@@ -632,3 +632,90 @@ test('Funnel stages emit minimal activePersonas/pluginDirs, exclude Hipster on n
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Stage 2 planStage2SpecialistWaves scores Stage 1 dossiers/anomalies/assumptions into <= 4 KiB personalized For-You digests while preserving full dossier-index.md', () => {
+  const tmp = makeTempDir('cfm-funnel-personalized-s2-');
+  try {
+    buildMultiSubsystemFixture(tmp);
+    // Add 10 low-risk boilerplate subsystems so personalized feeds shed unrelated noise
+    for (let i = 1; i <= 10; i += 1) {
+      writeRel(
+        tmp,
+        `src/misc-${i}/helper.js`,
+        `function noop${i}(v) { return String(v || ''); }\nmodule.exports = { noop${i} };\n`
+      );
+    }
+
+    const stage0 = runStage0Index(tmp);
+    assert.ok(stage0.subsystemCount >= 14);
+
+    // Seed Stage 1 dossiers with domain-specific anomalies and mutual seam assumptions
+    const s1BoardPath = path.join(tmp, '.crew/flashmob/p-s2-s1-w1/board.md');
+    fs.mkdirSync(path.dirname(s1BoardPath), { recursive: true });
+    let s1Board = appendBoardPost('', 'p-s2-s1-w1', 1, 'coordinator', 'all', 'Roster: @reader-1 reader');
+    let postNum = 2;
+    for (const sub of stage0.subsystems) {
+      const lines = [
+        `DOSSIER | subsystem=${sub.id} | summary=Module ${sub.label} | contracts=exports | invariants=checked`,
+      ];
+      if (sub.id === 'src-auth') {
+        lines.push('ANOMALY | domain=crypto | severity=high | location=src/auth/tokens.js:3 | summary=Weak MD5 token digest without HMAC envelope');
+      }
+      if (sub.id === 'src-runner') {
+        lines.push('ANOMALY | domain=security | severity=critical | location=src/runner/exec.js:3 | summary=Shell injection sink via execSync');
+      }
+      if (sub.id === 'src-preload') {
+        lines.push('EDGE_ASSUMPTION | from=src-preload | to=src-main | assumption=ipc-router validates command argv | location=src/preload/bridge.js:4');
+      }
+      if (sub.id === 'src-main') {
+        lines.push('EDGE_ASSUMPTION | from=src-main | to=src-preload | assumption=preload allowlists command strings | location=src/main/ipc-router.js:4');
+      }
+      for (const f of sub.files) {
+        lines.push(`COVERAGE | file=${f.relPath} | lines=all | mode=full`);
+      }
+      s1Board = appendBoardPost(s1Board, 'p-s2-s1-w1', postNum, `reader-${postNum}`, 'coordinator', lines.join('\n'));
+      postNum += 1;
+    }
+    fs.writeFileSync(s1BoardPath, s1Board, 'utf8');
+    const ingested = ingestStage1Boards(tmp, 'p-s2', [s1BoardPath], stage0);
+
+    const s2 = planStage2SpecialistWaves(stage0, ingested, {
+      name: 'p-s2',
+      host: 'claude',
+      cwd: tmp,
+      personas: ['cipherpunk', 'tinfoil', 'hipster'],
+    });
+    assert.equal(s2.feedMode, 'board-feed');
+    assert.ok(s2.maxPerSpecialistFeedBytes <= 4096, `expected <= 4096 B per specialist feed, got ${s2.maxPerSpecialistFeedBytes}`);
+
+    // Full untruncated index MUST exist on disk at .crew/audit/<name>/stage2/dossier-index.md
+    assert.equal(s2.dossierIndexPath, '.crew/audit/p-s2/stage2/dossier-index.md');
+    const diskIndex = fs.readFileSync(path.join(tmp, s2.dossierIndexPath), 'utf8');
+    for (const sub of stage0.subsystems) {
+      assert.ok(diskIndex.includes(`[${sub.id}]`), `full disk index must retain every subsystem (${sub.id})`);
+    }
+
+    const members = s2.waves.flatMap((w) => w.plan.members);
+    const cipherpunk = members.find((m) => m.handle === 'cipherpunk-investigator');
+    const tinfoil = members.find((m) => m.handle === 'tinfoil-investigator');
+    const hipster = members.find((m) => m.handle === 'hipster-investigator');
+
+    assert.ok(cipherpunk.personalizedFeed.bytes <= 4096);
+    assert.equal(cipherpunk.personalizedFeed.topSubsystems[0], 'src-auth', 'CipherPunk top-ranked subsystem must be src-auth');
+    assert.ok(cipherpunk.personalizedFeed.droppedSubsystems > 0, 'unrelated misc subsystems should be omitted from For-You digest');
+    assert.ok(tinfoil.personalizedFeed.topSubsystems.includes('src-runner'), 'TinFoil top subsystems must include src-runner');
+    assert.ok(tinfoil.brief.includes('[MUTUAL-RISK]'), 'cross-subsystem mutual seam assumption must surface in Personalized For-You feed');
+    assert.equal(hipster.personalizedFeed.topSubsystems[0], 'src-ui', 'Hipster top-ranked subsystem must be src-ui');
+
+    // CLI --feed-mode pull-only and broadcast modes also work cleanly for A/B validation
+    const cliPull = runCli(
+      ['funnel', 'plan', '--stage', '2', '--name', 'p-s2', '--personas', 'tinfoil', '--feed-mode', 'pull-only', '--cwd', tmp, '--json'],
+      { cwd: tmp }
+    );
+    assert.equal(cliPull.ok, true);
+    assert.equal(cliPull.data.feedMode, 'pull-only');
+    assert.equal(cliPull.data.maxPerSpecialistFeedBytes, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

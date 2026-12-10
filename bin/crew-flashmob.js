@@ -189,8 +189,9 @@ function formatFunnelPlanHuman(plan) {
     return lines.join('\n');
   }
   if (plan.stage === 'stage2-specialists') {
+    const feedPart = plan.feedMode ? `, feed=${plan.feedMode} (avg=${plan.avgPerSpecialistFeedBytes || 0}B, max=${plan.maxPerSpecialistFeedBytes || 0}B)` : '';
     const lines = [
-      `CrewFlashMob Funnel Stage 2 Plan: ${plan.name} (host=${plan.host}, tier=${plan.tier}, agents=${plan.totalAgents}, waves=${plan.waveCount})`,
+      `CrewFlashMob Funnel Stage 2 Plan: ${plan.name} (host=${plan.host}, tier=${plan.tier}, agents=${plan.totalAgents}, waves=${plan.waveCount}${feedPart})`,
       `  Dossier Context: ${plan.dossierContextBytes} bytes | Seam Assumption Pairs: ${plan.assumptionPairCount}${plan.dossierIndexPath ? ` | Index: ${plan.dossierIndexPath}` : ''}`,
     ];
     for (const w of plan.waves || []) {
@@ -400,6 +401,14 @@ function loadWaveDriver() {
     waveDriverMod = require('../lib/wave-driver');
   }
   return waveDriverMod;
+}
+
+let boardFeedMod = null;
+function loadBoardFeed() {
+  if (!boardFeedMod) {
+    boardFeedMod = require('../lib/board-feed');
+  }
+  return boardFeedMod;
 }
 
 let crewInfraMod = null;
@@ -1038,6 +1047,9 @@ function formatUsage() {
     '                               Atomically append an idempotent post (reads stdin if --body omitted)',
     '  board audit --file <p> [--plan <p>] [--max-rounds <n>] [--cwd <d>] [--json]',
     '                               Verify all 3 CrewFlashMob landing gates on a board (<= 8 KiB)',
+    '  board feed --file <p> --for <h> [--plan <p>] [--since <n>] [--urgent-only] [--advance-cursor]',
+    '             [--max-bytes <n>] [--graph <p>] [--cwd <d>] [--json]',
+    '                               Graph-scored personalized For-You board feed & cursor store (<= 4 KiB; 0B when urgent-only empty)',
     '  wave ingest-output --file <p> --plan <p> --from <h> [--to <h>] [--body <text>] [--cwd <d>] [--json]',
     '                               Lock-safe SHA-256 deduplicated worker/verifier output append (<= 1 KiB)',
     '  wave next --file <p> --plan <p> [--max-rounds <n>] [--cwd <d>] [--json]',
@@ -1424,7 +1436,23 @@ function runCli(argv, io = {}) {
   }
 
   if (cmd === 'board') {
+    const boardHelpText = [
+      'Usage:',
+      '  crew-flashmob board validate --file <board.md> [--json]',
+      '  crew-flashmob board post --file <board.md> --flashmob <slug> --number <n> --from <handle> --to <handle> [--body <text>] [--json]',
+      '  crew-flashmob board audit --file <board.md> [--plan <plan.json>] [--max-rounds <n>] [--cwd <d>] [--json]',
+      '  crew-flashmob board feed --file <board.md> --for <handle> [--plan <plan.json>] [--since <n>] [--urgent-only] [--advance-cursor] [--max-bytes <n>] [--graph <p>] [--cwd <d>] [--json]',
+    ].join('\n');
+    if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
+      return { ok: true, exitCode: 0, stdout: `${boardHelpText}\n` };
+    }
     const sub = args.shift();
+    if (
+      (sub === 'validate' || sub === 'post' || sub === 'audit' || sub === 'feed') &&
+      (args.includes('--help') || args.includes('-h'))
+    ) {
+      return { ok: true, exitCode: 0, stdout: `${boardHelpText}\n` };
+    }
     if (sub === 'validate') {
       const flags = parseCommandFlags(args, {
         commandName: 'board validate',
@@ -1582,6 +1610,121 @@ function runCli(argv, io = {}) {
         exitCode: report.readyToLand ? 0 : 1,
         stdout: asJson ? `${JSON.stringify(report)}\n` : `${formatBoardAuditHuman(report)}\n`,
         data: report,
+      };
+    }
+    if (sub === 'feed') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'board feed',
+        booleans: ['--json', '--urgent-only', '--advance-cursor'],
+        values: ['--file', '--for', '--plan', '--since', '--max-bytes', '--graph', '--active-agents', '--cwd'],
+        numericValues: ['--since', '--max-bytes', '--active-agents'],
+      });
+      const asJson = flags.has('--json');
+      const urgentOnly = flags.has('--urgent-only');
+      const advanceCursor = flags.has('--advance-cursor');
+      const fileFlag = flags.get('--file');
+      if (!fileFlag) {
+        throw new Error('Missing required --file <board.md>');
+      }
+      const forHandle = flags.get('--for');
+      if (!forHandle) {
+        throw new Error('Missing required --for <handle>');
+      }
+
+      const { hasExplicitCwd, rawCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+
+      const planFlag = flags.get('--plan');
+      let plan;
+      if (planFlag !== undefined) {
+        const planTarget = resolveOptionalCwdPath(planFlag, hasExplicitCwd, rawCwd);
+        assertNoAncestorSymlinks(planTarget, 'plan file');
+        const rawPlan = readRegularFileBounded(path.resolve(planTarget), MAX_PLAN_BYTES, 'plan file');
+        let parsedPlan;
+        try {
+          parsedPlan = JSON.parse(rawPlan);
+        } catch (err) {
+          throw new Error(`Invalid JSON in --plan: ${err.message}`);
+        }
+        plan = resolveBoardAuditPlanInput(parsedPlan, env, '--plan');
+      }
+
+      const sinceRaw = flags.get('--since');
+      let sincePost;
+      if (sinceRaw !== undefined) {
+        if (!/^\d+$/.test(sinceRaw)) {
+          throw new Error(`Invalid --since "${sinceRaw}": expected non-negative integer`);
+        }
+        sincePost = Number.parseInt(sinceRaw, 10);
+        if (!Number.isSafeInteger(sincePost) || sincePost < 0) {
+          throw new Error(`Invalid --since "${sinceRaw}": expected non-negative integer`);
+        }
+      }
+
+      const {
+        DEFAULT_FEED_MAX_BYTES,
+        MAX_FEED_CLI_OUTPUT_BYTES,
+        buildAgentFeed,
+        formatBoardFeedHuman,
+      } = loadBoardFeed();
+
+      const maxBytesRaw = flags.get('--max-bytes');
+      let requestedMaxBytes = DEFAULT_FEED_MAX_BYTES;
+      if (maxBytesRaw !== undefined) {
+        if (!/^\d+$/.test(maxBytesRaw)) {
+          throw new Error(
+            `Invalid --max-bytes "${maxBytesRaw}": expected integer between 256 and ${MAX_FEED_CLI_OUTPUT_BYTES}`
+          );
+        }
+        requestedMaxBytes = Number.parseInt(maxBytesRaw, 10);
+        if (
+          !Number.isSafeInteger(requestedMaxBytes) ||
+          requestedMaxBytes < 256 ||
+          requestedMaxBytes > MAX_FEED_CLI_OUTPUT_BYTES
+        ) {
+          throw new Error(
+            `Invalid --max-bytes "${maxBytesRaw}": expected integer between 256 and ${MAX_FEED_CLI_OUTPUT_BYTES}`
+          );
+        }
+      }
+
+      const activeAgentsRaw = flags.get('--active-agents');
+      let activeAgentCount;
+      if (activeAgentsRaw !== undefined) {
+        if (!/^\d+$/.test(activeAgentsRaw)) {
+          throw new Error(`Invalid --active-agents "${activeAgentsRaw}": expected positive integer`);
+        }
+        activeAgentCount = Number.parseInt(activeAgentsRaw, 10);
+        if (!Number.isSafeInteger(activeAgentCount) || activeAgentCount < 1) {
+          throw new Error(`Invalid --active-agents "${activeAgentsRaw}": expected positive integer`);
+        }
+      }
+
+      const effectiveMaxBytes = asJson
+        ? Math.min(requestedMaxBytes, MAX_FEED_CLI_OUTPUT_BYTES - 1)
+        : requestedMaxBytes;
+
+      const feed = buildAgentFeed({
+        boardPath: fileFlag,
+        plan,
+        handle: forHandle,
+        sincePost,
+        urgentOnly,
+        advanceCursor,
+        maxBytes: effectiveMaxBytes,
+        graphPath: flags.get('--graph'),
+        activeAgentCount,
+        cwd: hasExplicitCwd ? rawCwd : undefined,
+      });
+
+      const stdout = asJson
+        ? `${JSON.stringify(feed)}\n`
+        : formatBoardFeedHuman(feed);
+
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout,
+        data: feed,
       };
     }
     throw new Error(`Unknown board subcommand: ${sub || '(missing)'}`);
@@ -2222,7 +2365,7 @@ function runCli(argv, io = {}) {
     if (sub === 'plan') {
       const flags = parseCommandFlags(subArgs, {
         commandName: 'funnel plan',
-        booleans: ['--json', '--write-artifacts', '--no-cache'],
+        booleans: ['--json', '--write-artifacts', '--no-write-artifacts', '--no-cache'],
         values: [
           '--stage',
           '--name',
@@ -2233,6 +2376,7 @@ function runCli(argv, io = {}) {
           '--personas',
           '--stage2-boards',
           '--max-subsystem-kb',
+          '--feed-mode',
           '--cwd',
         ],
         numericValues: ['--max-subsystem-kb'],
@@ -2295,13 +2439,26 @@ function runCli(argv, io = {}) {
         };
       }
 
+      const rawStage2FeedMode = flags.get('--feed-mode');
+      if (
+        rawStage2FeedMode !== undefined &&
+        !['board-feed', 'broadcast', 'pull-only'].includes(rawStage2FeedMode.trim().toLowerCase())
+      ) {
+        throw new Error(`Invalid --feed-mode "${rawStage2FeedMode}": expected board-feed, broadcast, or pull-only`);
+      }
       const plan2 = planStage2SpecialistWaves(stage0, cacheObj, {
         name: auditName,
         host: flags.get('--host') || 'auto',
         cwd: resolvedCwd,
+        graphPath: flags.get('--graph'),
         buckets: splitCsv(flags.get('--buckets')),
         personas: splitCsv(flags.get('--personas')),
-        writeArtifacts: flags.has('--write-artifacts'),
+        feedMode: rawStage2FeedMode ? rawStage2FeedMode.trim().toLowerCase() : undefined,
+        writeArtifacts: flags.has('--no-write-artifacts')
+          ? false
+          : flags.has('--write-artifacts')
+            ? true
+            : undefined,
         env,
       });
       return {
