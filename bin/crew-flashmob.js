@@ -208,6 +208,22 @@ function formatFunnelPlanHuman(plan) {
     }
     return lines.join('\n');
   }
+  if (plan.stage === 'pr-plan') {
+    const scope = plan.prScope || {};
+    const cs = plan.cacheSummary || {};
+    const cov = plan.coveragePlan || {};
+    const s1 = plan.stage1 || {};
+    const s2 = plan.stage2 || {};
+    const lines = [
+      `CrewFlashMob Funnel Incremental PR Plan: ${plan.name} (base=${plan.baseRef}, host=${plan.host}, changedFiles=${scope.changedFileCount || 0})`,
+      `  Subsystems: mutated=${(scope.mutatedSubsystems || []).length} [${(scope.mutatedSubsystems || []).join(', ') || 'none'}], 1-hop neighbors=${(scope.neighborSubsystems || []).length} [${(scope.neighborSubsystems || []).join(', ') || 'none'}], skipped=${cs.skippedSubsystemCount || 0}/${cs.totalSubsystems || 0} (${cs.skippedSubsystemRatePct ?? 0}%)`,
+      `  Dossier Cache: ${cs.cacheHitCount || 0}/${cs.totalSubsystems || 0} treeHash hits (${cs.cacheHitRatePct || 0}%), ${cs.cacheMissCount || 0} mutated miss(es) (${Math.round((cs.missBytes || 0) / 1024)} KiB) | Affected Chains: ${scope.affectedChainCount || 0}`,
+      `  Coverage Projection: ${cov.projectedByteCoveragePct ?? 100}% (${cov.cachedCoveredFiles || 0} cached + ${cov.freshReadFiles || 0} fresh / ${cov.totalRepoFiles || 0} files, fullRepoPreserved=${Boolean(cov.preservesFullRepoCoverage)})`,
+      `  Stage 1 (Mutated Readers): ${s1.totalSlices || 0} slice(s) across ${s1.waveCount || 0} wave(s)`,
+      `  Stage 2 (Scoped Specialists): ${s2.totalAgents || 0} specialist(s) across ${s2.waveCount || 0} wave(s) (impacted=${(scope.impactedSubsystems || []).length} subsystem(s))`,
+    ];
+    return lines.join('\n');
+  }
   return `CrewFlashMob Funnel Plan: ${plan.name || 'audit'}`;
 }
 
@@ -1098,6 +1114,8 @@ function formatUsage() {
     '                               Stage 0 deterministic full-repo sweep: cohesive subsystems, treeHash cache diff, and Source->Sink chains (<= 8 KiB JSON)',
     '  funnel plan [--stage 1|2|3|all] [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
     '                               Generate Stage 1 (Subsystem Readers), Stage 2 (Pull-Based Specialists), or Stage 3 (Adversarial Verifier) waves',
+    '  funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--personas <list>] [--write-artifacts] [--cwd <d>] [--json]',
+    '                               Incremental PR review funnel: treeHash cache hits + mutated Stage 1 + 1-hop Stage 2 blast radius (<= 8 KiB JSON)',
     '  funnel ingest --boards <p1,p2,...> [--name <slug>] [--target <paths>] [--graph <p>] [--cwd <d>] [--json]',
     '                               Ingest Stage 1 DOSSIER/EDGE_ASSUMPTION/ANOMALY/COVERAGE lines into treeHash-keyed dossier cache',
     '  funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--out <md>] [--html <html>] [--cwd <d>] [--json]',
@@ -2610,10 +2628,24 @@ function runCli(argv, io = {}) {
   }
 
   if (cmd === 'funnel') {
+    const funnelHelpText = [
+      'Usage:',
+      '  crew-flashmob funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json]',
+      '  crew-flashmob funnel plan [--stage 1|2|3] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--feed-mode <m>] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
+      '  crew-flashmob funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--max-subsystem-kb <n>] [--feed-mode <m>] [--write-artifacts] [--no-cache] [--include-worktree] [--cwd <d>] [--json]',
+      '  crew-flashmob funnel ingest --boards <p1,p2,...> [--name <slug>] [--target <paths>] [--graph <p>] [--cwd <d>] [--json]',
+      '  crew-flashmob funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--out <md>] [--html <html>] [--cwd <d>] [--json]',
+    ].join('\n');
+    if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
+      return { ok: true, exitCode: 0, stdout: `${funnelHelpText}\n` };
+    }
     const sub = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : 'index';
     const subArgs = args[0] && !args[0].startsWith('-') ? args.slice(1) : args;
-    if (!['index', 'plan', 'ingest', 'report'].includes(sub)) {
-      throw new Error(`Unknown funnel subcommand: ${sub} (expected: index, plan, ingest, report)`);
+    if (!['index', 'plan', 'pr-plan', 'ingest', 'report'].includes(sub)) {
+      throw new Error(`Unknown funnel subcommand: ${sub} (expected: index, plan, pr-plan, ingest, report)`);
+    }
+    if (subArgs.length === 1 && (subArgs[0] === '-h' || subArgs[0] === '--help')) {
+      return { ok: true, exitCode: 0, stdout: `${funnelHelpText}\n` };
     }
     const splitCsv = (val) =>
       typeof val === 'string' && val.trim()
@@ -2783,6 +2815,75 @@ function runCli(argv, io = {}) {
         env,
       });
       return formatPlanOut(plan2);
+    }
+
+    if (sub === 'pr-plan') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'funnel pr-plan',
+        booleans: [
+          '--json',
+          '--full-json',
+          '--write-artifacts',
+          '--no-write-artifacts',
+          '--no-cache',
+          '--include-worktree',
+        ],
+        values: [
+          '--base',
+          '--name',
+          '--host',
+          '--target',
+          '--graph',
+          '--buckets',
+          '--personas',
+          '--max-subsystem-kb',
+          '--max-files',
+          '--feed-mode',
+          '--cwd',
+        ],
+        numericValues: ['--max-subsystem-kb', '--max-files'],
+      });
+      const fullJson = flags.has('--full-json');
+      const asJson = flags.has('--json') || fullJson;
+      const rawFeedMode = flags.get('--feed-mode');
+      if (
+        rawFeedMode !== undefined &&
+        !['board-feed', 'broadcast', 'pull-only'].includes(rawFeedMode.trim().toLowerCase())
+      ) {
+        throw new Error(`Invalid --feed-mode "${rawFeedMode}": expected board-feed, broadcast, or pull-only`);
+      }
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const {
+        MAX_FUNNEL_OUTPUT_BYTES,
+        planIncrementalPrReview,
+        capPrPlanOutput,
+      } = loadFunnelAudit();
+
+      const prPlan = planIncrementalPrReview(resolvedCwd, {
+        baseRef: flags.get('--base') !== undefined ? flags.get('--base') : 'HEAD~1',
+        name: flags.get('--name') || 'full-audit',
+        host: flags.get('--host') || 'auto',
+        target: splitCsv(flags.get('--target')),
+        graphPath: flags.get('--graph'),
+        buckets: splitCsv(flags.get('--buckets')),
+        personas: splitCsv(flags.get('--personas')),
+        maxSubsystemKb: flags.get('--max-subsystem-kb') ? Number(flags.get('--max-subsystem-kb')) : undefined,
+        maxFiles: flags.get('--max-files') ? Number(flags.get('--max-files')) : undefined,
+        feedMode: rawFeedMode ? rawFeedMode.trim().toLowerCase() : undefined,
+        useCache: !flags.has('--no-cache'),
+        writeArtifacts: flags.has('--no-write-artifacts') ? false : flags.has('--write-artifacts'),
+        includeWorkingTree: flags.has('--include-worktree'),
+        env,
+      });
+
+      if (!asJson) {
+        return { ok: true, stdout: `${formatFunnelPlanHuman(prPlan)}\n`, data: prPlan };
+      }
+      if (fullJson) {
+        return { ok: true, stdout: `${JSON.stringify(prPlan, null, 2)}\n`, data: prPlan };
+      }
+      const capped = capPrPlanOutput(prPlan, MAX_FUNNEL_OUTPUT_BYTES - 1);
+      return { ok: true, stdout: `${JSON.stringify(capped)}\n`, data: capped };
     }
 
     if (sub === 'ingest') {
