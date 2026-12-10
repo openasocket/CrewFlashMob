@@ -2128,6 +2128,9 @@ function runCli(argv, io = {}) {
     const maxBytesRaw = flags.get('--max-bytes');
     const explicitCwdFlag = flags.get('--cwd');
 
+    if (explicitCwdFlag !== undefined && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+      throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+    }
     const { hasExplicitCwd, rawCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
 
     const {
@@ -2191,7 +2194,7 @@ function runCli(argv, io = {}) {
 
     let plan;
     if (planFlag !== undefined) {
-      if (!path.isAbsolute(planFlag) && planFlag.trim().split(/[\\/]+/).includes('..')) {
+      if (planFlag.trim().split(/[\\/]+/).includes('..')) {
         throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --plan: ${planFlag}`);
       }
       const planTarget = resolveOptionalCwdPath(planFlag, hasExplicitCwd, rawCwd);
