@@ -443,6 +443,14 @@ function loadPreReviewGate() {
   return preReviewGateMod;
 }
 
+let policyRouterMod = null;
+function loadPolicyRouter() {
+  if (!policyRouterMod) {
+    policyRouterMod = require('../lib/policy-router');
+  }
+  return policyRouterMod;
+}
+
 let crewInfraMod = null;
 function loadCrewInfra() {
   if (!crewInfraMod) {
@@ -1090,6 +1098,8 @@ function formatUsage() {
     '                               Pre-baked 1-hop graph callers/callees, exported signatures, and matching tests (<= 8 KiB stdout, <= 16 KiB --out)',
     '  gate [--handle <h>] [--plan <p>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--cwd <d>] [--json]',
     '                               Mechanical pre-review gate: ownership, LOC/file budget, O(N) sink scan, <=1KiB condensed test failure (<= 8 KiB)',
+    '  route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--cwd <d>] [--json]',
+    '                               Deterministic <10ms $0 topology router: graph blast radius + trust boundaries + SQLite model_runs (<= 8 KiB)',
     '  telemetry record [--db <p>] [--cwd <d>] [--json]',
     '                               Record wave event or array (<= 256 KiB JSON on stdin) into SQLite',
     '  telemetry summary [--db <p>] [--flashmob <slug>] [--persona <id>] [--limit <n>] [--cwd <d>] [--json]',
@@ -2266,6 +2276,115 @@ function runCli(argv, io = {}) {
       exitCode: verdict.passed ? 0 : 1,
       stdout: `${formatPreReviewGateHuman(verdict)}\n`,
       data: verdict,
+    };
+  }
+
+  if (cmd === 'route') {
+    const routeHelpText = [
+      'Usage:',
+      '  crew-flashmob route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--host <id>] [--graph <p>] [--prompt <text>] [--prompt-file <p>] [--max-bytes <n>] [--cwd <d>] [--json]',
+    ].join('\n');
+    if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
+      return { ok: true, exitCode: 0, stdout: `${routeHelpText}\n` };
+    }
+    const flags = parseCommandFlags(args, {
+      commandName: 'route',
+      booleans: ['--json', '--include-worktree', '-h', '--help'],
+      values: [
+        '--task-type',
+        '--files',
+        '--base',
+        '--model',
+        '--host',
+        '--harness',
+        '--graph',
+        '--prompt',
+        '--prompt-file',
+        '--prompt-weight',
+        '--max-bytes',
+        '--cwd',
+      ],
+      allowFreeTextValues: ['--prompt'],
+      numericValues: ['--max-bytes'],
+    });
+    if (flags.has('-h') || flags.has('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${routeHelpText}\n` };
+    }
+    const asJson = flags.has('--json');
+    const explicitCwdFlag = flags.get('--cwd');
+    if (typeof explicitCwdFlag === 'string' && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+      throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+    }
+    const { hasExplicitCwd, rawCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+
+    const {
+      MAX_POLICY_ROUTER_OUTPUT_BYTES,
+      routeTaskTopology,
+      formatPolicyRouteHuman,
+    } = loadPolicyRouter();
+
+    const maxBytesRaw = flags.get('--max-bytes');
+    let parsedMaxBytes;
+    if (maxBytesRaw !== undefined) {
+      if (!/^\d+$/.test(maxBytesRaw)) {
+        throw new Error(`Invalid --max-bytes "${maxBytesRaw}": expected integer between 512 and ${MAX_POLICY_ROUTER_OUTPUT_BYTES}`);
+      }
+      parsedMaxBytes = Number.parseInt(maxBytesRaw, 10);
+      if (!Number.isSafeInteger(parsedMaxBytes) || parsedMaxBytes < 512 || parsedMaxBytes > MAX_POLICY_ROUTER_OUTPUT_BYTES) {
+        throw new Error(`Invalid --max-bytes "${maxBytesRaw}": expected integer between 512 and ${MAX_POLICY_ROUTER_OUTPUT_BYTES}`);
+      }
+    }
+
+    const graphFlag = flags.get('--graph');
+    if (typeof graphFlag === 'string' && graphFlag.trim().split(/[\\/]+/).includes('..')) {
+      throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --graph: ${graphFlag}`);
+    }
+    const graphTarget = resolveOptionalCwdPath(graphFlag, hasExplicitCwd, rawCwd);
+
+    const promptFileFlag = flags.get('--prompt-file');
+    if (typeof promptFileFlag === 'string' && promptFileFlag.trim().split(/[\\/]+/).includes('..')) {
+      throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --prompt-file: ${promptFileFlag}`);
+    }
+    const promptFileTarget = resolveOptionalCwdPath(promptFileFlag, hasExplicitCwd, rawCwd);
+
+    const requestedBudget =
+      parsedMaxBytes !== undefined ? parsedMaxBytes : MAX_POLICY_ROUTER_OUTPUT_BYTES;
+    const effectiveMaxBytes = asJson ? Math.max(512, requestedBudget - 1) : requestedBudget;
+
+    const routeReport = routeTaskTopology({
+      cwd: rawCwd,
+      taskType: flags.get('--task-type'),
+      files: flags.get('--files'),
+      baseRef: flags.get('--base'),
+      model: flags.get('--model'),
+      harness: flags.get('--harness') || flags.get('--host'),
+      graphPath: graphTarget,
+      promptText: flags.get('--prompt'),
+      promptFile: promptFileTarget,
+      promptWeight: flags.get('--prompt-weight'),
+      includeWorkingTree: flags.has('--include-worktree'),
+      maxBytes: effectiveMaxBytes,
+      env,
+    });
+
+    if (asJson) {
+      const jsonStdout = `${JSON.stringify(routeReport)}\n`;
+      if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_POLICY_ROUTER_OUTPUT_BYTES) {
+        throw new Error(`route JSON exceeds ${MAX_POLICY_ROUTER_OUTPUT_BYTES} byte stdout limit`);
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: jsonStdout,
+        data: routeReport,
+      };
+    }
+
+    return {
+      ok: true,
+      exitCode: 0,
+      stdout: `${formatPolicyRouteHuman(routeReport)}\n`,
+      data: routeReport,
     };
   }
 

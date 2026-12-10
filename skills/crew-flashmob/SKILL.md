@@ -124,6 +124,7 @@ Compute each wave transition deterministically at `$0` LLM cost via `crew-flashm
 Run only when needed (zero standby cost; no auto-installs):
 
 - **Pre-wave coupling check:** `crew-flashmob plan --semantic-check --json` (or `semantic-check --json`) flags cross-slice imports/exports (`<= 8 KiB`).
+- **Deterministic `$0` topology router:** `crew-flashmob route --task-type bugfix|feature|refactor|audit|pr-review [--files <p1,p2>] [--base <ref>] [--model <id>] --json` selects `single-freehand` vs `flashmob-lean` vs `crew-rainmaker-gated` vs `funnel` in `< 10 ms` from `.crew/graph.json` blast radius, `.neckbeard.json` trust boundaries, and SQLite `model_runs`.
 - **Post-wave Gate 1/2 diff check:** `crew-flashmob verify-diff --handle <h|all> --plan <p> --json` enforces disjoint writer ownership and read-only verifiers.
 - **Pre-landing Gate 1/2/3 board audit:** `crew-flashmob board audit --file .crew/flashmob/<name>/board.md --json` verifies roster, ownership, verifiers, and `<= 3` rounds.
 - **Pre-baked slice context pack:** `crew-flashmob pack --files <p1,p2> --json` (or `--plan <p> --slice <h> --json`) pre-bakes target metadata, 1-hop `.crew/graph.json` `rdeps`/`deps`, exported signatures, and matching test files (`<= 8 KiB`, or `<= 16 KiB` via `--out <p>`) so workers skip cold-start `ls`/`grep` turns.
