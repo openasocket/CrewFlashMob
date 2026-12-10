@@ -470,3 +470,165 @@ test('Stage 0 and audit scanner skip .claude/worktrees, .worktrees, and local AI
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Funnel stages emit minimal activePersonas/pluginDirs, exclude Hipster on non-UI repos, and carry forward Stage 1 COVERAGE into AUDIT_REPORT.md', () => {
+  const tmp = makeTempDir('cfm-funnel-lazy-');
+  try {
+    const repoDir = path.join(tmp, 'repo');
+    fs.mkdirSync(repoDir, { recursive: true });
+    // 1. Build a backend-only (no UI) multi-subsystem fixture + hermetic plugin cache outside repoDir
+    writeRel(repoDir, 'src/api/server.js', "const auth = require('../auth/guard');\nconst http = require('http');\nhttp.createServer((req, res) => auth.check(req, res));\n");
+    writeRel(repoDir, 'src/auth/guard.js', "const runner = require('../jobs/exec');\nfunction check(req) { return runner.run(req.url); }\nmodule.exports = { check };\n");
+    writeRel(repoDir, 'src/jobs/exec.js', "const { execSync } = require('child_process');\nfunction run(cmd) { return execSync(cmd, { shell: true }); }\nmodule.exports = { run };\n");
+    writeRel(repoDir, 'src/db/store.js', 'function getRecord(id) { return { id }; }\nmodule.exports = { getRecord };\n');
+    writeRel(repoDir, 'src/util/format.js', 'function fmt(x) { return String(x); }\nmodule.exports = { fmt };\n');
+
+    const fakeHome = path.join(tmp, 'home');
+    const makePlugin = (id, ver = '0.2.0') => {
+      const dir = path.join(fakeHome, '.claude', 'plugins', 'cache', id, id, ver);
+      fs.mkdirSync(path.join(dir, '.claude-plugin'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: id, version: ver }), 'utf8');
+      return dir;
+    };
+    const flashmobDir = makePlugin('crew-flashmob', '0.6.0');
+    const rainmakerDir = makePlugin('rainmaker', '0.2.2');
+    const propellerDir = makePlugin('propellerhead', '0.2.2');
+    const edgelordDir = makePlugin('edgelord', '0.2.2');
+    const tinfoilDir = makePlugin('tinfoil', '0.2.3');
+    const hipsterDir = makePlugin('hipster', '0.3.2');
+    const env = { HOME: fakeHome, USERPROFILE: fakeHome };
+
+    const stage0 = runStage0Index(repoDir);
+    assert.equal(stage0.hasWebUi, false, 'backend-only repo must detect hasWebUi: false');
+
+    // Stage 1: coordinator gets flashmob only (or +rainmaker when cutlineGated), workers get propellerhead only
+    const s1Default = planStage1SubsystemWaves(stage0, { name: 'tier5-sim', host: 'claude', cwd: repoDir, env });
+    assert.deepEqual(s1Default.coordinatorActivePersonas, ['flashmob']);
+    assert.deepEqual(s1Default.coordinatorPluginDirs, [flashmobDir]);
+    assert.deepEqual(s1Default.activePersonas, ['flashmob', 'propellerhead']);
+    assert.deepEqual(s1Default.pluginDirs, [flashmobDir, propellerDir]);
+    for (const m of s1Default.waves[0].plan.members.filter((x) => x.kind === 'worker')) {
+      assert.deepEqual(m.activePersonas, ['propellerhead']);
+      assert.deepEqual(m.pluginDirs, [propellerDir]);
+    }
+
+    const s1Cutline = planStage1SubsystemWaves(stage0, {
+      name: 'tier5-sim',
+      host: 'claude',
+      cwd: repoDir,
+      cutlineGated: true,
+      env,
+    });
+    assert.deepEqual(s1Cutline.coordinatorActivePersonas, ['flashmob', 'rainmaker']);
+    assert.deepEqual(s1Cutline.coordinatorPluginDirs, [flashmobDir, rainmakerDir]);
+
+    // Stage 2 on backend-only repo: automatically omits Hipster
+    const s2NoUi = planStage2SpecialistWaves(stage0, { dossiers: {} }, { name: 'tier5-sim', host: 'claude', cwd: repoDir, env });
+    assert.equal(s2NoUi.hasWebUi, false);
+    assert.equal(s2NoUi.activePersonas.includes('hipster'), false, 'non-UI Stage 2 must exclude hipster');
+    assert.equal(s2NoUi.pluginDirs.includes(hipsterDir), false);
+    assert.equal(s2NoUi.waves[0].plan.members.some((m) => m.handle === 'hipster-investigator'), false);
+
+    // 2. Simulate Stage 1 board where workers use handle-prefixed subsystem aliases (`subsys-1-src-jobs`) and emit COVERAGE
+    const s1BoardPath = path.join(repoDir, '.crew/flashmob/tier5-sim-s1-w1/board.md');
+    fs.mkdirSync(path.dirname(s1BoardPath), { recursive: true });
+    let s1Board = appendBoardPost('', 'tier5-sim-s1-w1', 1, 'coordinator', 'all', 'Roster: @subsys-1 reader');
+    let postNum = 2;
+    stage0.subsystems.forEach((sub, idx) => {
+      const aliasSubId = `subsys-${idx + 1}-${sub.id}`;
+      const covLines = sub.files.map((f) => `COVERAGE | file=${f.relPath} | lines=all | mode=full`).join('\n');
+      const body = [
+        `DOSSIER | subsystem=${aliasSubId} | summary=Summary for ${sub.id} | contracts=exports | invariants=checked`,
+        covLines,
+      ].join('\n');
+      s1Board = appendBoardPost(s1Board, 'tier5-sim-s1-w1', postNum, aliasSubId, 'coordinator', body);
+      postNum += 1;
+    });
+    fs.writeFileSync(s1BoardPath, s1Board, 'utf8');
+
+    // Ingest Stage 1 boards: MUST capture exact per-post coverageEntries (not empty!)
+    const ingested = ingestStage1Boards(repoDir, 'tier5-sim', [s1BoardPath], stage0);
+    assert.equal(ingested.totalDossiers, stage0.subsystemCount);
+    assert.equal(ingested.coverageEntryCount, stage0.totalFiles, 'ingest must preserve every Stage 1 COVERAGE entry');
+    for (const sub of stage0.subsystems) {
+      assert.ok(
+        ingested.dossiers[sub.id] && ingested.dossiers[sub.id].coverageEntries.length === sub.fileCount,
+        `dossier ${sub.id} must retain exact Stage 1 coverageEntries`
+      );
+    }
+
+    // Stage 2 board reads ONLY 1 file (~20% bytes) to reproduce live Tier 5 pull-based specialist behavior
+    const s2BoardPath = path.join(repoDir, '.crew/flashmob/tier5-sim-s2-w1/board.md');
+    fs.mkdirSync(path.dirname(s2BoardPath), { recursive: true });
+    let s2Board = appendBoardPost('', 'tier5-sim-s2-w1', 1, 'coordinator', 'all', 'Roster: @tinfoil-investigator worker');
+    s2Board = appendBoardPost(
+      s2Board,
+      'tier5-sim-s2-w1',
+      2,
+      'tinfoil-investigator',
+      'coordinator',
+      [
+        'FINDING | severity=critical | bucket=security | likelihood=high | impact=critical | risk=breach | title=Shell injection in execSync | location=src/jobs/exec.js:2 | evidence=execSync(cmd, { shell: true }) | recommendation=Use execFileSync without shell',
+        'COVERAGE | file=src/jobs/exec.js | lines=all | mode=full',
+      ].join('\n')
+    );
+    fs.writeFileSync(s2BoardPath, s2Board, 'utf8');
+
+    // Stage 3 verifier wave mounts strictly flashmob + edgelord
+    const s3Plan = planStage3VerifierWave([s2BoardPath], { name: 'tier5-sim', host: 'claude', cwd: repoDir, env });
+    assert.deepEqual(s3Plan.activePersonas, ['flashmob', 'edgelord']);
+    assert.deepEqual(s3Plan.pluginDirs, [flashmobDir, edgelordDir]);
+    assert.equal(s3Plan.pluginDirs.includes(tinfoilDir), false);
+
+    // 3. CLI `funnel report` WITHOUT --stage1-boards merges all Stage 1 dossier COVERAGE into AUDIT_REPORT.md!
+    const reportMdPath = path.join(repoDir, '.local', 'AUDIT_REPORT.md');
+    fs.mkdirSync(path.dirname(reportMdPath), { recursive: true });
+    const cliRep = runCli(
+      [
+        'funnel',
+        'report',
+        '--name',
+        'tier5-sim',
+        '--stage2-boards',
+        s2BoardPath,
+        '--out',
+        reportMdPath,
+        '--cwd',
+        repoDir,
+        '--json',
+      ],
+      { cwd: repoDir, env }
+    );
+    assert.equal(cliRep.ok, true);
+    assert.equal(cliRep.data.coverage.byteCoveragePct, 100, 'funnel report must carry forward Stage 1 dossier COVERAGE to 100%');
+    assert.equal(cliRep.data.coverage.isProvisional, false);
+    assert.ok(cliRep.data.funnel.dossierCache.stage1CoverageMergedCount >= stage0.totalFiles);
+    const mdText = fs.readFileSync(reportMdPath, 'utf8');
+    assert.match(mdText, /100%/);
+
+    // 4. Even with --no-cache (and --stage1-boards omitted), Stage 1 dossier/board COVERAGE still carries forward cleanly
+    const noCacheRep = aggregateFunnelReport({
+      name: 'tier5-sim',
+      stage2Boards: [s2BoardPath],
+      useCache: false,
+      cwd: repoDir,
+      env,
+    });
+    assert.equal(noCacheRep.coverage.byteCoveragePct, 100, 'non-stale Stage 1 COVERAGE must carry forward even with --no-cache');
+
+    // 5. If a file is edited after Stage 1, stale pre-edit Stage 1 coverage is NOT credited for the edited file
+    writeRel(repoDir, 'src/util/format.js', 'function fmt(x) { return `[edited:${x}]`; }\nmodule.exports = { fmt };\n');
+    const postEditRep = aggregateFunnelReport({
+      name: 'tier5-sim',
+      stage2Boards: [s2BoardPath],
+      cwd: repoDir,
+      env,
+    });
+    assert.ok(
+      postEditRep.coverage.byteCoveragePct < 100 && postEditRep.coverage.byteCoveragePct > 50,
+      `expected edited file to drop below 100% while unchanged subsystems stay covered, got ${postEditRep.coverage.byteCoveragePct}%`
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
