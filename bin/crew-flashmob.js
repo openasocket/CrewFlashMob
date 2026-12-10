@@ -411,6 +411,14 @@ function loadBoardFeed() {
   return boardFeedMod;
 }
 
+let contextPackMod = null;
+function loadContextPack() {
+  if (!contextPackMod) {
+    contextPackMod = require('../lib/context-pack');
+  }
+  return contextPackMod;
+}
+
 let crewInfraMod = null;
 function loadCrewInfra() {
   if (!crewInfraMod) {
@@ -1054,6 +1062,8 @@ function formatUsage() {
     '                               Lock-safe SHA-256 deduplicated worker/verifier output append (<= 1 KiB)',
     '  wave next --file <p> --plan <p> [--max-rounds <n>] [--cwd <d>] [--json]',
     '                               Deterministic sub-5ms wave state machine & next coordinator action (<= 2 KiB)',
+    '  pack [--files <p1,p2>] [--plan <p> --slice <h>] [--graph <p>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
+    '                               Pre-baked 1-hop graph callers/callees, exported signatures, and matching tests (<= 8 KiB stdout, <= 16 KiB --out)',
     '  telemetry record [--db <p>] [--cwd <d>] [--json]',
     '                               Record wave event or array (<= 256 KiB JSON on stdin) into SQLite',
     '  telemetry summary [--db <p>] [--flashmob <slug>] [--persona <id>] [--limit <n>] [--cwd <d>] [--json]',
@@ -1940,6 +1950,130 @@ function runCli(argv, io = {}) {
     }
 
     throw new Error(`Unknown wave subcommand: ${sub || '(missing)'} (expected ingest-output or next)`);
+  }
+
+  if (cmd === 'pack') {
+    const packHelpText = [
+      'Usage:',
+      '  crew-flashmob pack --files <p1,p2,...> [--graph <p>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
+      '  crew-flashmob pack --plan <plan.json> --slice <handle> [--files <p1,p2>] [--graph <p>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
+    ].join('\n');
+    if (args.includes('-h') || args.includes('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${packHelpText}\n` };
+    }
+
+    const flags = parseCommandFlags(args, {
+      commandName: 'pack',
+      booleans: ['--json'],
+      values: ['--files', '--plan', '--slice', '--handle', '--graph', '--max-bytes', '--out', '--cwd'],
+      numericValues: ['--max-bytes'],
+    });
+    const asJson = flags.has('--json');
+    const filesFlag = flags.get('--files');
+    const planFlag = flags.get('--plan');
+    const sliceFlag = flags.get('--slice') !== undefined ? flags.get('--slice') : flags.get('--handle');
+    const graphFlag = flags.get('--graph');
+    const outFlag = flags.get('--out');
+    const maxBytesRaw = flags.get('--max-bytes');
+    const explicitCwdFlag = flags.get('--cwd');
+
+    if (explicitCwdFlag !== undefined && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+      throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+    }
+    const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+    const enforceContainment = explicitCwdFlag !== undefined;
+
+    const {
+      DEFAULT_PACK_STDOUT_MAX_BYTES,
+      MAX_PACK_OUT_FILE_BYTES,
+      MIN_PACK_MAX_BYTES,
+      buildContextPack,
+      formatContextPackHuman,
+    } = loadContextPack();
+
+    const hasOut = outFlag !== undefined;
+    const ceilingBytes = hasOut ? MAX_PACK_OUT_FILE_BYTES : DEFAULT_PACK_STDOUT_MAX_BYTES;
+    let parsedMaxBytes;
+    if (maxBytesRaw !== undefined) {
+      if (!/^\d+$/.test(maxBytesRaw)) {
+        throw new Error(
+          `Invalid --max-bytes "${maxBytesRaw}": expected integer between ${MIN_PACK_MAX_BYTES} and ${ceilingBytes}`
+        );
+      }
+      parsedMaxBytes = Number.parseInt(maxBytesRaw, 10);
+      if (
+        !Number.isSafeInteger(parsedMaxBytes) ||
+        parsedMaxBytes < MIN_PACK_MAX_BYTES ||
+        parsedMaxBytes > ceilingBytes
+      ) {
+        throw new Error(
+          `Invalid --max-bytes "${maxBytesRaw}": expected integer between ${MIN_PACK_MAX_BYTES} and ${ceilingBytes}`
+        );
+      }
+    }
+
+    let plan;
+    if (planFlag !== undefined) {
+      if (planFlag.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --plan: ${planFlag}`);
+      }
+      const planTarget = resolveOptionalCwdPath(planFlag, hasExplicitCwd, rawCwd);
+      if (enforceContainment) {
+        const relPlan = path.relative(resolvedCwd, path.resolve(planTarget));
+        if (relPlan === '..' || relPlan.startsWith(`..${path.sep}`) || path.isAbsolute(relPlan)) {
+          throw new FlashmobError('PathTraversal', `Refusing --plan outside working directory: ${planFlag}`);
+        }
+      }
+      assertNoAncestorSymlinks(planTarget, 'plan file');
+      const rawPlan = readRegularFileBounded(path.resolve(planTarget), MAX_PLAN_BYTES, 'plan file');
+      let parsedPlan;
+      try {
+        parsedPlan = JSON.parse(rawPlan);
+      } catch (err) {
+        throw new Error(`Invalid JSON in --plan: ${err.message}`);
+      }
+      plan = resolveBoardAuditPlanInput(parsedPlan, env, '--plan');
+    }
+
+    const stdoutBudget = parsedMaxBytes !== undefined
+      ? Math.min(parsedMaxBytes, DEFAULT_PACK_STDOUT_MAX_BYTES)
+      : DEFAULT_PACK_STDOUT_MAX_BYTES;
+    const effectiveStdoutMaxBytes = asJson
+      ? Math.max(MIN_PACK_MAX_BYTES, stdoutBudget - 1)
+      : stdoutBudget;
+
+    const pack = buildContextPack({
+      cwd: resolvedCwd,
+      files: filesFlag,
+      plan,
+      slice: sliceFlag,
+      graphPath: graphFlag,
+      outPath: outFlag,
+      maxBytes: effectiveStdoutMaxBytes,
+      outMaxBytes: hasOut ? (parsedMaxBytes !== undefined ? parsedMaxBytes : MAX_PACK_OUT_FILE_BYTES) : undefined,
+      enforceCwdContainment: enforceContainment,
+      env,
+    });
+
+    if (asJson) {
+      const jsonStdout = `${JSON.stringify(pack)}\n`;
+      if (Buffer.byteLength(jsonStdout, 'utf8') > DEFAULT_PACK_STDOUT_MAX_BYTES) {
+        throw new Error(`pack JSON exceeds ${DEFAULT_PACK_STDOUT_MAX_BYTES} byte stdout limit`);
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: jsonStdout,
+        data: pack,
+      };
+    }
+
+    return {
+      ok: true,
+      exitCode: 0,
+      stdout: `${formatContextPackHuman(pack)}\n`,
+      data: pack,
+    };
   }
 
   if (cmd === 'telemetry') {
