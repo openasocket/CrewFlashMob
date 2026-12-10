@@ -1050,6 +1050,16 @@ function formatUsage() {
     '                               Recommend slice sizing and cross-family reviewer pairing (<= 8 KiB)',
     '  telemetry export --out <p> [--db <p>] [--flashmob <slug>] [--persona <id>] [--format json|ndjson] [--cwd <d>] [--json]',
     '                               Atomically export full telemetry dataset to --out',
+    '  models stats [--model <m>] [--task-type <t>] [--work-domain <d>] [--topology <t>] [--persona <p>] [--outcome <o>] [--group-by-version] [--limit <n>] [--offset <n>] [--json]',
+    '                               Summarize per-model, per-work-domain, per-task-type, per-persona, and per-topology efficacy (<= 8 KiB)',
+    '  models record [--model <m>] [--harness <h>] [--task-type <t>] [--work-domain <d>] [--task-label <l>] [--persona <p>] [--lane <l>] [--outcome <o>] [--timed-out] [--cost-usd <n>] [--json]',
+    '                               Record a model run from CLI flags or stdin JSON into SQLite',
+    '  models export --out <p> [--format json|ndjson] [--model <m>] [--task-type <t>] [--work-domain <d>] [--topology <t>] [--persona <p>] [--outcome <o>] [--group-by-version] [--cwd <d>] [--json]',
+    '                               Atomically export full untruncated model efficacy dataset to --out',
+    '  models recommend [--model <m>] [--task-type <t>] [--apply] [--json]',
+    '                               Derive evidence-backed harness tuning recommendations from passing A/B runs',
+    '  models profile <show|set|reset|list> [--model <m>] [--harness <h>] [--json]',
+    '                               Inspect or customize per-model harness tuning overrides',
     '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--architecture flat|funnel|auto] [--max-shard-kb <n>] [--max-subsystem-kb <n>] [--write-artifacts] [--no-cache] [--no-shard] [--cwd <d>] [--json]',
     '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave; auto/funnel uses 3-Stage Graph-Guided Funnel)',
     '  funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json]',
@@ -1578,7 +1588,21 @@ function runCli(argv, io = {}) {
   }
 
   if (cmd === 'wave') {
+    const waveHelpText = [
+      'Usage:',
+      '  crew-flashmob wave ingest-output --file <board.md> --plan <plan.json> --from <handle> [--to <handle>] [--body <text> | stdin] [--cwd <d>] [--json]',
+      '  crew-flashmob wave next --file <board.md> --plan <plan.json> [--max-rounds <n>] [--cwd <d>] [--json]',
+    ].join('\n');
+    if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
+      return { ok: true, exitCode: 0, stdout: `${waveHelpText}\n` };
+    }
     const sub = args.shift();
+    if ((sub === 'ingest-output' || sub === 'next') && args.includes('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${waveHelpText}\n` };
+    }
+    if ((sub === 'ingest-output' || sub === 'next') && args.includes('-h')) {
+      return { ok: true, exitCode: 0, stdout: `${waveHelpText}\n` };
+    }
     const assertSafeWaveCliPath = (rawPath, label, resolvedCwd, enforceContainment) => {
       if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
         throw new Error(`Invalid ${label}`);
@@ -2869,8 +2893,8 @@ function runCli(argv, io = {}) {
   if (cmd === 'models') {
     const sub = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : 'stats';
     const subArgs = args[0] && !args[0].startsWith('-') ? args.slice(1) : args;
-    if (!['stats', 'record', 'profile', 'recommend'].includes(sub)) {
-      throw new Error(`Unknown models subcommand: ${sub} (expected: stats, record, profile, recommend)`);
+    if (!['stats', 'record', 'profile', 'recommend', 'export'].includes(sub)) {
+      throw new Error(`Unknown models subcommand: ${sub} (expected: stats, record, profile, recommend, export)`);
     }
     const {
       MAX_MODEL_OUTPUT_BYTES,
@@ -2880,32 +2904,79 @@ function runCli(argv, io = {}) {
       resolveEffectiveModelProfile,
       recordModelRun,
       summarizeModelPerformance,
+      exportModelPerformance,
     } = loadModelProfiles();
+
+    if (sub === 'export') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'models export',
+        booleans: ['--json', '--group-by-version'],
+        values: ['--out', '--format', '--model', '--task-type', '--work-domain', '--topology', '--persona', '--outcome', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const outFlag = flags.get('--out');
+      if (!outFlag) {
+        throw new Error('Missing required --out <path>');
+      }
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const outPath = resolveOptionalCwdPath(outFlag, hasExplicitCwd, rawCwd);
+      const receipt = exportModelPerformance({
+        outPath,
+        format: flags.get('--format'),
+        model: flags.get('--model'),
+        taskType: flags.get('--task-type'),
+        workDomain: flags.get('--work-domain'),
+        topology: flags.get('--topology'),
+        persona: flags.get('--persona'),
+        outcome: flags.get('--outcome'),
+        groupByVersion: flags.has('--group-by-version'),
+        cwd: resolvedCwd,
+        env,
+      });
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(receipt)}\n`
+          : `Exported ${receipt.runCount} model run(s) (${receipt.modelsTracked} model(s), ${receipt.matrixRows} matrix cell(s), ${receipt.format}, ${receipt.bytesWritten} bytes) to ${receipt.outPath}\n`,
+        data: receipt,
+      };
+    }
 
     if (sub === 'record') {
       const flags = parseCommandFlags(subArgs, {
         commandName: 'models record',
-        booleans: ['--json', '--success', '--failed'],
+        booleans: ['--json', '--success', '--failed', '--timed-out', '--timeout'],
         values: [
-          '--model', '--version', '--harness', '--task-type', '--topology',
-          '--prompt-weight', '--slices', '--score', '--checks-passed', '--checks-total',
-          '--vvu', '--retries', '--rejections', '--wall-clock-ms',
-          '--input-tokens', '--output-tokens', '--cached-tokens', '--cost-usd', '--notes',
+          '--model', '--version', '--harness', '--task-type', '--work-domain', '--task-label', '--benchmark-id',
+          '--persona', '--lane', '--topology', '--prompt-weight', '--slices', '--score',
+          '--checks-passed', '--checks-total', '--vvu', '--retries', '--rejections',
+          '--wall-clock-ms', '--input-tokens', '--output-tokens', '--cached-tokens',
+          '--cost-usd', '--outcome', '--failure-reason', '--exit-code', '--notes',
         ],
-        allowFreeTextValues: ['--notes'],
+        allowFreeTextValues: ['--notes', '--failure-reason'],
       });
       const asJson = flags.has('--json');
       let payload;
-      if (flags.get('--model')) {
+      if (flags.get('--model') || flags.get('--harness')) {
+        const isTimedOut = flags.has('--timed-out') || flags.has('--timeout');
         payload = {
-          modelId: flags.get('--model'),
+          modelId: flags.get('--model') || '',
           modelVersion: flags.get('--version'),
           harness: flags.get('--harness') || 'unknown',
           taskType: flags.get('--task-type') || 'custom',
+          workDomain: flags.get('--work-domain'),
+          taskLabel: flags.get('--task-label'),
+          benchmarkId: flags.get('--benchmark-id'),
+          personaId: flags.get('--persona'),
+          lane: flags.get('--lane'),
           topology: flags.get('--topology') || 'single-freehand',
           promptWeight: flags.get('--prompt-weight') || 'lean',
           sliceCount: flags.get('--slices') ? Number(flags.get('--slices')) : 1,
-          success: flags.has('--failed') ? false : true,
+          success: flags.has('--failed') || isTimedOut ? false : true,
+          outcome: flags.get('--outcome'),
+          timedOut: isTimedOut,
+          failureReason: flags.get('--failure-reason'),
+          exitCode: flags.get('--exit-code') !== undefined ? Number(flags.get('--exit-code')) : undefined,
           score: flags.get('--score') !== undefined ? Number(flags.get('--score')) : undefined,
           checksPassed: flags.get('--checks-passed') ? Number(flags.get('--checks-passed')) : 0,
           checksTotal: flags.get('--checks-total') ? Number(flags.get('--checks-total')) : 0,
@@ -2916,7 +2987,7 @@ function runCli(argv, io = {}) {
           inputTokens: flags.get('--input-tokens') ? Number(flags.get('--input-tokens')) : 0,
           outputTokens: flags.get('--output-tokens') ? Number(flags.get('--output-tokens')) : 0,
           cachedTokens: flags.get('--cached-tokens') ? Number(flags.get('--cached-tokens')) : 0,
-          costUsd: flags.get('--cost-usd') ? Number(flags.get('--cost-usd')) : 0,
+          costUsd: flags.get('--cost-usd') !== undefined ? Number(flags.get('--cost-usd')) : null,
           notes: flags.get('--notes') || '',
         };
       } else {
@@ -2931,7 +3002,7 @@ function runCli(argv, io = {}) {
         ok: true,
         stdout: asJson
           ? `${JSON.stringify(res)}\n`
-          : `Recorded model run (${res.backend}): ${res.run.modelId}@${res.run.modelVersion} [${res.run.taskType}/${res.run.topology}/${res.run.promptWeight}] score=${res.run.score}% latency=${res.run.wallClockMs}ms\n`,
+          : `Recorded model run (${res.backend}): ${res.run.modelId}@${res.run.modelVersion} [${res.run.taskType}/${res.run.topology}/${res.run.promptWeight}] outcome=${res.run.outcome} score=${res.run.score}% latency=${res.run.wallClockMs}ms\n`,
         data: res,
       };
     }
@@ -3027,8 +3098,8 @@ function runCli(argv, io = {}) {
     if (sub === 'recommend') {
       const flags = parseCommandFlags(subArgs, {
         commandName: 'models recommend',
-        booleans: ['--json', '--apply'],
-        values: ['--model', '--task-type'],
+        booleans: ['--json', '--apply', '--group-by-version'],
+        values: ['--model', '--task-type', '--work-domain', '--persona'],
       });
       const asJson = flags.has('--json');
       const apply = flags.has('--apply');
@@ -3036,7 +3107,10 @@ function runCli(argv, io = {}) {
         env,
         model: flags.get('--model'),
         taskType: flags.get('--task-type'),
-        maxBytes: asJson ? MAX_MODEL_OUTPUT_BYTES - 1 : MAX_MODEL_OUTPUT_BYTES,
+        workDomain: flags.get('--work-domain'),
+        persona: flags.get('--persona'),
+        groupByVersion: flags.has('--group-by-version'),
+        unbounded: true,
       });
       const applied = [];
       if (apply) {
@@ -3047,12 +3121,26 @@ function runCli(argv, io = {}) {
           }
         }
       }
-      const out = { ok: true, totalRuns: summary.totalRuns, recommendations: summary.recommendations, applied };
+      const out = {
+        ok: true,
+        totalRuns: summary.totalRuns,
+        recommendationsTotal: summary.recommendations.length,
+        recommendations: [...summary.recommendations],
+        applied,
+        truncated: false,
+        omittedCount: 0,
+      };
+      const limit = asJson ? MAX_MODEL_OUTPUT_BYTES - 1 : MAX_MODEL_OUTPUT_BYTES;
+      while (Buffer.byteLength(JSON.stringify(out), 'utf8') > limit && out.recommendations.length > 0) {
+        out.recommendations.pop();
+        out.truncated = true;
+        out.omittedCount += 1;
+      }
       const lines = [
-        `Model Harness Tuning Recommendations (${summary.recommendations.length} derived from ${summary.totalRuns} run(s)):`,
-        ...(summary.recommendations.length === 0
+        `Model Harness Tuning Recommendations (${out.recommendations.length} derived from ${summary.totalRuns} run(s)):`,
+        ...(out.recommendations.length === 0
           ? ['  (no head-to-head A/B comparisons recorded yet; run `crew-bench` or `crew-flashmob models record`)']
-          : summary.recommendations.map((r) => `  - ${r.modelId} [${r.taskType}]: ${r.winner} wins — ${r.evidence}`)),
+          : out.recommendations.map((r) => `  - ${r.modelId} [${r.taskType}]: ${r.winner} wins — ${r.evidence}`)),
         ...(applied.length > 0 ? [`  Applied ${applied.length} profile update(s) to $CREW_CONFIG_DIR/model-profiles.json`] : []),
       ];
       return {
@@ -3065,31 +3153,60 @@ function runCli(argv, io = {}) {
     // default: stats
     const flags = parseCommandFlags(subArgs, {
       commandName: 'models stats',
-      booleans: ['--json'],
-      values: ['--model', '--task-type', '--topology'],
+      booleans: ['--json', '--group-by-version'],
+      values: ['--model', '--task-type', '--work-domain', '--topology', '--persona', '--outcome', '--limit', '--offset'],
+      numericValues: ['--limit', '--offset'],
     });
     const asJson = flags.has('--json');
+    const limitVal = flags.get('--limit') !== undefined ? Number(flags.get('--limit')) : undefined;
+    const offsetVal = flags.get('--offset') !== undefined ? Number(flags.get('--offset')) : undefined;
     const summary = summarizeModelPerformance({
       env,
       model: flags.get('--model'),
       taskType: flags.get('--task-type'),
+      workDomain: flags.get('--work-domain'),
       topology: flags.get('--topology'),
+      persona: flags.get('--persona'),
+      outcome: flags.get('--outcome'),
+      groupByVersion: flags.has('--group-by-version'),
+      limit: limitVal,
+      offset: offsetVal,
       maxBytes: asJson ? MAX_MODEL_OUTPUT_BYTES - 1 : MAX_MODEL_OUTPUT_BYTES,
     });
+    const fmtCost = (v, pricedRuns) => (v === null || v === undefined ? 'unpriced' : `$${v}${pricedRuns !== undefined ? ` (n=${pricedRuns})` : ''}`);
     const lines = [
       `Model Performance Telemetry (${summary.totalRuns} run(s), ${summary.modelsTracked} model(s), backend=${summary.backend}):`,
       ...(summary.byModel.length === 0
         ? ['  (no model runs recorded yet)']
         : summary.byModel.map(
-            (m) => `  - ${m.modelId}@${m.modelVersion} (${m.tier}): runs=${m.runs}, pass=${m.successRate}%, score=${m.avgScore}%, retries=${m.avgRetries}, avgLatency=${m.avgWallClockMs}ms, avgCost=$${m.avgCostUsd}`
+            (m) => `  - ${m.modelId}@${m.modelVersion} (${m.tier}${m.modelFallback ? ', fallback' : ''}): runs=${m.runs}, pass=${m.successRate}%, timeout=${m.timeoutRate}%, score=${m.avgScore}%, retries=${m.avgRetries}, avgLatency=${m.avgWallClockMs}ms, avgCost=${fmtCost(m.avgCostUsd, m.pricedRuns)}`
           )),
+      ...(Array.isArray(summary.byWorkDomain) && summary.byWorkDomain.length > 0
+        ? [
+            '  By Work Domain:',
+            ...summary.byWorkDomain.map(
+              (d) => `    · ${d.workDomain}: runs=${d.runs}, pass=${d.successRate}%, best=${d.bestModel ? `${d.bestModel} (pass=${d.bestSuccessRate}%, score=${d.bestAvgScore}%)` : 'none'}`
+            ),
+          ]
+        : []),
+      ...(Array.isArray(summary.byTaskType) && summary.byTaskType.length > 0
+        ? [
+            '  By Task Type:',
+            ...summary.byTaskType.map(
+              (t) => `    · ${t.taskType}: runs=${t.runs}, pass=${t.successRate}%, best=${t.bestModel ? `${t.bestModel} (${t.bestTopology}, pass=${t.bestSuccessRate}%)` : 'none'}`
+            ),
+          ]
+        : []),
       ...(summary.matrix.length > 0
         ? [
             '  By Task & Topology:',
             ...summary.matrix.map(
-              (x) => `    · ${x.modelId} | ${x.taskType} | ${x.topology}/${x.promptWeight}: runs=${x.runs}, score=${x.avgScore}%, pass=${x.successRate}%, retries=${x.avgRetries}, latency=${x.avgWallClockMs}ms, cost=$${x.avgCostUsd}`
+              (x) => `    · ${x.modelId} | ${x.taskType} | ${x.topology}/${x.promptWeight}: runs=${x.runs}, score=${x.avgScore}%, pass=${x.successRate}%, timeout=${x.timeoutRate}%, retries=${x.avgRetries}, latency=${x.avgWallClockMs}ms, cost=${fmtCost(x.avgCostUsd)}`
             ),
           ]
+        : []),
+      ...(summary.truncated && summary.omittedCount > 0
+        ? [`  ... (+${summary.omittedCount} omitted; use \`crew-flashmob models export --out <path>\` for full dataset)`]
         : []),
     ];
     return {

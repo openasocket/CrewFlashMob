@@ -719,3 +719,68 @@ test('4. wave next --json enforces strict <= 8192 (and <= 2048) UTF-8 byte cap e
     assert.equal(tight.truncated, true);
   });
 });
+
+test('5. operational polish: unseeded wave next returns dispatch_workers, wave --help exits 0, and verify-diff excludes .crew/flashmob/<slug>/{plan.json,cursors.json}', () => {
+  withTempDir((tmpDir) => {
+    const plan = makeTwoSlicePlan('unseeded-wave');
+    const planRel = '.crew/flashmob/unseeded-wave/plan.json';
+    const boardRel = '.crew/flashmob/unseeded-wave/board.md';
+    fs.mkdirSync(path.join(tmpDir, '.crew/flashmob/unseeded-wave'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, planRel), JSON.stringify(plan), 'utf8');
+
+    // 5a. board.md not yet created on disk + valid plan -> dispatch_workers (exitCode 0)
+    const unseededCli = runCli(
+      ['wave', 'next', '--file', boardRel, '--plan', planRel, '--cwd', tmpDir, '--json'],
+      { env: { HOME: tmpDir } }
+    );
+    assert.equal(unseededCli.ok, true);
+    assert.equal(unseededCli.exitCode, 0);
+    const unseededVerdict = JSON.parse(unseededCli.stdout);
+    assert.equal(unseededVerdict.state, 'dispatch_workers');
+    assert.equal(unseededVerdict.postCount, 0);
+    assert.equal(unseededVerdict.gates.disjointOwnership, true);
+    assert.equal(unseededVerdict.gates.idempotentBoard, true);
+    assert.deepEqual(unseededVerdict.missingWorkers, ['auth-slice', 'ui-slice']);
+
+    // Without plan, missing board still returns board_error (BoardNotFound)
+    const noPlanMissing = computeWaveNextAction({ boardPath: boardRel, cwd: tmpDir });
+    assert.equal(noPlanMissing.state, 'board_error');
+    assert.equal(noPlanMissing.boardError.code, 'BoardNotFound');
+
+    // 5b. wave --help / wave ingest-output --help / wave next --help succeed cleanly
+    for (const helpArgs of [
+      ['wave', '--help'],
+      ['wave', 'ingest-output', '--help'],
+      ['wave', 'next', '--help'],
+    ]) {
+      const h = runCli(helpArgs, { env: { HOME: tmpDir } });
+      assert.equal(h.ok, true);
+      assert.equal(h.exitCode, 0);
+      assert.match(h.stdout, /wave ingest-output/);
+      assert.match(h.stdout, /wave next/);
+    }
+
+    // 5c. auditSliceChanges excludes .crew/flashmob/<slug>/{board.md,plan.json,cursors.json} while catching stray files
+    const { auditSliceChanges } = require('../lib/slice-audit');
+    const cleanAudit = auditSliceChanges({
+      plan,
+      handle: 'all',
+      changedPaths: [
+        'src/auth/guard.js',
+        '.crew/flashmob/unseeded-wave/board.md',
+        '.crew/flashmob/unseeded-wave/plan.json',
+        '.crew/flashmob/unseeded-wave/cursors.json',
+      ],
+    });
+    assert.equal(cleanAudit.ok, true);
+    assert.equal(cleanAudit.violationCount, 0);
+
+    const strayAudit = auditSliceChanges({
+      plan,
+      handle: 'all',
+      changedPaths: ['src/auth/guard.js', '.crew/flashmob/unseeded-wave/notes.md'],
+    });
+    assert.equal(strayAudit.ok, false);
+    assert.equal(strayAudit.violationCount, 1);
+  });
+});
