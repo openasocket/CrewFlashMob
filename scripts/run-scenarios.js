@@ -554,6 +554,7 @@ async function runLiveE2eScenario({
   timeoutSec = DEFAULT_TIMEOUT_MS / 1000,
   model = null,
   effort = null,
+  team = null,
   env = process.env,
   streamOutput = false,
   watch = false,
@@ -624,6 +625,7 @@ async function runLiveE2eScenario({
 
   let execution;
   try {
+    const hasWritableWorker = planned.members.some((m) => m && m.kind === 'worker' && m.writes);
     execution = await invokeLocalHarness({
       harnessId: harness.id,
       binaryPath: harness.binaryPath,
@@ -633,6 +635,9 @@ async function runLiveE2eScenario({
       timeoutMs: timeoutSec * 1000,
       model,
       effort,
+      team,
+      activePersonas: team ? undefined : planned.activePersonas,
+      writes: hasWritableWorker,
       env,
       streamTo: streamOutput && !watch ? io.stdout : null,
     });
@@ -786,6 +791,11 @@ function parseArgs(argv) {
     } else if (arg === '--effort') {
       opts.effort = validateSafeOptionString(requireValue(arg, i), '--effort', 32);
       i += 1;
+    } else if (arg === '--team') {
+      opts.team = validateSafeOptionString(requireValue(arg, i), '--team', 256);
+      i += 1;
+    } else if (arg.startsWith('--team=')) {
+      opts.team = validateSafeOptionString(arg.slice('--team='.length), '--team', 256);
     } else if (arg === '--timeout') {
       opts.timeoutSec = parseTimeoutSeconds(requireValue(arg, i));
       i += 1;
@@ -1130,6 +1140,7 @@ async function runCli(
             timeoutSec: opts.timeoutSec,
             model: opts.model,
             effort: opts.effort,
+            team: opts.team || null,
             env,
             streamOutput: opts.stream && !opts.json,
             watch: opts.watch && !opts.json,

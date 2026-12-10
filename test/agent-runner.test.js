@@ -340,3 +340,149 @@ process.stdout.write('completed work\\n');
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('HARNESS_ADAPTERS.claude isolates global plugins via --setting-sources "" + --strict-mcp-config, scopes --plugin-dir minimally, excludes TinFoil on writable slices, gates --mcp-config, and preserves --team', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-claude-scoped-'));
+  try {
+    const fakeHome = path.join(tmpDir, 'home');
+    const pluginCache = path.join(fakeHome, '.claude', 'plugins', 'cache');
+    const makeFakePlugin = (id, ver = '0.2.0') => {
+      const dir = path.join(pluginCache, id, id, ver);
+      fs.mkdirSync(path.join(dir, '.claude-plugin'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: id, version: ver }), 'utf8');
+      return dir;
+    };
+    const flashmobDir = makeFakePlugin('crew-flashmob', '0.6.0');
+    const neckbeardDir = makeFakePlugin('neckbeard', '0.4.2');
+    const edgelordDir = makeFakePlugin('edgelord', '0.2.2');
+    const hipsterDir = makeFakePlugin('hipster', '0.3.2');
+    const tinfoilDir = makeFakePlugin('tinfoil', '0.2.3');
+    // Populate extra unused global plugins to prove they are NEVER mounted eagerly
+    makeFakePlugin('storyteller', '0.2.2');
+    makeFakePlugin('cloutchaser', '0.2.2');
+    makeFakePlugin('dealmaker', '0.2.2');
+
+    const env = { HOME: fakeHome, USERPROFILE: fakeHome };
+    const getFlagValues = (args, flag) => {
+      const vals = [];
+      for (let i = 0; i < args.length; i += 1) {
+        if (args[i] === flag && i + 1 < args.length) vals.push(args[i + 1]);
+      }
+      return vals;
+    };
+
+    // 1. Default writable implementation slice: CrewFlashMob + NeckBeard ONLY, isolated global settings & strict MCP
+    const implInv = HARNESS_ADAPTERS.claude.buildInvocation({
+      prompt: 'Implement auth',
+      slicePersona: 'neckbeard',
+      writes: true,
+      hasWebUi: false,
+      mcpConfig: '/tmp/chrome-devtools.mcp.json',
+      env,
+    });
+    assert.deepEqual(getFlagValues(implInv.args, '--setting-sources'), ['']);
+    assert.ok(implInv.args.includes('--strict-mcp-config'));
+    assert.deepEqual(getFlagValues(implInv.args, '--plugin-dir'), [flashmobDir, neckbeardDir]);
+    assert.deepEqual(getFlagValues(implInv.args, '--mcp-config'), [], 'non-UI slice must not attach --mcp-config');
+    assert.deepEqual(implInv.activePersonas, ['flashmob', 'neckbeard']);
+
+    // 2. TinFoil is NEVER mounted on writable slices (even if listed in activePersonas, team: all, or explicit pluginDirs)
+    const writableWithTinfoil = HARNESS_ADAPTERS.claude.buildInvocation({
+      prompt: 'Edit code',
+      activePersonas: ['neckbeard', 'tinfoil'],
+      writes: true,
+      env,
+    });
+    assert.deepEqual(writableWithTinfoil.activePersonas, ['flashmob', 'neckbeard']);
+    assert.equal(getFlagValues(writableWithTinfoil.args, '--plugin-dir').includes(tinfoilDir), false);
+
+    const explicitDirsWithTinfoil = HARNESS_ADAPTERS.claude.buildInvocation({
+      prompt: 'Edit code',
+      pluginDirs: [flashmobDir, neckbeardDir, tinfoilDir],
+      writes: true,
+    });
+    assert.deepEqual(getFlagValues(explicitDirsWithTinfoil.args, '--plugin-dir'), [flashmobDir, neckbeardDir]);
+
+    // 3. Read-only audit slice explicitly requesting TinFoil DOES mount TinFoil
+    const roTinfoil = HARNESS_ADAPTERS.claude.buildInvocation({
+      prompt: 'Read-only AppSec audit',
+      slicePersona: 'tinfoil',
+      writes: false,
+      env,
+    });
+    assert.deepEqual(roTinfoil.activePersonas, ['flashmob', 'tinfoil']);
+    assert.deepEqual(getFlagValues(roTinfoil.args, '--plugin-dir'), [flashmobDir, tinfoilDir]);
+
+    // 4. UI task with Hipster + hasWebUi: true attaches --mcp-config; hasWebUi: false excludes Hipster and MCP
+    const uiHipster = HARNESS_ADAPTERS.claude.buildInvocation({
+      prompt: 'Verify dashboard UI',
+      slicePersona: 'hipster',
+      writes: true,
+      hasWebUi: true,
+      mcpConfig: '/tmp/chrome-devtools.mcp.json',
+      env,
+    });
+    assert.deepEqual(uiHipster.activePersonas, ['flashmob', 'hipster']);
+    assert.deepEqual(getFlagValues(uiHipster.args, '--plugin-dir'), [flashmobDir, hipsterDir]);
+    assert.deepEqual(getFlagValues(uiHipster.args, '--mcp-config'), ['/tmp/chrome-devtools.mcp.json']);
+
+    const nonUiHipster = HARNESS_ADAPTERS.claude.buildInvocation({
+      prompt: 'Backend task',
+      activePersonas: ['neckbeard', 'hipster'],
+      writes: true,
+      hasWebUi: false,
+      mcpConfig: '/tmp/chrome-devtools.mcp.json',
+      env,
+    });
+    assert.deepEqual(nonUiHipster.activePersonas, ['flashmob', 'neckbeard']);
+    assert.deepEqual(getFlagValues(nonUiHipster.args, '--mcp-config'), []);
+
+    // 5. Explicit --team override preserves wider caller roster (still excluding TinFoil on writable sessions)
+    const teamInv = HARNESS_ADAPTERS.claude.buildInvocation({
+      prompt: 'Cross-functional sprint',
+      team: 'neckbeard,edgelord,hipster,tinfoil',
+      writes: true,
+      hasWebUi: false,
+      env,
+    });
+    assert.deepEqual(teamInv.activePersonas, ['flashmob', 'neckbeard', 'edgelord', 'hipster']);
+    assert.deepEqual(getFlagValues(teamInv.args, '--plugin-dir'), [flashmobDir, neckbeardDir, edgelordDir, hipsterDir]);
+
+    // 6. single-freehand topology mounts 0 plugins
+    const freehandInv = HARNESS_ADAPTERS.claude.buildInvocation({
+      prompt: 'Freehand baseline',
+      topology: 'single-freehand',
+      env,
+    });
+    assert.deepEqual(freehandInv.activePersonas, []);
+    assert.deepEqual(getFlagValues(freehandInv.args, '--plugin-dir'), []);
+
+    // 7. invokeLocalHarness forwards exact scoped argv to spawned claude process
+    const sandboxDir = path.join(tmpDir, 'sandbox');
+    const artifactsDir = path.join(tmpDir, 'artifacts');
+    fs.mkdirSync(sandboxDir, { recursive: true });
+    const argvEchoScript = path.join(tmpDir, 'claude-echo');
+    writeExecutableScript(
+      argvEchoScript,
+      `#!${process.execPath}\nconsole.log(JSON.stringify(process.argv.slice(2)));\n`
+    );
+    const runRes = await invokeLocalHarness({
+      harnessId: 'claude',
+      binaryPath: argvEchoScript,
+      prompt: 'Stage 3 check',
+      cwd: sandboxDir,
+      artifactsDir,
+      slicePersona: 'edgelord',
+      writes: false,
+      env,
+    });
+    assert.equal(runRes.exitCode, 0);
+    assert.deepEqual(runRes.activePersonas, ['flashmob', 'edgelord']);
+    assert.deepEqual(runRes.pluginDirs, [flashmobDir, edgelordDir]);
+    assert.deepEqual(getFlagValues(runRes.args, '--setting-sources'), ['']);
+    assert.ok(runRes.args.includes('--strict-mcp-config'));
+    assert.deepEqual(getFlagValues(runRes.args, '--plugin-dir'), [flashmobDir, edgelordDir]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
