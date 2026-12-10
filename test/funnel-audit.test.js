@@ -729,9 +729,11 @@ test('Stage 2 planStage2SpecialistWaves scores Stage 1 dossiers/anomalies/assump
       Buffer.byteLength(cliS1Capped.stdout, 'utf8') <= MAX_FUNNEL_OUTPUT_BYTES,
       `expected funnel plan --stage 1 --json <= ${MAX_FUNNEL_OUTPUT_BYTES} B, got ${Buffer.byteLength(cliS1Capped.stdout, 'utf8')} B`
     );
-    assert.ok(fs.existsSync(path.join(tmp, '.crew/flashmob/p-s2-large-s1-w1/plan.json')));
-    assert.ok(cliS1Capped.data.waves[0].members[0].briefPath);
-    assert.ok(fs.existsSync(path.join(tmp, cliS1Capped.data.waves[0].members[0].briefPath)));
+    const s1PlanDisk = fs.readFileSync(path.join(tmp, '.crew/flashmob/p-s2-large-s1-w1/plan.json'), 'utf8');
+    assert.equal(s1PlanDisk.includes(os.homedir()), false, 'persisted plan.json must never leak local home path');
+    assert.ok(cliS1Capped.data.waves[0].members[0].briefPath.endsWith('.txt'));
+    const s1BriefDisk = fs.readFileSync(path.join(tmp, cliS1Capped.data.waves[0].members[0].briefPath), 'utf8');
+    assert.equal(s1BriefDisk.includes(os.homedir()), false, 'persisted brief.txt must never leak local home path');
 
     const cliS2Capped = runCli(
       ['funnel', 'plan', '--stage', '2', '--name', 'p-s2-large', '--write-artifacts', '--cwd', tmp, '--json'],
@@ -742,9 +744,11 @@ test('Stage 2 planStage2SpecialistWaves scores Stage 1 dossiers/anomalies/assump
       Buffer.byteLength(cliS2Capped.stdout, 'utf8') <= MAX_FUNNEL_OUTPUT_BYTES,
       `expected funnel plan --stage 2 --json <= ${MAX_FUNNEL_OUTPUT_BYTES} B, got ${Buffer.byteLength(cliS2Capped.stdout, 'utf8')} B`
     );
-    assert.ok(fs.existsSync(path.join(tmp, '.crew/flashmob/p-s2-large-s2-w1/plan.json')));
-    assert.ok(cliS2Capped.data.waves[0].members[0].briefPath);
-    assert.ok(fs.existsSync(path.join(tmp, cliS2Capped.data.waves[0].members[0].briefPath)));
+    const s2PlanDisk = fs.readFileSync(path.join(tmp, '.crew/flashmob/p-s2-large-s2-w1/plan.json'), 'utf8');
+    assert.equal(s2PlanDisk.includes(os.homedir()), false, 'persisted stage2 plan.json must never leak local home path');
+    assert.ok(cliS2Capped.data.waves[0].members[0].briefPath.endsWith('.txt'));
+    const s2BriefDisk = fs.readFileSync(path.join(tmp, cliS2Capped.data.waves[0].members[0].briefPath), 'utf8');
+    assert.equal(s2BriefDisk.includes(os.homedir()), false, 'persisted stage2 brief.txt must never leak local home path');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
