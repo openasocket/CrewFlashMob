@@ -749,6 +749,105 @@ test('Stage 2 planStage2SpecialistWaves scores Stage 1 dossiers/anomalies/assump
     assert.ok(cliS2Capped.data.waves[0].members[0].briefPath.endsWith('.txt'));
     const s2BriefDisk = fs.readFileSync(path.join(tmp, cliS2Capped.data.waves[0].members[0].briefPath), 'utf8');
     assert.equal(s2BriefDisk.includes(os.homedir()), false, 'persisted stage2 brief.txt must never leak local home path');
+    assert.equal(/\/(?:Users|home)\/[A-Za-z0-9._-]+\//.test(s2BriefDisk), false, 'persisted brief.txt must scrub /Users/<user>/ even under sandboxed HOME override');
+    assert.equal(s2BriefDisk.includes('such as src/runner/exec.js:3'), false, 'stage2 format template must not embed dummy .js file paths');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('funnel report emits Machine-Readable Audit Ledger with normalized single-file FINDING locations, standalone FP clearances, and numeric COVERAGE intervals', () => {
+  const tmp = makeTempDir('cfm-funnel-ledger-');
+  try {
+    buildMultiSubsystemFixture(tmp);
+    const stage0 = runStage0Index(tmp);
+
+    const s1BoardPath = path.join(tmp, '.crew/flashmob/ledger-s1-w1/board.md');
+    fs.mkdirSync(path.dirname(s1BoardPath), { recursive: true });
+    let s1Board = appendBoardPost('', 'ledger-s1-w1', 1, 'coordinator', 'all', 'Roster: @r1 reader');
+    let p = 2;
+    for (const sub of stage0.subsystems) {
+      const cov = sub.files.map((f) => `COVERAGE | file=${f.relPath} | lines=all | mode=full`).join('\n');
+      s1Board = appendBoardPost(
+        s1Board,
+        'ledger-s1-w1',
+        p,
+        `r${p}`,
+        'coordinator',
+        `DOSSIER | subsystem=${sub.id} | summary=${sub.label}\n${cov}`
+      );
+      p += 1;
+    }
+    fs.writeFileSync(s1BoardPath, s1Board, 'utf8');
+    ingestStage1Boards(tmp, 'ledger', [s1BoardPath], stage0);
+
+    const s2BoardPath = path.join(tmp, '.crew/flashmob/ledger-s2-w1/board.md');
+    fs.mkdirSync(path.dirname(s2BoardPath), { recursive: true });
+    let s2Board = appendBoardPost('', 'ledger-s2-w1', 1, 'coordinator', 'all', 'Roster: @tinfoil-investigator worker');
+    s2Board = appendBoardPost(
+      s2Board,
+      'ledger-s2-w1',
+      2,
+      'tinfoil-investigator',
+      'coordinator',
+      'FINDING | severity=critical | bucket=security | title=Cross-subsystem IPC RCE chain | location=src/renderer/panel.js:2 -> src/runner/exec.js:3 | evidence=Unsanitized command reaches execSync'
+    );
+    fs.writeFileSync(s2BoardPath, s2Board, 'utf8');
+
+    const s3BoardPath = path.join(tmp, '.crew/flashmob/ledger-s3-w1/board.md');
+    fs.mkdirSync(path.dirname(s3BoardPath), { recursive: true });
+    let s3Board = appendBoardPost('', 'ledger-s3-w1', 1, 'coordinator', 'all', 'Roster: @adv-check-1 worker');
+    s3Board = appendBoardPost(
+      s3Board,
+      'ledger-s3-w1',
+      2,
+      'adv-check-1',
+      'coordinator',
+      [
+        'VERIFY_FINDING | id=V-001 | verdict=confirmed | location=src/renderer/panel.js:2 | evidence=Reachable end-to-end',
+        'VERIFY_FINDING | id=FP-001 | verdict=false_positive | location=src/ui/button.tsx:1 | evidence=Verified safe allowlisted React props',
+      ].join('\n')
+    );
+    fs.writeFileSync(s3BoardPath, s3Board, 'utf8');
+
+    const outReportPath = path.join(tmp, 'AUDIT_REPORT.md');
+    const cliRep = runCli(
+      [
+        'funnel',
+        'report',
+        '--name',
+        'ledger',
+        '--stage2-boards',
+        s2BoardPath,
+        '--stage3-boards',
+        s3BoardPath,
+        '--out',
+        outReportPath,
+        '--cwd',
+        tmp,
+        '--json',
+      ],
+      { cwd: tmp }
+    );
+    assert.equal(cliRep.ok, true);
+    const md = fs.readFileSync(outReportPath, 'utf8');
+    assert.ok(md.includes('## Machine-Readable Audit Ledger'));
+    assert.ok(
+      md.includes('location=src/renderer/panel.js:2 | summary=Cross-subsystem IPC RCE chain'),
+      'multi-file location must normalize to single primary file:line while preserving chain paths in summary'
+    );
+    assert.ok(
+      md.includes('chain paths: src/renderer/panel.js:2 -> src/runner/exec.js:3'),
+      'participating chain paths must be preserved inside summary/evidence'
+    );
+    assert.ok(
+      md.includes('VERIFY_FINDING | id=FP-001 | verdict=false_positive | location=src/ui/button.tsx:1'),
+      'standalone Stage 3 false_positive clearance must appear in AUDIT_REPORT.md'
+    );
+    assert.ok(
+      /COVERAGE \| file=src\/runner\/exec\.js \| lines=1-\d+/.test(md),
+      'COVERAGE lines=all must resolve to explicit numeric 1-N line intervals'
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
