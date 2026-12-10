@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -20,7 +21,9 @@ const {
   planStage3VerifierWave,
   parseVerifyFindingsFromBoards,
   aggregateFunnelReport,
+  planIncrementalPrReview,
   capStage0Output,
+  capPrPlanOutput,
 } = require('../lib/funnel-audit');
 const { runCli } = require('../bin/crew-flashmob');
 
@@ -850,5 +853,333 @@ test('funnel report emits Machine-Readable Audit Ledger with normalized single-f
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+function gitInDir(dir, args) {
+  return execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], {
+    cwd: dir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function initTestGitRepo(dir) {
+  gitInDir(dir, ['init']);
+  gitInDir(dir, ['config', 'user.email', 'test@crew.local']);
+  gitInDir(dir, ['config', 'user.name', 'Crew Test']);
+}
+
+test('funnel pr-plan skips >= 90% unchanged treeHash-cached subsystems on a 2-file PR, scopes Stage 2 strictly to mutated + 1-hop graph neighbors + affected chains, and preserves 100% COVERAGE', () => {
+  const tmp = makeTempDir('cfm-funnel-pr-plan-');
+  try {
+    initTestGitRepo(tmp);
+    const sinkCall = ['exec', 'Sync(cmd, { ', 'sh', 'ell: true })'].join('');
+
+    // Build a 20-subsystem repository so a 2-file PR across 2 subsystems yields 18/20 = 90.0% cache hits
+    for (let i = 1; i <= 20; i += 1) {
+      const id = String(i).padStart(2, '0');
+      let body = `function handle${id}(x) {\n  return x;\n}\nmodule.exports = { handle${id} };\n`;
+      if (i === 2) {
+        body = [
+          "const sub01 = require('../sub01/mod');",
+          'function onIngress(req, res) {',
+          '  app.post("/run", (r) => sub01.validateAndForward(r.body.cmd));',
+          '}',
+          'module.exports = { onIngress };',
+          '',
+        ].join('\n');
+      } else if (i === 1) {
+        body = [
+          "const sub03 = require('../sub03/mod');",
+          'function validateAndForward(cmd) {',
+          '  return sub03.executeRunner(String(cmd).trim());',
+          '}',
+          'module.exports = { validateAndForward };',
+          '',
+        ].join('\n');
+      } else if (i === 3) {
+        body = [
+          "const { execSync } = require('child_process');",
+          "const sub04 = require('../sub04/mod');",
+          'function executeRunner(cmd) {',
+          `  sub04.auditLog(cmd);`,
+          `  return ${sinkCall};`,
+          '}',
+          'module.exports = { executeRunner };',
+          '',
+        ].join('\n');
+      } else if (i === 10) {
+        body = [
+          "const sub11 = require('../sub11/mod');",
+          'function formatInvoice(total) {',
+          '  return sub11.currency(total);',
+          '}',
+          'module.exports = { formatInvoice };',
+          '',
+        ].join('\n');
+      } else if (i === 15) {
+        // Unrelated Source -> Sink chain (sub15 -> sub16) that MUST NOT be flagged by PR in sub01 + sub10
+        body = [
+          "const sub16 = require('../sub16/mod');",
+          'function otherRoute(app) {',
+          '  app.get("/other", (req) => sub16.otherSink(req.query.q));',
+          '}',
+          'module.exports = { otherRoute };',
+          '',
+        ].join('\n');
+      } else if (i === 16) {
+        body = [
+          "const { execSync } = require('child_process');",
+          'function otherSink(cmd) {',
+          `  return ${sinkCall};`,
+          '}',
+          'module.exports = { otherSink };',
+          '',
+        ].join('\n');
+      }
+      writeRel(tmp, `src/sub${id}/mod.js`, body);
+    }
+
+    // Explicit .crew/graph.json encoding 1-hop & 2-hop topology
+    const graphNodes = [];
+    for (let i = 1; i <= 20; i += 1) {
+      const id = String(i).padStart(2, '0');
+      graphNodes.push({ id: `src/sub${id}/mod.js`, file: `src/sub${id}/mod.js` });
+    }
+    writeRel(
+      tmp,
+      '.crew/graph.json',
+      JSON.stringify({
+        schema: 'crew.graph.v1',
+        nodes: graphNodes,
+        edges: [
+          { from: 'src/sub02/mod.js', to: 'src/sub01/mod.js', relation: 'imports' },
+          { from: 'src/sub01/mod.js', to: 'src/sub03/mod.js', relation: 'imports' },
+          { from: 'src/sub03/mod.js', to: 'src/sub04/mod.js', relation: 'imports' },
+          { from: 'src/sub10/mod.js', to: 'src/sub11/mod.js', relation: 'imports' },
+          { from: 'src/sub15/mod.js', to: 'src/sub16/mod.js', relation: 'imports' },
+        ],
+      })
+    );
+
+    gitInDir(tmp, ['add', '.']);
+    gitInDir(tmp, ['commit', '-m', 'base commit across 20 subsystems']);
+
+    // Warm Stage 1 treeHash dossier cache for all 20 baseline subsystems
+    const baseStage0 = runStage0Index(tmp);
+    assert.equal(baseStage0.subsystemCount, 20);
+    const s1BaseBoardPath = path.join(tmp, '.crew/flashmob/pr-audit-base-s1/board.md');
+    fs.mkdirSync(path.dirname(s1BaseBoardPath), { recursive: true });
+    let s1BaseBoard = appendBoardPost('', 'pr-audit-base-s1', 1, 'coordinator', 'all', 'Roster: @r1 reader');
+    let postIdx = 2;
+    for (const sub of baseStage0.subsystems) {
+      const cov = sub.files.map((f) => `COVERAGE | file=${f.relPath} | lines=1-${f.lines} | mode=full`).join('\n');
+      s1BaseBoard = appendBoardPost(
+        s1BaseBoard,
+        'pr-audit-base-s1',
+        postIdx,
+        `r${postIdx}`,
+        'coordinator',
+        `DOSSIER | subsystem=${sub.id} | summary=Baseline ${sub.label}\n${cov}`
+      );
+      postIdx += 1;
+    }
+    fs.writeFileSync(s1BaseBoardPath, s1BaseBoard, 'utf8');
+    const seeded = ingestStage1Boards(tmp, 'pr-audit', [s1BaseBoardPath], baseStage0);
+    assert.equal(seeded.totalDossiers, 20);
+
+    // Land a 2-file PR commit touching ONLY src/sub01/mod.js and src/sub10/mod.js
+    writeRel(
+      tmp,
+      'src/sub01/mod.js',
+      [
+        "const sub03 = require('../sub03/mod');",
+        'function validateAndForward(cmd) {',
+        '  // PR regression: removed sanitization guard',
+        '  return sub03.executeRunner(cmd);',
+        '}',
+        'module.exports = { validateAndForward };',
+        '',
+      ].join('\n')
+    );
+    writeRel(
+      tmp,
+      'src/sub10/mod.js',
+      [
+        "const sub11 = require('../sub11/mod');",
+        'function formatInvoice(total) {',
+        '  return sub11.currency(Number(total) || 0);',
+        '}',
+        'module.exports = { formatInvoice };',
+        '',
+      ].join('\n')
+    );
+    gitInDir(tmp, ['add', 'src/sub01/mod.js', 'src/sub10/mod.js']);
+    gitInDir(tmp, ['commit', '-m', 'PR touching 2 files across 2 of 20 subsystems']);
+
+    const prPlan = planIncrementalPrReview(tmp, {
+      baseRef: 'HEAD~1',
+      name: 'pr-audit',
+      host: 'claude',
+      personas: ['tinfoil', 'edgelord'],
+      writeArtifacts: true,
+    });
+
+    // 1. >= 90% cache hits (18/20 = 90.0%) and 0 Stage 1 slices for unchanged cache hits
+    assert.equal(prPlan.prScope.changedFileCount, 2);
+    assert.deepEqual(prPlan.prScope.changedFiles, ['src/sub01/mod.js', 'src/sub10/mod.js']);
+    assert.equal(prPlan.cacheSummary.totalSubsystems, 20);
+    assert.equal(prPlan.cacheSummary.cacheHitCount, 18);
+    assert.equal(prPlan.cacheSummary.cacheMissCount, 2);
+    assert.ok(
+      prPlan.cacheSummary.cacheHitRatePct >= 90,
+      `expected >= 90% cache hit rate on 2-file PR, got ${prPlan.cacheSummary.cacheHitRatePct}%`
+    );
+    assert.equal(prPlan.stage1.totalSlices, 2, 'Stage 1 must schedule ONLY the 2 mutated subsystems');
+    const scheduledStage1Subs = prPlan.stage1.waves.flatMap((w) => w.subsystems).sort();
+    assert.deepEqual(scheduledStage1Subs, ['src-sub01', 'src-sub10']);
+
+    // 2. Stage 2 scoped strictly to mutated + 1-hop graph neighbors (2-hop src-sub04 & unrelated sub15/sub16 excluded!)
+    assert.deepEqual(prPlan.prScope.mutatedSubsystems, ['src-sub01', 'src-sub10']);
+    assert.deepEqual(prPlan.prScope.neighborSubsystems, ['src-sub02', 'src-sub03', 'src-sub11']);
+    assert.deepEqual(prPlan.prScope.impactedSubsystems, [
+      'src-sub01',
+      'src-sub02',
+      'src-sub03',
+      'src-sub10',
+      'src-sub11',
+    ]);
+    assert.deepEqual(prPlan.stage2.scopedSubsystems, prPlan.prScope.impactedSubsystems);
+    assert.equal(prPlan.prScope.impactedSubsystems.includes('src-sub04'), false, '2-hop neighbor must not be flagged');
+    assert.equal(prPlan.prScope.impactedSubsystems.includes('src-sub15'), false, 'unrelated subsystem must not be flagged');
+
+    // Affected Source->Sink chains include ONLY sub02->sub01->sub03, excluding unrelated sub15->sub16
+    assert.equal(prPlan.prScope.affectedChainCount, 1);
+    assert.ok(prPlan.prScope.affectedChains[0].path.includes('src/sub01/mod.js'));
+    assert.equal(
+      prPlan.prScope.affectedChains.some((c) => c.path.includes('src/sub15/mod.js')),
+      false,
+      'unrelated Source->Sink chain must be excluded from PR blast radius'
+    );
+
+    // 3. CLI JSON output cap (<= 8192 bytes) + 100% verifiable COVERAGE preservation after fresh PR reads
+    const cliRes = runCli(
+      ['funnel', 'pr-plan', '--base', 'HEAD~1', '--name', 'pr-audit', '--personas', 'tinfoil,edgelord', '--cwd', tmp, '--json'],
+      { cwd: tmp }
+    );
+    assert.equal(cliRes.ok, true);
+    assert.ok(Buffer.byteLength(cliRes.stdout, 'utf8') <= MAX_FUNNEL_OUTPUT_BYTES);
+    const cliData = JSON.parse(cliRes.stdout);
+    assert.equal(cliData.cacheSummary.cacheHitRatePct, 90);
+    assert.equal(cliData.coveragePlan.projectedByteCoveragePct, 100);
+
+    // Post fresh PR reads for ONLY the 2 mutated subsystems and aggregate -> 100% repo COVERAGE!
+    const prS1Board = path.join(tmp, '.crew/flashmob/pr-audit-s1-w1/board.md');
+    fs.mkdirSync(path.dirname(prS1Board), { recursive: true });
+    let b1 = appendBoardPost('', 'pr-audit-s1-w1', 1, 'coordinator', 'all', 'Roster: @pr1 reader @pr2 reader');
+    b1 = appendBoardPost(
+      b1,
+      'pr-audit-s1-w1',
+      2,
+      'pr1',
+      'coordinator',
+      'DOSSIER | subsystem=src-sub01 | summary=Updated validator\nCOVERAGE | file=src/sub01/mod.js | lines=all | mode=full'
+    );
+    b1 = appendBoardPost(
+      b1,
+      'pr-audit-s1-w1',
+      3,
+      'pr2',
+      'coordinator',
+      'DOSSIER | subsystem=src-sub10 | summary=Updated invoice\nCOVERAGE | file=src/sub10/mod.js | lines=all | mode=full'
+    );
+    fs.writeFileSync(prS1Board, b1, 'utf8');
+    ingestStage1Boards(tmp, 'pr-audit', [prS1Board], runStage0Index(tmp));
+
+    const prS2Board = path.join(tmp, '.crew/flashmob/pr-audit-s2-w1/board.md');
+    fs.mkdirSync(path.dirname(prS2Board), { recursive: true });
+    let b2 = appendBoardPost('', 'pr-audit-s2-w1', 1, 'coordinator', 'all', 'Roster: @tinfoil-investigator worker');
+    b2 = appendBoardPost(
+      b2,
+      'pr-audit-s2-w1',
+      2,
+      'tinfoil-investigator',
+      'coordinator',
+      'FINDING | severity=critical | bucket=security | title=PR command injection regression | location=src/sub01/mod.js:4 | evidence=Removed sanitization along src/sub02/mod.js -> src/sub01/mod.js -> src/sub03/mod.js'
+    );
+    fs.writeFileSync(prS2Board, b2, 'utf8');
+
+    const finalReport = aggregateFunnelReport({
+      cwd: tmp,
+      name: 'pr-audit',
+      stage2Boards: [prS2Board],
+    });
+    assert.equal(finalReport.coverage.fileCoveragePct, 100, '18 cached dossiers + 2 fresh PR reads must preserve 100% file coverage');
+    assert.equal(finalReport.coverage.byteCoveragePct, 100, '18 cached dossiers + 2 fresh PR reads must preserve 100% byte coverage');
+    assert.equal(finalReport.findings.length, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('funnel pr-plan rejects malicious --base flag injection, whitespace/control chars, and symlinks fail-closed', () => {
+  const tmp = makeTempDir('cfm-funnel-pr-redteam-');
+  const outside = makeTempDir('cfm-funnel-pr-outside-');
+  try {
+    initTestGitRepo(tmp);
+    writeRel(tmp, 'src/app/index.js', 'module.exports = { ok: true };\n');
+    gitInDir(tmp, ['add', '.']);
+    gitInDir(tmp, ['commit', '-m', 'initial']);
+
+    const hostileRefs = [
+      '--exec=touch /tmp/pwn',
+      '--upload-pack=evil',
+      '-oProxyCommand=evil',
+      '--output=/tmp/overwrite',
+      'HEAD --exec=evil',
+      'HEAD\t--exec=evil',
+      'HEAD\n--exec=evil',
+      'HEAD\0--exec=evil',
+      '',
+      '   ',
+      'nonexistent-ref-99999',
+    ];
+    for (const badRef of hostileRefs) {
+      assert.throws(
+        () => planIncrementalPrReview(tmp, { baseRef: badRef }),
+        /Invalid git base ref|Unable to resolve git base ref/,
+        `expected baseRef '${JSON.stringify(badRef)}' to be rejected fail-closed`
+      );
+    }
+
+    assert.throws(
+      () => runCli(['funnel', 'pr-plan', '--base=--exec=evil', '--cwd', tmp, '--json'], { cwd: tmp }),
+      /Invalid git base ref/
+    );
+    assert.throws(
+      () => runCli(['funnel', 'pr-plan', '--base', '--exec=evil', '--cwd', tmp, '--json'], { cwd: tmp }),
+      /Missing value for --base/
+    );
+
+    // Symlinked cwd and symlinked dossier cache fail closed
+    const symCwd = path.join(outside, 'sym-repo');
+    fs.symlinkSync(tmp, symCwd);
+    assert.throws(
+      () => planIncrementalPrReview(symCwd, { baseRef: 'HEAD' }),
+      /Refusing symlink/
+    );
+
+    const cacheDir = path.join(tmp, '.crew', 'audit', 'full-audit', 'dossiers');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const outsideJson = writeRel(outside, 'fake-cache.json', '{"dossiers":{}}');
+    fs.symlinkSync(outsideJson, path.join(cacheDir, 'index.json'));
+    assert.throws(
+      () => planIncrementalPrReview(tmp, { baseRef: 'HEAD', name: 'full-audit' }),
+      /Refusing symlink/
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
   }
 });
