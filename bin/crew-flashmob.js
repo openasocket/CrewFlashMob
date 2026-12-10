@@ -2209,6 +2209,11 @@ function runCli(argv, io = {}) {
         pluginDirs,
         env,
       });
+      const {
+        MAX_FUNNEL_OUTPUT_BYTES,
+        capFunnelPlanOutput,
+      } = loadFunnelAudit();
+      const cappedStage1 = capFunnelPlanOutput(stage1, Math.floor(MAX_FUNNEL_OUTPUT_BYTES * 0.6));
       const funnelPlan = {
         schemaVersion: 1,
         mode: 'funnel-3-stage-read-only-audit',
@@ -2229,16 +2234,17 @@ function runCli(argv, io = {}) {
           crossSubsystemEdgeCount: stage0.crossSubsystemEdges.length,
           sourceToSinkChainCount: stage0.directBypassSignals.sourceToSinkChains.length,
         },
-        stage1,
+        stage1: cappedStage1,
         stage2Preview: {
           tier: stage2Preview.tier,
+          feedMode: stage2Preview.feedMode,
           totalAgents: stage2Preview.totalAgents,
           waveCount: stage2Preview.waveCount,
           activePersonas: stage2Preview.activePersonas || [],
           pluginDirs: stage2Preview.pluginDirs || [],
           boardPaths: stage2Preview.boardPaths,
         },
-        waves: stage1.waves,
+        waves: cappedStage1.waves,
         boardPaths: stage1.boardPaths,
       };
       const human = [
@@ -2249,7 +2255,7 @@ function runCli(argv, io = {}) {
       ].join('\n');
       return {
         ok: true,
-        stdout: asJson ? `${JSON.stringify(funnelPlan, null, 2)}\n` : `${human}\n`,
+        stdout: asJson ? `${JSON.stringify(funnelPlan)}\n` : `${human}\n`,
         data: funnelPlan,
       };
     };
@@ -2365,7 +2371,7 @@ function runCli(argv, io = {}) {
     if (sub === 'plan') {
       const flags = parseCommandFlags(subArgs, {
         commandName: 'funnel plan',
-        booleans: ['--json', '--write-artifacts', '--no-write-artifacts', '--no-cache'],
+        booleans: ['--json', '--full-json', '--write-artifacts', '--no-write-artifacts', '--no-cache'],
         values: [
           '--stage',
           '--name',
@@ -2381,21 +2387,34 @@ function runCli(argv, io = {}) {
         ],
         numericValues: ['--max-subsystem-kb'],
       });
-      const asJson = flags.has('--json');
+      const fullJson = flags.has('--full-json');
+      const asJson = flags.has('--json') || fullJson;
       const stageRaw = (flags.get('--stage') || '1').trim().toLowerCase();
       if (!['1', '2', '3'].includes(stageRaw)) {
         throw new Error(`Invalid --stage "${stageRaw}": expected 1, 2, or 3`);
       }
       const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
       const {
+        MAX_FUNNEL_OUTPUT_BYTES,
         runStage0Index,
         loadDossierCache,
         planStage1SubsystemWaves,
         planStage2SpecialistWaves,
         planStage3VerifierWave,
+        capFunnelPlanOutput,
       } = loadFunnelAudit();
       const auditName = flags.get('--name') || 'full-audit';
       const maxSubsystemKb = flags.get('--max-subsystem-kb') ? Number(flags.get('--max-subsystem-kb')) : undefined;
+      const formatPlanOut = (rawPlan) => {
+        if (!asJson) {
+          return { ok: true, stdout: `${formatFunnelPlanHuman(rawPlan)}\n`, data: rawPlan };
+        }
+        if (fullJson) {
+          return { ok: true, stdout: `${JSON.stringify(rawPlan, null, 2)}\n`, data: rawPlan };
+        }
+        const capped = capFunnelPlanOutput(rawPlan, MAX_FUNNEL_OUTPUT_BYTES - 1);
+        return { ok: true, stdout: `${JSON.stringify(capped)}\n`, data: capped };
+      };
 
       if (stageRaw === '3') {
         const s2Boards = splitCsv(flags.get('--stage2-boards'));
@@ -2406,13 +2425,10 @@ function runCli(argv, io = {}) {
           name: auditName,
           host: flags.get('--host') || 'auto',
           cwd: resolvedCwd,
+          writeArtifacts: flags.has('--write-artifacts'),
           env,
         });
-        return {
-          ok: true,
-          stdout: asJson ? `${JSON.stringify(plan3, null, 2)}\n` : `${formatFunnelPlanHuman(plan3)}\n`,
-          data: plan3,
-        };
+        return formatPlanOut(plan3);
       }
 
       const stage0 = runStage0Index(resolvedCwd, {
@@ -2432,11 +2448,7 @@ function runCli(argv, io = {}) {
           writeArtifacts: flags.has('--write-artifacts'),
           env,
         });
-        return {
-          ok: true,
-          stdout: asJson ? `${JSON.stringify(plan1, null, 2)}\n` : `${formatFunnelPlanHuman(plan1)}\n`,
-          data: plan1,
-        };
+        return formatPlanOut(plan1);
       }
 
       const rawStage2FeedMode = flags.get('--feed-mode');
@@ -2461,11 +2473,7 @@ function runCli(argv, io = {}) {
             : undefined,
         env,
       });
-      return {
-        ok: true,
-        stdout: asJson ? `${JSON.stringify(plan2, null, 2)}\n` : `${formatFunnelPlanHuman(plan2)}\n`,
-        data: plan2,
-      };
+      return formatPlanOut(plan2);
     }
 
     if (sub === 'ingest') {

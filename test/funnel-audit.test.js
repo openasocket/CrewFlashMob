@@ -715,6 +715,36 @@ test('Stage 2 planStage2SpecialistWaves scores Stage 1 dossiers/anomalies/assump
     assert.equal(cliPull.ok, true);
     assert.equal(cliPull.data.feedMode, 'pull-only');
     assert.equal(cliPull.data.maxPerSpecialistFeedBytes, 0);
+
+    // 25+ subsystem repo: funnel plan --stage 1|2 --write-artifacts --json stays strictly <= 8192 bytes and persists plan.json + briefs/<handle>.md
+    for (let i = 11; i <= 26; i += 1) {
+      writeRel(tmp, `src/misc-${i}/helper.js`, `exports.fn${i} = () => ${i};\n`);
+    }
+    const cliS1Capped = runCli(
+      ['funnel', 'plan', '--stage', '1', '--name', 'p-s2-large', '--write-artifacts', '--cwd', tmp, '--json'],
+      { cwd: tmp }
+    );
+    assert.equal(cliS1Capped.ok, true);
+    assert.ok(
+      Buffer.byteLength(cliS1Capped.stdout, 'utf8') <= MAX_FUNNEL_OUTPUT_BYTES,
+      `expected funnel plan --stage 1 --json <= ${MAX_FUNNEL_OUTPUT_BYTES} B, got ${Buffer.byteLength(cliS1Capped.stdout, 'utf8')} B`
+    );
+    assert.ok(fs.existsSync(path.join(tmp, '.crew/flashmob/p-s2-large-s1-w1/plan.json')));
+    assert.ok(cliS1Capped.data.waves[0].members[0].briefPath);
+    assert.ok(fs.existsSync(path.join(tmp, cliS1Capped.data.waves[0].members[0].briefPath)));
+
+    const cliS2Capped = runCli(
+      ['funnel', 'plan', '--stage', '2', '--name', 'p-s2-large', '--write-artifacts', '--cwd', tmp, '--json'],
+      { cwd: tmp }
+    );
+    assert.equal(cliS2Capped.ok, true);
+    assert.ok(
+      Buffer.byteLength(cliS2Capped.stdout, 'utf8') <= MAX_FUNNEL_OUTPUT_BYTES,
+      `expected funnel plan --stage 2 --json <= ${MAX_FUNNEL_OUTPUT_BYTES} B, got ${Buffer.byteLength(cliS2Capped.stdout, 'utf8')} B`
+    );
+    assert.ok(fs.existsSync(path.join(tmp, '.crew/flashmob/p-s2-large-s2-w1/plan.json')));
+    assert.ok(cliS2Capped.data.waves[0].members[0].briefPath);
+    assert.ok(fs.existsSync(path.join(tmp, cliS2Capped.data.waves[0].members[0].briefPath)));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
