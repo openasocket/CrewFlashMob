@@ -2089,3 +2089,95 @@ test('planFullCrewAudit and CLI plan/audit-plan propagate resolved skillPath and
     assert.match(w.brief, /do NOT invoke the Skill tool/);
   }
 });
+
+test('planFlashmob emits minimal per-slice activePersonas & pluginDirs, excludes TinFoil on writable slices, and gates Hipster via hasWebUi', () => {
+  const pluginDirsMap = {
+    flashmob: '/opt/plugins/crew-flashmob/0.6.0',
+    rainmaker: '/opt/plugins/rainmaker/0.2.2',
+    neckbeard: '/opt/plugins/neckbeard/0.4.2',
+    edgelord: '/opt/plugins/edgelord/0.2.2',
+    hipster: '/opt/plugins/hipster/0.3.2',
+    tinfoil: '/opt/plugins/tinfoil/0.2.3',
+  };
+
+  // 1. Writable implementation + security review plan: coordinator mounts flashmob only, each slice mounts only its own persona
+  const implPlan = planFlashmob(
+    {
+      name: 'scoped-impl',
+      host: 'claude',
+      slices: [
+        makeSlice('auth-impl', 'implement', 'src/auth.js', true),
+        makeSlice('sec-check', 'audit', 'src/auth.js', false),
+      ],
+    },
+    { pluginDirs: pluginDirsMap, hasWebUi: false }
+  );
+  const monitor = implPlan.members.find((m) => m.kind === 'monitor');
+  const authWorker = implPlan.members.find((m) => m.handle === 'auth-impl');
+  const secWorker = implPlan.members.find((m) => m.handle === 'sec-check');
+  const reviewer = implPlan.members.find((m) => m.handle === 'neckbeard-reviewer');
+
+  assert.deepEqual(monitor.activePersonas, ['flashmob']);
+  assert.deepEqual(monitor.pluginDirs, [pluginDirsMap.flashmob]);
+  assert.deepEqual(authWorker.activePersonas, ['neckbeard']);
+  assert.deepEqual(authWorker.pluginDirs, [pluginDirsMap.neckbeard]);
+  assert.deepEqual(secWorker.activePersonas, ['edgelord']);
+  assert.deepEqual(secWorker.pluginDirs, [pluginDirsMap.edgelord]);
+  assert.deepEqual(reviewer.activePersonas, ['neckbeard']);
+  assert.deepEqual(reviewer.pluginDirs, [pluginDirsMap.neckbeard]);
+  assert.deepEqual(implPlan.activePersonas, ['flashmob', 'neckbeard', 'edgelord']);
+  assert.deepEqual(implPlan.pluginDirs, [pluginDirsMap.flashmob, pluginDirsMap.neckbeard, pluginDirsMap.edgelord]);
+
+  // 2. TinFoil is excluded from writable session slices & plan-level mounts when any slice writes,
+  //    while allowed on purely read-only appsec slices
+  const mixedWritable = planFlashmob(
+    {
+      name: 'mixed-tinfoil',
+      host: 'claude',
+      slices: [
+        makeSlice('core-edit', 'implement', 'src/core.js', true),
+        makeSlice('appsec-ro', 'appsec', 'src/core.js', false),
+        {
+          id: 'tinfoil-writer',
+          persona: { id: 'tinfoil-writer', name: 'TinFoil Patcher', basis: 'tinfoil', role: 'implement' },
+          summary: 'Attempt writable slice based on tinfoil',
+          owns: ['src/sec.js'],
+          writes: true,
+          doneWhen: 'done',
+        },
+      ],
+    },
+    { pluginDirs: pluginDirsMap }
+  );
+  const tfWriter = mixedWritable.members.find((m) => m.handle === 'tinfoil-writer');
+  const tfRo = mixedWritable.members.find((m) => m.handle === 'appsec-ro');
+  assert.deepEqual(tfWriter.activePersonas, [], 'writable slice must never mount tinfoil');
+  assert.deepEqual(tfWriter.pluginDirs, []);
+  assert.deepEqual(tfRo.activePersonas, ['tinfoil'], 'explicit read-only appsec slice retains tinfoil');
+  assert.equal(mixedWritable.activePersonas.includes('tinfoil'), false, 'plan with writable slices must exclude tinfoil');
+  assert.equal(mixedWritable.pluginDirs.includes(pluginDirsMap.tinfoil), false);
+
+  const pureReadOnlyTinfoil = planFlashmob(
+    {
+      name: 'ro-tinfoil',
+      host: 'claude',
+      slices: [makeSlice('appsec-ro', 'appsec', 'src/core.js', false)],
+    },
+    { pluginDirs: pluginDirsMap }
+  );
+  assert.deepEqual(pureReadOnlyTinfoil.activePersonas, ['flashmob', 'tinfoil']);
+  assert.deepEqual(pureReadOnlyTinfoil.pluginDirs, [pluginDirsMap.flashmob, pluginDirsMap.tinfoil]);
+
+  // 3. Coordinator includes rainmaker when cutline-gated via coordinatorPersonas or value lane; hasWebUi: false strips hipster
+  const gatedNonUi = planFlashmob(
+    {
+      name: 'cutline-non-ui',
+      host: 'claude',
+      slices: [makeSlice('ui-try', 'experience', 'src/cli.js', true)],
+    },
+    { pluginDirs: pluginDirsMap, coordinatorPersonas: ['flashmob', 'rainmaker'], hasWebUi: false }
+  );
+  assert.deepEqual(gatedNonUi.members.find((m) => m.kind === 'monitor').activePersonas, ['flashmob', 'rainmaker']);
+  assert.deepEqual(gatedNonUi.members.find((m) => m.handle === 'ui-try').activePersonas, []);
+  assert.equal(gatedNonUi.activePersonas.includes('hipster'), false);
+});

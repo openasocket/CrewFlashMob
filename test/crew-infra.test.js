@@ -26,6 +26,8 @@ const {
   capDoctorReport,
   runDoctor,
   resolvePersonaSkillPaths,
+  resolvePersonaPluginDirs,
+  buildClaudeStandbyDiscoveryBridgeBody,
   syncClaudeStandbyDiscoveryBridge,
 } = require('../lib/crew-infra');
 const {
@@ -1245,5 +1247,110 @@ test('7. resolvePersonaSkillPaths resolves Claude cache, direct plugin dirs, and
     assert.equal(profileResolved.neckbeard, neckbeardLatest);
     assert.equal(Object.prototype.hasOwnProperty.call(profileResolved, 'leafsym'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(profileResolved, 'ancsym'), false);
+  });
+});
+
+test('8. resolvePersonaPluginDirs and runDoctor audit Claude eager global plugin/agent/TinFoil loading safely without leaking home paths', () => {
+  withTempDir((tmpDir) => {
+    const fakeHome = path.join(tmpDir, 'alice-secret-home');
+    const claudeRoot = path.join(fakeHome, '.claude');
+    const cacheRoot = path.join(claudeRoot, 'plugins', 'cache');
+    const workspace = path.join(tmpDir, 'repo');
+    fs.mkdirSync(workspace, { recursive: true });
+
+    const makePlugin = (id, ver, agentNames = [], skillNames = []) => {
+      const dir = path.join(cacheRoot, id, id, ver);
+      fs.mkdirSync(path.join(dir, '.claude-plugin'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: id, version: ver }), 'utf8');
+      if (agentNames.length > 0) {
+        fs.mkdirSync(path.join(dir, 'agents'), { recursive: true });
+        for (const a of agentNames) {
+          fs.writeFileSync(path.join(dir, 'agents', `${a}.md`), `# ${a}\n`, 'utf8');
+        }
+      }
+      if (skillNames.length > 0) {
+        for (const s of skillNames) {
+          fs.mkdirSync(path.join(dir, 'skills', s), { recursive: true });
+          fs.writeFileSync(path.join(dir, 'skills', s, 'SKILL.md'), `---\nname: ${s}\ndisable-model-invocation: true\n---\n`, 'utf8');
+        }
+      }
+      return dir;
+    };
+
+    const flashmobDir = makePlugin('crew-flashmob', '0.6.0', [], ['crew', 'crew-flashmob']);
+    const neckbeardDir = makePlugin('neckbeard', '0.4.2', ['neckbeard', 'neckbeard-reviewer'], ['neckbeard', 'neckbeard-review']);
+    const tinfoilDir = makePlugin('tinfoil', '0.2.3', ['tinfoil-auditor'], ['tinfoil-audit', 'tinfoil-threat']);
+    const storytellerDir = makePlugin('storyteller', '0.2.2', ['storyteller'], ['storyteller']);
+
+    fs.mkdirSync(path.join(claudeRoot, 'plugins'), { recursive: true });
+    fs.writeFileSync(
+      path.join(claudeRoot, 'plugins', 'installed_plugins.json'),
+      JSON.stringify({
+        version: 2,
+        plugins: {
+          'crew-flashmob@crew-flashmob': [{ scope: 'user', installPath: flashmobDir, version: '0.6.0' }],
+          'neckbeard@neckbeard': [{ scope: 'user', installPath: neckbeardDir, version: '0.4.2' }],
+          'tinfoil@tinfoil': [{ scope: 'user', installPath: tinfoilDir, version: '0.2.3' }],
+          'storyteller@storyteller': [{ scope: 'user', installPath: storytellerDir, version: '0.2.2' }],
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(claudeRoot, 'settings.json'),
+      JSON.stringify({
+        enabledPlugins: {
+          'crew-flashmob@crew-flashmob': true,
+          'neckbeard@neckbeard': true,
+          'tinfoil@tinfoil': true,
+          'storyteller@storyteller': false,
+        },
+      }),
+      'utf8'
+    );
+
+    const env = { HOME: fakeHome, USERPROFILE: fakeHome, PATH: '' };
+
+    // 8a. resolvePersonaPluginDirs resolves requested plugins only and rejects symlinks
+    const resolved = resolvePersonaPluginDirs(env, 'claude', ['flashmob', 'neckbeard', 'tinfoil', 'missing-persona'], {
+      stopDir: tmpDir,
+    });
+    assert.equal(resolved.flashmob, flashmobDir);
+    assert.equal(resolved.neckbeard, neckbeardDir);
+    assert.equal(resolved.tinfoil, tinfoilDir);
+    assert.equal(Object.prototype.hasOwnProperty.call(resolved, 'missing-persona'), false);
+
+    // Symlinked plugin directory fails closed
+    const realTarget = path.join(tmpDir, 'outside-plugin');
+    fs.mkdirSync(path.join(realTarget, '.claude-plugin'), { recursive: true });
+    fs.writeFileSync(path.join(realTarget, '.claude-plugin', 'plugin.json'), '{"name":"sym"}', 'utf8');
+    const symPluginLink = path.join(claudeRoot, 'plugins', 'edgelord');
+    if (trySymlink(realTarget, symPluginLink, 'dir')) {
+      const symRes = resolvePersonaPluginDirs(env, 'claude', ['edgelord'], { stopDir: tmpDir });
+      assert.equal(Object.prototype.hasOwnProperty.call(symRes, 'edgelord'), false);
+    }
+
+    // 8b. runDoctor detects eager global Crew plugins (neckbeard + tinfoil enabled, storyteller disabled)
+    const doc = runDoctor({ cwd: workspace, env, includeDefaultDirs: false });
+    assert.equal(doc.ok, true, 'eager global plugin warnings must be severity=warn and keep ok=true');
+    assert.equal(doc.claudeStandby.installedCrewPlugins, 4);
+    assert.equal(doc.claudeStandby.eagerlyEnabledCrewPlugins, 2);
+    assert.equal(doc.claudeStandby.eagerAgentCount, 3);
+    assert.equal(doc.claudeStandby.eagerSkillCount, 4);
+    assert.deepEqual(doc.claudeStandby.globalReadOnlyFencePlugins, ['tinfoil']);
+    assert.equal(doc.claudeStandby.lazyScopingRecommended, true);
+
+    const eagerWarn = doc.warnings.find((w) => w.code === 'CLAUDE_EAGER_PLUGINS_ACTIVE');
+    const fenceWarn = doc.warnings.find((w) => w.code === 'CLAUDE_GLOBAL_READONLY_FENCE_ENABLED');
+    assert.ok(eagerWarn && eagerWarn.severity === 'warn');
+    assert.ok(fenceWarn && fenceWarn.severity === 'warn');
+    assert.equal(JSON.stringify(doc).includes('alice-secret-home'), false, 'doctor output must never leak home path');
+
+    // 8c. Claude standby bridge body documents lazy --plugin-dir scoping & stays <= 1 KiB
+    const bridge = buildClaudeStandbyDiscoveryBridgeBody();
+    assert.ok(Buffer.byteLength(bridge, 'utf8') <= 1024);
+    assert.match(bridge, /--setting-sources ""/);
+    assert.match(bridge, /--plugin-dir/);
+    assert.match(bridge, /tinfoil/i);
   });
 });

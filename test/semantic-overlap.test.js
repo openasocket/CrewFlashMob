@@ -6,8 +6,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { collectFlashmobRequestSkills, planFlashmob } = require('../lib/flashmob');
-const { resolvePersonaSkillPaths } = require('../lib/crew-infra');
+const {
+  collectFlashmobRequestPersonas,
+  collectFlashmobRequestSkills,
+  planFlashmob,
+} = require('../lib/flashmob');
+const { resolvePersonaSkillPaths, resolvePersonaPluginDirs } = require('../lib/crew-infra');
 const {
   SCHEMA_VERSION,
   MAX_SEMANTIC_OUTPUT_BYTES,
@@ -693,7 +697,12 @@ test('6. CLI integration: plan --json --semantic-check and semantic-check --json
       req.host,
       collectFlashmobRequestSkills(req)
     );
-    const expectedEnvPlan = planFlashmob(req, { skillPaths: envSkillPaths });
+    const envPluginDirs = resolvePersonaPluginDirs(
+      process.env,
+      req.host,
+      collectFlashmobRequestPersonas(req)
+    );
+    const expectedEnvPlan = planFlashmob(req, { skillPaths: envSkillPaths, pluginDirs: envPluginDirs });
 
     // 6a. `plan --json` without `--semantic-check` remains 100% parity-identical to planFlashmob
     const hermeticPlainRes = runCli(['plan', '--json', '--cwd', tmpDir], {

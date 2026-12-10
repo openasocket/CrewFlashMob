@@ -435,6 +435,18 @@ test('AGENTS.md and rules/AGENTS.md stay <= 24 KiB and rules/AGENTS.md matches A
     assertNoInlineDatasetBlobs(fs.readFileSync(full, 'utf8'), rel);
   }
 
+  const agentsMdBody = fs.readFileSync(agentsMdPath, 'utf8');
+  assert.match(
+    agentsMdBody,
+    /Lazy-Load \/ JIT Agent Stubs/i,
+    'AGENTS.md must enforce the hard rule to lazy-load / JIT agent stubs into context',
+  );
+  assert.match(
+    agentsMdBody,
+    /equal or better/i,
+    'AGENTS.md must require token-burn optimizations to preserve equal or better output quality/success',
+  );
+
   const actualRulesBuf = fs.readFileSync(rulesAgentsMdPath);
   const expectedRulesBuf = Buffer.from(`${buildAntigravityDiscoveryBridgeBody('skills')}\n`, 'utf8');
   assert.equal(
@@ -637,6 +649,8 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
     'doneWhen',
     'brief',
     'checks',
+    'activePersonas',
+    'pluginDirs',
   ];
 
   const plan = planFlashmob(req);
@@ -648,6 +662,8 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
     'hostRule',
     'gitTrailer',
     'provenanceBadge',
+    'activePersonas',
+    'pluginDirs',
     'members',
     'board',
   ]);
