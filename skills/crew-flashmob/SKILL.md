@@ -116,6 +116,9 @@ Workers finish the wave and stop. The board is how the next wave wakes the right
 
 When the verifier reports a problem, send that note to the owning worker only, let that worker post the fix, then run the verifier again. Then tell the user what landed and what is still open.
 
+Do not re-read or manually transcribe subagent outputs onto `board.md`: pipe each worker or verifier report directly to `crew-flashmob wave ingest-output --file .crew/flashmob/<name>/board.md --plan <plan.json> --from <handle> --json` (lock-safe, SHA-256 deduplicated).
+Compute each wave transition deterministically at `$0` LLM cost via `crew-flashmob wave next --file .crew/flashmob/<name>/board.md --plan <plan.json> --json` (`<= 2 KiB` state verdict and next action).
+
 ## On-Demand Tooling (<= 8 KiB JSON)
 
 Run only when needed (zero standby cost; no auto-installs):

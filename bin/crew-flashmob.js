@@ -36,6 +36,7 @@ const {
   OFFICIAL_HANDLES,
   VALID_HOSTS,
   FlashmobError,
+  collectFlashmobRequestPersonas,
   collectFlashmobRequestSkills,
   planFlashmob,
   parseBoard,
@@ -393,6 +394,14 @@ function loadBoardAudit() {
   return boardAuditMod;
 }
 
+let waveDriverMod = null;
+function loadWaveDriver() {
+  if (!waveDriverMod) {
+    waveDriverMod = require('../lib/wave-driver');
+  }
+  return waveDriverMod;
+}
+
 let crewInfraMod = null;
 function loadCrewInfra() {
   if (!crewInfraMod) {
@@ -729,6 +738,60 @@ function formatBoardAuditHuman(report) {
   return lines.join('\n');
 }
 
+function formatWaveNextHuman(report) {
+  const gates = report.gates || {};
+  const gateText = [
+    `disjointOwnership=${gates.disjointOwnership ? 'PASS' : 'FAIL'}`,
+    `verified1to4=${gates.verified1to4 ? 'PASS' : 'FAIL'}`,
+    `idempotentBoard=${gates.idempotentBoard ? 'PASS' : 'FAIL'}`,
+  ].join(', ');
+  const lines = [
+    `Wave State [${report.state}]: flashmob=${report.flashmob || '(unknown)'}, posts=${report.postCount ?? 0}, readyToLand=${Boolean(report.readyToLand)}`,
+    `  Gates: ${gateText}`,
+  ];
+  if (report.boardError) {
+    lines.push(`  Board Error [${report.boardError.code}]: ${report.boardError.message}`);
+  }
+  if (Array.isArray(report.missingWorkers) && report.missingWorkers.length > 0) {
+    lines.push(`  Missing Workers (${report.missingWorkers.length}): ${report.missingWorkers.map((h) => `@${h}`).join(', ')}`);
+  }
+  if (Array.isArray(report.readyForVerification) && report.readyForVerification.length > 0) {
+    lines.push(
+      `  Ready For Verification (${report.readyForVerification.length}): ${report.readyForVerification.map((h) => `@${h}`).join(', ')}`
+    );
+  }
+  if (Array.isArray(report.missingVerifiers) && report.missingVerifiers.length > 0) {
+    lines.push(
+      `  Missing Verifiers (${report.missingVerifiers.length}): ${report.missingVerifiers.map((h) => `@${h}`).join(', ')}`
+    );
+  }
+  if (Array.isArray(report.openPushbacks) && report.openPushbacks.length > 0) {
+    lines.push(`  Open Pushbacks (${report.openPushbacks.length}):`);
+    for (const p of report.openPushbacks) {
+      lines.push(`    - @${p.slice} <- @${p.verifier} (post #${p.postNumber}, round ${p.round})`);
+    }
+  }
+  if (Array.isArray(report.reviewRoundsExceeded) && report.reviewRoundsExceeded.length > 0) {
+    lines.push(`  Review Rounds Exceeded (${report.reviewRoundsExceeded.length}):`);
+    for (const r of report.reviewRoundsExceeded) {
+      lines.push(`    - @${r.slice} (verifier=@${r.verifier}): ${r.rounds} rounds > max ${r.maxReviewRounds}`);
+    }
+  }
+  if (report.recommendedAction && typeof report.recommendedAction === 'object') {
+    lines.push(`  Next Action [${report.recommendedAction.kind}]: ${report.recommendedAction.summary}`);
+    if (report.recommendedAction.command) {
+      lines.push(`  Command: ${report.recommendedAction.command}`);
+    }
+  }
+  if (report.recommendedGitTrailer && report.readyToLand) {
+    lines.push(`  Git Trailer: ${report.recommendedGitTrailer}`);
+  }
+  if (report.truncated && report.omittedCount > 0) {
+    lines.push(`  ... (+${report.omittedCount} entries omitted to stay within 2 KiB cap)`);
+  }
+  return lines.join('\n');
+}
+
 function formatTelemetryRecommendHuman(report) {
   const sizing = report.sliceSizing || {};
   const pairing = report.reviewerPairing || {};
@@ -774,6 +837,22 @@ function resolveSkillPathsForRequest(req, env) {
   return resolvePersonaSkillPaths(env, req.host, skills);
 }
 
+function resolvePluginDirsForRequest(req, env) {
+  if (
+    !req ||
+    typeof req !== 'object' ||
+    Array.isArray(req) ||
+    typeof req.host !== 'string' ||
+    !VALID_HOSTS.has(req.host)
+  ) {
+    return {};
+  }
+  const personas = collectFlashmobRequestPersonas(req);
+  if (personas.length === 0) return {};
+  const { resolvePersonaPluginDirs } = loadCrewInfra();
+  return resolvePersonaPluginDirs(env, req.host, personas);
+}
+
 function resolvePlanInput(parsed, env, sourceLabel = 'stdin') {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`Invalid input on ${sourceLabel}: expected a validated flashmob plan or FlashmobRequest object`);
@@ -790,7 +869,8 @@ function resolvePlanInput(parsed, env, sourceLabel = 'stdin') {
       req = { ...req, host: detected.host || 'crew' };
     }
     const skillPaths = resolveSkillPathsForRequest(req, env);
-    return planFlashmob(req, { skillPaths });
+    const pluginDirs = resolvePluginDirsForRequest(req, env);
+    return planFlashmob(req, { skillPaths, pluginDirs });
   }
   if (hasMembers) {
     if (!Array.isArray(parsed.members) || parsed.members.length === 0) {
@@ -958,6 +1038,10 @@ function formatUsage() {
     '                               Atomically append an idempotent post (reads stdin if --body omitted)',
     '  board audit --file <p> [--plan <p>] [--max-rounds <n>] [--cwd <d>] [--json]',
     '                               Verify all 3 CrewFlashMob landing gates on a board (<= 8 KiB)',
+    '  wave ingest-output --file <p> --plan <p> --from <h> [--to <h>] [--body <text>] [--cwd <d>] [--json]',
+    '                               Lock-safe SHA-256 deduplicated worker/verifier output append (<= 1 KiB)',
+    '  wave next --file <p> --plan <p> [--max-rounds <n>] [--cwd <d>] [--json]',
+    '                               Deterministic sub-5ms wave state machine & next coordinator action (<= 2 KiB)',
     '  telemetry record [--db <p>] [--cwd <d>] [--json]',
     '                               Record wave event or array (<= 256 KiB JSON on stdin) into SQLite',
     '  telemetry summary [--db <p>] [--flashmob <slug>] [--persona <id>] [--limit <n>] [--cwd <d>] [--json]',
@@ -1178,7 +1262,8 @@ function runCli(argv, io = {}) {
       req = { ...req, host: detected.host };
     }
     const skillPaths = resolveSkillPathsForRequest(req, env);
-    const plan = planFlashmob(req, { skillPaths });
+    const pluginDirs = resolvePluginDirsForRequest(req, env);
+    const plan = planFlashmob(req, { skillPaths, pluginDirs });
     let outputPlan = shouldRunSemanticCheck
       ? {
           ...plan,
@@ -1492,6 +1577,204 @@ function runCli(argv, io = {}) {
     throw new Error(`Unknown board subcommand: ${sub || '(missing)'}`);
   }
 
+  if (cmd === 'wave') {
+    const sub = args.shift();
+    const assertSafeWaveCliPath = (rawPath, label, resolvedCwd, enforceContainment) => {
+      if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
+        throw new Error(`Invalid ${label}`);
+      }
+      const segments = rawPath.trim().split(/[\\/]+/);
+      if (segments.includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in ${label}: ${rawPath}`);
+      }
+      if (enforceContainment && resolvedCwd) {
+        const abs = path.isAbsolute(rawPath.trim())
+          ? path.resolve(rawPath.trim())
+          : path.resolve(resolvedCwd, rawPath.trim());
+        const rel = path.relative(resolvedCwd, abs);
+        if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+          throw new FlashmobError(
+            'PathTraversal',
+            `Refusing ${label} outside working directory (${resolvedCwd}): ${rawPath}`
+          );
+        }
+      }
+    };
+
+    if (sub === 'ingest-output') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'wave ingest-output',
+        booleans: ['--json'],
+        values: ['--file', '--plan', '--from', '--to', '--body', '--cwd'],
+        allowFreeTextValues: ['--body'],
+      });
+      const asJson = flags.has('--json');
+      const fileFlag = flags.get('--file');
+      const planFlag = flags.get('--plan');
+      const from = flags.get('--from');
+      const to = flags.get('--to');
+      if (!fileFlag) throw new Error('Missing required --file <board.md>');
+      if (!planFlag) throw new Error('Missing required --plan <plan.json>');
+      if (!from) throw new Error('Missing required --from <handle>');
+
+      const explicitCwdFlag = flags.get('--cwd');
+      if (explicitCwdFlag !== undefined && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+      }
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+      const enforceContainment = explicitCwdFlag !== undefined;
+
+      assertSafeWaveCliPath(fileFlag, '--file', resolvedCwd, enforceContainment);
+      assertSafeWaveCliPath(planFlag, '--plan', resolvedCwd, enforceContainment);
+
+      const fileTarget = resolveOptionalCwdPath(fileFlag, hasExplicitCwd, rawCwd);
+      const planTarget = resolveOptionalCwdPath(planFlag, hasExplicitCwd, rawCwd);
+
+      // Fail closed on symlinked board/plan paths before reading stdin or acquiring lock.
+      assertNoAncestorSymlinks(fileTarget, 'board file');
+      assertNoAncestorSymlinks(planTarget, 'plan file');
+      const rawPlan = readRegularFileBounded(path.resolve(planTarget), MAX_PLAN_BYTES, 'plan file');
+      let parsedPlan;
+      try {
+        parsedPlan = JSON.parse(rawPlan);
+      } catch (err) {
+        throw new Error(`Invalid JSON in --plan: ${err.message}`);
+      }
+      const plan = resolveBoardAuditPlanInput(parsedPlan, env, '--plan');
+
+      let body = flags.get('--body');
+      if (body === undefined) {
+        body = readStdin(MAX_STDIN_BYTES);
+        if (typeof body !== 'string') {
+          throw new Error('Invalid board post body: expected UTF-8 string');
+        }
+        if (Buffer.byteLength(body, 'utf8') > MAX_STDIN_BYTES) {
+          throw new Error(`Input exceeds ${MAX_STDIN_BYTES} byte limit`);
+        }
+      }
+
+      const { MAX_WAVE_CLI_OUTPUT_BYTES, ingestWorkerOutput } = loadWaveDriver();
+      const result = ingestWorkerOutput({
+        boardPath: fileTarget,
+        plan,
+        from,
+        to,
+        body,
+        cwd: enforceContainment ? resolvedCwd : undefined,
+      });
+
+      if (asJson) {
+        const jsonStdout = `${JSON.stringify(result)}\n`;
+        if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_WAVE_CLI_OUTPUT_BYTES) {
+          throw new Error(`wave ingest-output JSON exceeds ${MAX_WAVE_CLI_OUTPUT_BYTES} byte limit`);
+        }
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: jsonStdout,
+          data: result,
+        };
+      }
+
+      const humanLine = result.appended
+        ? `Ingested post #${result.postNumber} (@${from}${to ? ` -> @${to}` : ''}) -> ${result.boardPath} [${result.digest.slice(0, 12)}]\n`
+        : `Duplicate suppressed (existing post #${result.postNumber}, @${from}) -> ${result.boardPath} [${result.digest.slice(0, 12)}]\n`;
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: humanLine,
+        data: result,
+      };
+    }
+
+    if (sub === 'next') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'wave next',
+        booleans: ['--json'],
+        values: ['--file', '--plan', '--max-rounds', '--cwd'],
+        numericValues: ['--max-rounds'],
+      });
+      const asJson = flags.has('--json');
+      const fileFlag = flags.get('--file');
+      const planFlag = flags.get('--plan');
+      if (!fileFlag) throw new Error('Missing required --file <board.md>');
+      if (!planFlag) throw new Error('Missing required --plan <plan.json>');
+
+      const explicitCwdFlag = flags.get('--cwd');
+      if (explicitCwdFlag !== undefined && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+      }
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+      const enforceContainment = explicitCwdFlag !== undefined;
+
+      assertSafeWaveCliPath(fileFlag, '--file', resolvedCwd, enforceContainment);
+      assertSafeWaveCliPath(planFlag, '--plan', resolvedCwd, enforceContainment);
+
+      const fileTarget = resolveOptionalCwdPath(fileFlag, hasExplicitCwd, rawCwd);
+      const planTarget = resolveOptionalCwdPath(planFlag, hasExplicitCwd, rawCwd);
+
+      assertNoAncestorSymlinks(fileTarget, 'board file');
+      assertNoAncestorSymlinks(planTarget, 'plan file');
+      const rawPlan = readRegularFileBounded(path.resolve(planTarget), MAX_PLAN_BYTES, 'plan file');
+      let parsedPlan;
+      try {
+        parsedPlan = JSON.parse(rawPlan);
+      } catch (err) {
+        throw new Error(`Invalid JSON in --plan: ${err.message}`);
+      }
+      const plan = resolveBoardAuditPlanInput(parsedPlan, env, '--plan');
+
+      const maxRoundsRaw = flags.get('--max-rounds');
+      let maxReviewRounds;
+      if (maxRoundsRaw !== undefined) {
+        if (!/^\d+$/.test(maxRoundsRaw)) {
+          throw new Error(`Invalid --max-rounds "${maxRoundsRaw}": expected integer between 0 and 100`);
+        }
+        maxReviewRounds = Number.parseInt(maxRoundsRaw, 10);
+        if (!Number.isSafeInteger(maxReviewRounds) || maxReviewRounds < 0 || maxReviewRounds > 100) {
+          throw new Error(`Invalid --max-rounds "${maxRoundsRaw}": expected integer between 0 and 100`);
+        }
+      }
+
+      const {
+        MAX_WAVE_NEXT_OUTPUT_BYTES,
+        MAX_WAVE_CLI_OUTPUT_BYTES,
+        computeWaveNextAction,
+      } = loadWaveDriver();
+      const report = computeWaveNextAction({
+        boardPath: fileTarget,
+        plan,
+        planPath: planFlag,
+        cwd: enforceContainment ? resolvedCwd : undefined,
+        maxReviewRounds,
+        maxBytes: asJson ? MAX_WAVE_NEXT_OUTPUT_BYTES - 1 : MAX_WAVE_NEXT_OUTPUT_BYTES,
+      });
+
+      const isHealthyState = report.state !== 'board_error';
+      if (asJson) {
+        const jsonStdout = `${JSON.stringify(report)}\n`;
+        if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_WAVE_CLI_OUTPUT_BYTES) {
+          throw new Error(`wave next JSON exceeds ${MAX_WAVE_CLI_OUTPUT_BYTES} byte limit`);
+        }
+        return {
+          ok: isHealthyState,
+          exitCode: isHealthyState ? 0 : 1,
+          stdout: jsonStdout,
+          data: report,
+        };
+      }
+
+      return {
+        ok: isHealthyState,
+        exitCode: isHealthyState ? 0 : 1,
+        stdout: `${formatWaveNextHuman(report)}\n`,
+        data: report,
+      };
+    }
+
+    throw new Error(`Unknown wave subcommand: ${sub || '(missing)'} (expected ingest-output or next)`);
+  }
+
   if (cmd === 'telemetry') {
     const sub = args.shift();
     if (sub === 'record') {
@@ -1697,7 +1980,7 @@ function runCli(argv, io = {}) {
       }
     }
     const { planFullCrewAudit } = loadReportAggregate();
-    const { resolvePersonaSkillPaths } = loadCrewInfra();
+    const { resolvePersonaSkillPaths, resolvePersonaPluginDirs } = loadCrewInfra();
     const splitCsv = (val) =>
       typeof val === 'string' && val.trim()
         ? val.split(',').map((s) => s.trim()).filter(Boolean)
@@ -1708,11 +1991,19 @@ function runCli(argv, io = {}) {
       const detected = detectRuntimeHarness(env, null);
       effectiveHost = detected.host || 'claude';
     }
-    const allAuditSkills = collectFlashmobRequestSkills({
-      slices: Object.keys(LANE_SPECS).map((lane) => ({ lane })),
-    });
+    const requestedPersonas = splitCsv(flags.get('--personas'));
+    const requestedLanes = requestedPersonas
+      ? Object.entries(LANE_SPECS)
+          .filter(([, spec]) => requestedPersonas.includes(spec.persona))
+          .map(([lane]) => ({ lane }))
+      : Object.keys(LANE_SPECS).map((lane) => ({ lane }));
+    const allAuditSkills = collectFlashmobRequestSkills({ slices: requestedLanes });
+    const allAuditPersonas = collectFlashmobRequestPersonas({ slices: requestedLanes });
     const skillPaths = VALID_HOSTS.has(effectiveHost)
       ? resolvePersonaSkillPaths(env, effectiveHost, allAuditSkills)
+      : {};
+    const pluginDirs = VALID_HOSTS.has(effectiveHost)
+      ? resolvePersonaPluginDirs(env, effectiveHost, allAuditPersonas)
       : {};
 
     const buildFunnelAuditPlan = (decisionReason) => {
@@ -1737,6 +2028,7 @@ function runCli(argv, io = {}) {
         useCache,
         writeArtifacts,
         skillPaths,
+        pluginDirs,
         env,
       });
       const stage2Preview = planStage2SpecialistWaves(stage0, cacheObj, {
@@ -1747,6 +2039,7 @@ function runCli(argv, io = {}) {
         personas: splitCsv(flags.get('--personas')),
         writeArtifacts: false,
         skillPaths,
+        pluginDirs,
         env,
       });
       const funnelPlan = {
@@ -1757,10 +2050,14 @@ function runCli(argv, io = {}) {
         name: stage1.name,
         host: effectiveHost,
         target: stage0.target,
+        hasWebUi: Boolean(stage0.hasWebUi),
+        activePersonas: stage1.activePersonas || ['flashmob', 'propellerhead'],
+        pluginDirs: stage1.pluginDirs || [],
         stage0Summary: {
           graphSource: stage0.graphSource,
           totalFiles: stage0.totalFiles,
           totalBytes: stage0.totalBytes,
+          hasWebUi: Boolean(stage0.hasWebUi),
           subsystemCount: stage0.subsystemCount,
           crossSubsystemEdgeCount: stage0.crossSubsystemEdges.length,
           sourceToSinkChainCount: stage0.directBypassSignals.sourceToSinkChains.length,
@@ -1770,6 +2067,8 @@ function runCli(argv, io = {}) {
           tier: stage2Preview.tier,
           totalAgents: stage2Preview.totalAgents,
           waveCount: stage2Preview.waveCount,
+          activePersonas: stage2Preview.activePersonas || [],
+          pluginDirs: stage2Preview.pluginDirs || [],
           boardPaths: stage2Preview.boardPaths,
         },
         waves: stage1.waves,
@@ -1803,6 +2102,7 @@ function runCli(argv, io = {}) {
       maxShardKb,
       noShard,
       skillPaths,
+      pluginDirs,
       env,
     });
 
