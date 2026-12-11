@@ -22,7 +22,11 @@ const { runCli } = require('../bin/crew-flashmob');
 const { extractPromptBlock } = require('../lib/agent-runner');
 const { slugifyTopicTitle } = require('../lib/scenario-topics');
 const { listWorkspaceFiles, readBoardSnapshot } = require('../lib/live-monitor');
-const { assertNoSymlinksInTree } = require('../lib/fs-safe');
+const { assertNoSymlinksInTree, scrubWorkstationHomePath } = require('../lib/fs-safe');
+const { extractPostSignals } = require('../lib/board-feed');
+const { extractExportedSignatures } = require('../lib/context-pack');
+const { condenseTestFailure, scanAddedLinesForSecuritySinks } = require('../lib/pre-review-gate');
+const { scanStaticFileSignals } = require('../lib/funnel-audit');
 const {
   AGY_BRIDGE_START,
   AGY_RULE_START,
@@ -443,6 +447,136 @@ test('fs-safe tree walk and live-monitor enforce depth/entry bounds and fail clo
     const listed = listWorkspaceFiles(tmpDir, 200, 2);
     assert.ok(!listed.some((f) => f.path === 'link.txt'));
     assert.ok(!listed.some((f) => f.path.includes('d5/leaf.txt')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 07 ZTCP red-team gate: 50 KiB pathological strings complete < 50 ms and all ZTCP CLI commands fail closed on symlinks', () => {
+  const ztcpRelFiles = [
+    'lib/wave-driver.js',
+    'lib/board-feed.js',
+    'lib/context-pack.js',
+    'lib/pre-review-gate.js',
+    'lib/funnel-audit.js',
+    'lib/policy-router.js',
+    'lib/autofix-hook.js',
+    'hooks/crew-feed-nudge.js',
+  ];
+  const ztcpRegexes = ztcpRelFiles
+    .map((rel) => path.join(REPO_ROOT, rel))
+    .flatMap(extractRegexLiterals);
+  assert.ok(ztcpRegexes.length >= 40, `Expected >= 40 regexes across ZTCP modules, found ${ztcpRegexes.length}`);
+
+  const pathological50KiB = [
+    ['spaces_50k', ' '.repeat(51200) + '!'],
+    ['slashes_50k', '/'.repeat(51200) + '!'],
+    ['dashes_50k', 'a-'.repeat(25600) + '!'],
+    ['lt_spaces_50k', '<' + ' '.repeat(51200)],
+    ['quotes_50k', "'" + 'a'.repeat(51200) + '!'],
+    ['token_eq_50k', 'token=' + 'a'.repeat(51200) + ' '],
+    ['users_path_50k', '/' + 'Users/' + 'a'.repeat(51200)],
+    ['at_handle_50k', '@' + 'a-'.repeat(25600) + '!'],
+    ['finding_pipes_50k', 'FINDING | ' + 'a=b | '.repeat(8600) + '!'],
+  ];
+
+  const slowRegexes = [];
+  for (const item of ztcpRegexes) {
+    for (const [label, payload] of pathological50KiB) {
+      const re = new RegExp(item.pattern, item.flags);
+      const t0 = performance.now();
+      if (re.global || re.sticky) {
+        let count = 0;
+        while (re.exec(payload) !== null) {
+          if (++count > 60000 || re.lastIndex === 0) break;
+        }
+      } else {
+        re.exec(payload);
+      }
+      const dt = performance.now() - t0;
+      if (dt >= 50) {
+        slowRegexes.push(`${dt.toFixed(2)}ms [${label}] ${item.file}:${item.line} /${item.pattern}/${item.flags}`);
+      }
+    }
+  }
+  assert.deepEqual(slowRegexes, [], `ZTCP regexes exceeded 50 ms on 50 KiB inputs:\n${slowRegexes.join('\n')}`);
+
+  // End-to-end linear-time parser & scrubber checks on 50 KiB pathological inputs (< 50 ms each)
+  const payload50k = 'export function fn(' + 'a, '.repeat(17000) + ') {}\n';
+  let t0 = performance.now();
+  scrubWorkstationHomePath('/' + 'Users/' + 'x'.repeat(51200) + '/secret.js');
+  assert.ok(performance.now() - t0 < 50, 'scrubWorkstationHomePath must finish < 50 ms on 50 KiB input');
+
+  t0 = performance.now();
+  extractPostSignals('@' + 'neckbeard-'.repeat(5120) + ' src/' + 'a/'.repeat(12000) + 'b.js');
+  assert.ok(performance.now() - t0 < 50, 'extractPostSignals must finish < 50 ms on 50 KiB input');
+
+  t0 = performance.now();
+  extractExportedSignatures(payload50k, '.js');
+  assert.ok(performance.now() - t0 < 50, 'extractExportedSignatures must finish < 50 ms on 50 KiB input');
+
+  t0 = performance.now();
+  scanAddedLinesForSecuritySinks([{ path: 'src/app.js', line: 1, text: 'const tok = "' + 'A'.repeat(51200) + '";' }]);
+  assert.ok(performance.now() - t0 < 50, 'scanAddedLinesForSecuritySinks must finish < 50 ms on 50 KiB input');
+
+  t0 = performance.now();
+  condenseTestFailure('Error: boom\n' + '    at Object.<anonymous> (node:internal/test:1:1)\n'.repeat(1100));
+  assert.ok(performance.now() - t0 < 50, 'condenseTestFailure must finish < 50 ms on 50 KiB input');
+
+  t0 = performance.now();
+  scanStaticFileSignals('const x = "' + 'b'.repeat(51200) + '";\n', 'src/huge.js');
+  assert.ok(performance.now() - t0 < 50, 'scanStaticFileSignals must finish < 50 ms on 50 KiB input');
+
+  // Fail-closed symlink rejection across every ZTCP CLI command
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-ztcp-symlink-gate-'));
+  try {
+    const realRoot = path.join(tmpDir, 'real-repo');
+    const symRoot = path.join(tmpDir, 'sym-repo');
+    fs.mkdirSync(path.join(realRoot, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(realRoot, 'src', 'index.js'), 'module.exports = 1;\n', 'utf8');
+    const validPlanPath = path.join(realRoot, 'plan.json');
+    const validPlan = planFlashmob({
+      name: 'sym-gate',
+      host: 'claude',
+      slices: [
+        {
+          id: 'impl',
+          lane: 'implement',
+          summary: 'Update index',
+          owns: ['src/index.js'],
+          writes: true,
+          doneWhen: 'Tests pass',
+        },
+      ],
+    });
+    fs.writeFileSync(validPlanPath, JSON.stringify(validPlan), 'utf8');
+    fs.writeFileSync(path.join(realRoot, 'board.md'), validPlan.board, 'utf8');
+    fs.symlinkSync(realRoot, symRoot);
+
+    const symlinkInvocations = [
+      ['wave', 'next', '--file', path.join(symRoot, 'board.md'), '--plan', validPlanPath, '--json'],
+      ['wave', 'ingest-output', '--file', path.join(symRoot, 'board.md'), '--plan', validPlanPath, '--from', 'impl', '--body', 'ok', '--json'],
+      ['board', 'feed', '--file', path.join(symRoot, 'board.md'), '--for', 'impl', '--json'],
+      ['pack', '--files', 'src/index.js', '--cwd', symRoot, '--json'],
+      ['gate', '--cwd', symRoot, '--json'],
+      ['funnel', 'pr-plan', '--base', 'HEAD', '--cwd', symRoot, '--json'],
+      ['route', '--task-type', 'bugfix', '--files', 'src/index.js', '--cwd', symRoot, '--json'],
+      ['autofix', '--dry-run', '--files', 'src/index.js', '--cwd', symRoot, '--json'],
+    ];
+
+    for (const argv of symlinkInvocations) {
+      let failedWithSymlink = false;
+      try {
+        const res = runCli(argv, { cwd: realRoot, env: {} });
+        failedWithSymlink =
+          res.ok === false &&
+          res.exitCode !== 0 &&
+          /symlink/i.test(`${res.stderr || ''} ${res.stdout || ''}`);
+      } catch (err) {
+        failedWithSymlink = /symlink/i.test(String(err && err.message));
+      }
+      assert.equal(failedWithSymlink, true, `CLI "${argv.join(' ')}" must fail closed with symlink rejection`);
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

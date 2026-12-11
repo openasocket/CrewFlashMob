@@ -38,6 +38,38 @@ const {
   MAX_INSTALL_OUTPUT_BYTES,
   capInstallReport,
 } = require('../scripts/install-tools');
+const {
+  MAX_WAVE_CLI_OUTPUT_BYTES,
+  MAX_WAVE_INGEST_OUTPUT_BYTES,
+  MAX_WAVE_NEXT_OUTPUT_BYTES,
+  capWaveNextReport,
+} = require('../lib/wave-driver');
+const {
+  DEFAULT_FEED_MAX_BYTES,
+  MAX_FEED_CLI_OUTPUT_BYTES,
+} = require('../lib/board-feed');
+const {
+  DEFAULT_PACK_STDOUT_MAX_BYTES,
+  capContextPack,
+} = require('../lib/context-pack');
+const {
+  MAX_PRE_REVIEW_GATE_OUTPUT_BYTES,
+  capPreReviewGateReport,
+} = require('../lib/pre-review-gate');
+const {
+  MAX_FUNNEL_OUTPUT_BYTES,
+  capStage0Output,
+  capFunnelPlanOutput,
+  capPrPlanOutput,
+} = require('../lib/funnel-audit');
+const {
+  MAX_POLICY_ROUTER_OUTPUT_BYTES,
+  capPolicyRouteOutput,
+} = require('../lib/policy-router');
+const {
+  MAX_AUTOFIX_OUTPUT_BYTES,
+  capAutofixOutput,
+} = require('../lib/autofix-hook');
 const { buildAntigravityDiscoveryBridgeBody } = require('../scripts/antigravity-mode');
 const { runCli } = require('../bin/crew-flashmob');
 
@@ -545,6 +577,7 @@ test('static safety scan over lib/, bin/, and scripts/ confirms zero shell:true,
     ...listJsFilesRecursive('lib'),
     ...listJsFilesRecursive('bin'),
     ...listJsFilesRecursive('scripts'),
+    ...listJsFilesRecursive('hooks'),
   ];
   assert.ok(scannedFiles.includes('scripts/install-tools.js'));
   assert.ok(scannedFiles.length >= 16, `Expected at least 16 JS files to scan, got ${scannedFiles.length}`);
@@ -719,6 +752,16 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
   assert.equal(MAX_DATASET_QUERY_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(DEFAULT_FENCE_MAX_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(MAX_INSTALL_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_WAVE_CLI_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.ok(MAX_WAVE_INGEST_OUTPUT_BYTES <= MAX_DEFAULT_JSON_BYTES);
+  assert.ok(MAX_WAVE_NEXT_OUTPUT_BYTES <= 2048);
+  assert.equal(MAX_FEED_CLI_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.ok(DEFAULT_FEED_MAX_BYTES <= 4096);
+  assert.equal(DEFAULT_PACK_STDOUT_MAX_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_PRE_REVIEW_GATE_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_FUNNEL_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_POLICY_ROUTER_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_AUTOFIX_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
 
   // Stress-test every runtime capper using its authentic report schema (> 25 KiB -> <= 8 KiB)
   const bloatedSemantic = capSemanticReport({
@@ -919,4 +962,139 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
   );
   assert.equal(liveDoctor.antigravity1xClean, true);
   assert.equal(liveDoctor.ok, true);
+
+  // Stress-test ZTCP cappers + live CLI --json commands against hard <= 8192 UTF-8 byte stdout caps
+  const bloatedWaveNext = capWaveNextReport({
+    schemaVersion: 1,
+    flashmob: 'stress-wave',
+    boardPath: '.crew/flashmob/stress-wave/board.md',
+    state: 'resolve_pushbacks',
+    round: 2,
+    maxRounds: 3,
+    readyToLand: false,
+    pendingWorkers: Array.from({ length: 120 }, (_, i) => `worker-${i}-${'w'.repeat(24)}`),
+    pendingVerifiers: Array.from({ length: 120 }, (_, i) => `verifier-${i}-${'v'.repeat(24)}`),
+    pushbacks: Array.from({ length: 80 }, (_, i) => ({
+      postNumber: i + 2,
+      from: 'edgelord-redteam',
+      targetWorker: `worker-${i}`,
+      digest: `Pushback detail ${i}: ${'p'.repeat(120)}`,
+    })),
+    gates: { disjointOwnership: true, verified1to4: false, idempotentBoard: true },
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(bloatedWaveNext), 'utf8') <= MAX_WAVE_NEXT_OUTPUT_BYTES);
+
+  const bloatedContextPack = capContextPack({
+    schemaVersion: 1,
+    graphSource: 'static-import-fallback',
+    sliceHandle: 'neckbeard',
+    targets: Array.from({ length: 80 }, (_, i) => ({
+      path: `src/sub_${i}/module_${i}.js`,
+      lines: 200,
+      bytes: 6400,
+      trustBoundary: i % 2 === 0,
+      exports: Array.from({ length: 12 }, (__, j) => `L${j + 1}: export function helper_${i}_${j}_${'x'.repeat(24)}()`),
+      deps: [`src/sub_${i}/dep_${i}.js`],
+      rdeps: [`src/sub_${i}/caller_${i}.js`],
+    })),
+    deps: Array.from({ length: 80 }, (_, i) => ({ path: `src/dep_${i}.js`, lines: 80, bytes: 2048, exports: ['L1: export const X = 1'] })),
+    rdeps: Array.from({ length: 80 }, (_, i) => ({ path: `src/caller_${i}.js`, lines: 90, bytes: 2400, exports: [] })),
+    testFiles: Array.from({ length: 60 }, (_, i) => `test/module_${i}.test.js`),
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(bloatedContextPack), 'utf8') <= MAX_DEFAULT_JSON_BYTES);
+
+  const bloatedGate = capPreReviewGateReport({
+    schemaVersion: 1,
+    passed: false,
+    bounceToWriter: true,
+    handle: 'neckbeard',
+    metrics: { changedFiles: 120, addedLines: 2500, deletedLines: 100 },
+    checks: { ownership: { passed: false }, budget: { passed: false }, staticSecurity: { passed: false }, testCommand: { passed: true } },
+    blockingIssues: Array.from({ length: 150 }, (_, i) => ({
+      check: 'static-security',
+      kind: 'unsafe-shell',
+      severity: 'critical',
+      path: `src/bad_${i}_${'f'.repeat(30)}.js`,
+      line: i + 1,
+      reason: `Forbidden sink ${i}: ${'r'.repeat(80)}`,
+    })),
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(bloatedGate), 'utf8') <= MAX_DEFAULT_JSON_BYTES);
+
+  const bloatedFunnelStage0 = capStage0Output({
+    schemaVersion: 1,
+    name: 'stress-funnel',
+    promotedToFunnel: true,
+    totalFiles: 240,
+    totalBytes: 4800000,
+    totalLines: 96000,
+    hasWebUi: false,
+    truncated: false,
+    subsystemCount: 120,
+    subsystems: Array.from({ length: 120 }, (_, i) => ({
+      id: `src-sub-${i}`,
+      label: `src/sub_${i}`,
+      fileCount: 2,
+      totalBytes: 40000,
+      treeHash: 'a'.repeat(64),
+      riskScore: 42,
+      sourceCount: 1,
+      sinkCount: 1,
+      cryptoCount: 0,
+      trustBoundaryFiles: [`src/sub_${i}/a.js`],
+    })),
+    crossSubsystemEdges: Array.from({ length: 140 }, (_, i) => ({ from: `src-sub-${i}`, to: `src-sub-${i + 1}`, weight: 3 })),
+    directBypassSignals: {
+      sourceToSinkChains: Array.from({ length: 80 }, (_, i) => ({
+        id: `CHAIN-${i}`,
+        crossSubsystem: true,
+        source: { file: `src/sub_${i}/a.js`, line: 10, kind: 'http-input' },
+        sink: { file: `src/sub_${i}/sink.js`, line: 25, kind: 'child_process', severity: 'critical' },
+        hopCount: 3,
+      })),
+    },
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(bloatedFunnelStage0), 'utf8') <= MAX_DEFAULT_JSON_BYTES);
+  assert.equal(typeof capFunnelPlanOutput, 'function');
+  assert.equal(typeof capPrPlanOutput, 'function');
+
+  const bloatedRoute = capPolicyRouteOutput({
+    schemaVersion: 1,
+    ok: true,
+    taskType: 'feature',
+    recommendedTopology: 'flashmob-lean',
+    recommendedModelTier: 'frontier',
+    reasons: Array.from({ length: 140 }, (_, i) => `Routing signal ${i}: ${'s'.repeat(90)}`),
+    metrics: {
+      targetFileCount: 100,
+      targetFiles: Array.from({ length: 100 }, (_, i) => `src/area_${i}/target_${i}_${'t'.repeat(24)}.js`),
+      subsystems: Array.from({ length: 60 }, (_, i) => `src/area_${i}`),
+    },
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(bloatedRoute), 'utf8') <= MAX_DEFAULT_JSON_BYTES);
+
+  const bloatedAutofix = capAutofixOutput({
+    schemaVersion: 1,
+    ok: true,
+    dryRun: true,
+    filesChecked: 200,
+    filesFormatted: Array.from({ length: 180 }, (_, i) => `src/fmt_${i}_${'m'.repeat(36)}.js`),
+    toolsRun: ['prettier', 'eslint'],
+    skippedReasons: Array.from({ length: 80 }, (_, i) => `Skipped reason ${i}: ${'k'.repeat(60)}`),
+    elapsedMs: 12.5,
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(bloatedAutofix), 'utf8') <= MAX_DEFAULT_JSON_BYTES);
+
+  for (const ztcpCliArgs of [
+    ['pack', '--files', 'lib/flashmob.js', '--cwd', ROOT, '--json'],
+    ['route', '--task-type', 'bugfix', '--files', 'lib/flashmob.js', '--cwd', ROOT, '--json'],
+    ['autofix', '--dry-run', '--files', 'lib/flashmob.js', '--cwd', ROOT, '--json'],
+  ]) {
+    const cliOut = runCli(ztcpCliArgs, { cwd: ROOT, env: isolatedEnv });
+    assert.equal(cliOut.ok, true, `CLI "${ztcpCliArgs.join(' ')}" must succeed`);
+    assert.ok(
+      Buffer.byteLength(cliOut.stdout, 'utf8') <= MAX_DEFAULT_JSON_BYTES,
+      `CLI "${ztcpCliArgs.join(' ')}" stdout exceeded ${MAX_DEFAULT_JSON_BYTES} B`,
+    );
+  }
 });

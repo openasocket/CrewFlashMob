@@ -28,7 +28,7 @@
   <img src="https://img.shields.io/badge/board-Idempotent%20Monotonic%20board.md-9A3412?style=flat-square&labelColor=F4EFE6&color=9A3412" alt="Idempotent Monotonic board.md">
   <img src="https://img.shields.io/badge/antigravity-1%C3%97%20Skills--Only%20Quota%20Guard-C84B31?style=flat-square&labelColor=F4EFE6&color=C84B31" alt="1x Skills-Only Quota Guard">
   <img src="https://img.shields.io/badge/harnesses-9%20Harnesses%20%C2%B7%20Zero%20Deps-B45309?style=flat-square&labelColor=F4EFE6&color=B45309" alt="9 Harnesses, Zero Dependencies">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.6.0%20%C2%B7%20AGPL--3.0-1F7A53?style=flat-square&labelColor=F4EFE6&color=1F7A53" alt="v0.6.0 AGPL-3.0-only"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.8.0%20%C2%B7%20AGPL--3.0-1F7A53?style=flat-square&labelColor=F4EFE6&color=1F7A53" alt="v0.8.0 AGPL-3.0-only"></a>
 </p>
 
 <p align="center">
@@ -181,6 +181,23 @@ crew-flashmob report --boards .crew/flashmob/full-crew-audit-w1/board.md,.crew/f
 crew-flashmob audit-plan --target src,lib --cwd . --baseline prior-report.json --json > audit-run2-plan.json
 crew-flashmob report --boards .crew/flashmob/full-crew-audit-w1/board.md,.crew/flashmob/full-crew-audit-w2/board.md \
   --target src,lib --cwd . --baseline prior-report.json --out audit-run2.md --html audit-run2.html --json
+
+# 8. Zero-Token Control Plane ($0.00 deterministic routing, wave driver, context pack, pre-review gate,
+#    personalized board feed, 3-stage funnel & incremental PR treeHash review cache; <= 8 KiB --json):
+crew-flashmob route --task-type feature --files src/checkout.js --model claude-sonnet-4-6 --json
+crew-flashmob pack --plan .crew/flashmob/date-utils/plan.json --slice date-tests \
+  --out .crew/flashmob/date-utils/context-pack.json --json
+crew-flashmob gate --plan .crew/flashmob/date-utils/plan.json --handle date-tests \
+  --max-added-lines 180 --max-files 4 --test-cmd "node --test" --json
+crew-flashmob wave ingest-output --file .crew/flashmob/date-utils/board.md \
+  --plan .crew/flashmob/date-utils/plan.json --from date-tests --body "Implemented tests; gate passed." --json
+crew-flashmob wave next --file .crew/flashmob/date-utils/board.md \
+  --plan .crew/flashmob/date-utils/plan.json --json
+crew-flashmob board feed --file .crew/flashmob/date-utils/board.md --for neckbeard-reviewer --advance-cursor --json
+crew-flashmob funnel index --name repo-audit --json
+crew-flashmob funnel pr-plan --base origin/main --name repo-audit --write-artifacts --json
+# Opt-in slice-bounded local formatter & 11-manifest lockstep check:
+crew-flashmob autofix --dry-run --check-manifests --cwd . --json
 ```
 
 ## Upgraded Local Engines, Auditors & Shared Crew Bridges
@@ -196,6 +213,13 @@ CrewFlashMob remains **zero-dependency** and **standby-light** — every capabil
 | **Target Sharder & `COVERAGE` Gate** | [`lib/audit-coverage.js`](lib/audit-coverage.js) · `audit-plan`, `report` | Scans audit targets (`<= 5,000` files, symlink-safe), prioritizes `.neckbeard.json` trust-boundary files (`requiredFullRead: true`), shards large files (`> 64 KiB`) into contiguous 1-based line ranges (`--max-shard-kb 96`), aggregates `COVERAGE` line-interval unions, and gates shallow runs (`< 50%` byte coverage or unread trust boundaries) as `PROVISIONAL (LOW COVERAGE)`. |
 | **Evidence-Aware Dedupe & `--baseline` Delta** | [`lib/report-aggregate.js`](lib/report-aggregate.js), [`lib/report-visuals.js`](lib/report-visuals.js) · `audit-plan --baseline`, `report --baseline` | Merges cross-agent corroboration via monorepo-safe path normalization, `<= 15`-line interval proximity, and `title + evidence` Jaccard similarity, and runs blind Run-2 re-audits with an isolated read-only `baseline-verifier` slice (`BASELINE_CHECK`) emitting a 4-way **Persisting / Fixed / New / Not Rechecked** (`fileWasCoveredInRun2`) delta across JSON (`<= 8 KiB`), Markdown, HTML, and SVG reports. |
 | **Local SQLite Wave Telemetry** | [`lib/wave-telemetry.js`](lib/wave-telemetry.js) · `telemetry record\|summary\|recommend\|export` | Stores opt-in wave metrics in `.local/wave-telemetry.sqlite` (`0o600`, `node:sqlite` or `sqlite3` fallback) to track latency, retries, rejection rates, token burn, optimal slice sizing, and cross-family reviewer pairings. |
+| **Deterministic Wave State Machine** | [`lib/wave-driver.js`](lib/wave-driver.js) · `wave ingest-output`, `wave next` | Subagent self-ingestion under `withExclusiveLock` (`0o600`, SHA-256 retry dedupe, linear-time home-path & verifier dummy-token scrubbing) plus `$0` `<= 2 KiB` wave transition verdicts (`dispatch_workers` -> `dispatch_verifiers` -> `resolve_pushbacks` -> `ready_to_land`). |
+| **Graph-Scored Personalized Board Feed** | [`lib/board-feed.js`](lib/board-feed.js) · `board feed` | Ranks board catch-ups and Stage 2 specialist digests (`<= 4 KiB`) by `.crew/graph.json` 1-hop overlap, `@handle` mentions, `[PUSHBACK]` blockers, `EDGE_ASSUMPTION` seams, and persona specialty affinity (`--urgent-only` emits `0` bytes when quiet). |
+| **Pre-Baked Graph Context Packs** | [`lib/context-pack.js`](lib/context-pack.js) · `pack` | Pre-bakes target line/byte metadata, trust-boundary flags, exported signatures, 1-hop incoming/outgoing graph edges, and matching test files (`<= 8 KiB`) so workers skip cold-start exploratory turns. |
+| **Mechanical Pre-Review Gate** | [`lib/pre-review-gate.js`](lib/pre-review-gate.js) · `gate` | `$0`, `< 1 s` pre-verifier filter checking `member.owns`, LOC/file scope budgets, `O(N)` added-line security sinks, and condensed (`<= 1 KiB`) shell-free `--test-cmd` failures so mechanical errors bounce straight back to the writer before waking any reviewer LLM. |
+| **3-Stage Funnel & Incremental PR `treeHash` Cache** | [`lib/funnel-audit.js`](lib/funnel-audit.js) · `funnel index\|plan\|pr-plan\|ingest\|report` | Scales full-repo audits across cohesive `<= 192 KiB` subsystems with SHA-256 `treeHash` dossier caching, `<= 4 KiB` Stage 2 `For-You` specialist briefs, Stage 3 FP quarantine, and `funnel pr-plan --base <ref>` skipping unchanged subsystems (`0` Stage 1 reader turns) while scoping Stage 2 to mutated subsystems + 1-hop neighbors + affected multi-hop taint chains. |
+| **Deterministic `$0` Policy Router** | [`lib/policy-router.js`](lib/policy-router.js) · `route` | Combines `.crew/graph.json` blast radius, `.neckbeard.json` trust-boundary / sink / concurrency / compliance / scope-trap cues, and SQLite `model_runs` telemetry in `< 10 ms` to select `single-freehand` vs `flashmob-lean` vs `crew-rainmaker-gated` vs `funnel` and scope active `--plugin-dir` mounts. |
+| **Opt-In Slice-Bounded Autofix** | [`lib/autofix-hook.js`](lib/autofix-hook.js) · `autofix` *(opt-in)* | Explicitly invoked slice-bounded formatter (`eslint --fix`, `prettier --write`, `rustfmt`, `ruff` via `shell: false`, fail-closed on symlinks and out-of-scope files) plus `--check-manifests` / `--sync-manifests` across all 11 Crew plugin manifests. |
 | **Opt-In Local CLI Tool Installer** | [`scripts/install-tools.js`](scripts/install-tools.js) · `npm run tools:check` / `install:tools` | Cross-platform installer for optional local CLIs (`rustygraphify`, `sloptimize`/`st`, `jq`, `sqlite3`) with `--check`, `--dry-run`, `--json`, `shell: false`, scrubbed child env, and zero `curl \| sh` pipes. |
 | **Readiness & 1× Drift Doctor** | [`lib/crew-infra.js`](lib/crew-infra.js) · `crew-flashmob doctor --json` | Local zero-network check for Antigravity `1×` skills-only cleanliness, optional local CLIs, `rustygraphify-out/graph.json` freshness, `.local/wave-telemetry.sqlite`, and offline dataset status (`<= 8 KiB`). |
 | **Offline Datasets, Foundry & MCP Fencing** | [`lib/crew-infra.js`](lib/crew-infra.js) · [`crew-persona.json`](crew-persona.json) | Reads `$CREW_CONFIG_DIR/datasets/` (e.g., `litellm-model-pricing`) offline with SHA-256 verification and local fallback, probes optional `crew` Foundry builtins on demand, enforces `INV-16` env-var-only read-only MCP fencing (`<untrusted_external_human_data>`), and advertises repo-contained `"tooling"` metadata in `crew-persona.json`. |
