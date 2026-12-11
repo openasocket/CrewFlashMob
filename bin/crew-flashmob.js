@@ -451,6 +451,14 @@ function loadPolicyRouter() {
   return policyRouterMod;
 }
 
+let autofixHookMod = null;
+function loadAutofixHook() {
+  if (!autofixHookMod) {
+    autofixHookMod = require('../lib/autofix-hook');
+  }
+  return autofixHookMod;
+}
+
 let crewInfraMod = null;
 function loadCrewInfra() {
   if (!crewInfraMod) {
@@ -1100,6 +1108,8 @@ function formatUsage() {
     '                               Mechanical pre-review gate: ownership, LOC/file budget, O(N) sink scan, <=1KiB condensed test failure (<= 8 KiB)',
     '  route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--cwd <d>] [--json]',
     '                               Deterministic <10ms $0 topology router: graph blast radius + trust boundaries + SQLite model_runs (<= 8 KiB)',
+    '  autofix [--files <p1,p2>] [--plan <p> --handle <h>] [--dry-run] [--check-manifests] [--enclave] [--cwd <d>] [--json]',
+    '                               Slice-bounded deterministic local formatter & Crew manifest lockstep check (<= 8 KiB)',
     '  telemetry record [--db <p>] [--cwd <d>] [--json]',
     '                               Record wave event or array (<= 256 KiB JSON on stdin) into SQLite',
     '  telemetry summary [--db <p>] [--flashmob <slug>] [--persona <id>] [--limit <n>] [--cwd <d>] [--json]',
@@ -2385,6 +2395,130 @@ function runCli(argv, io = {}) {
       exitCode: 0,
       stdout: `${formatPolicyRouteHuman(routeReport)}\n`,
       data: routeReport,
+    };
+  }
+
+  if (cmd === 'autofix') {
+    const autofixHelpText = [
+      'Usage:',
+      '  crew-flashmob autofix [--files <p1,p2>] [--plan <p> --handle <h>] [--base <ref>] [--dry-run] [--check-manifests] [--sync-manifests] [--enclave] [--timeout-ms <n>] [--max-bytes <n>] [--cwd <d>] [--json]',
+    ].join('\n');
+    if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
+      return { ok: true, exitCode: 0, stdout: `${autofixHelpText}\n` };
+    }
+    const flags = parseCommandFlags(args, {
+      commandName: 'autofix',
+      booleans: [
+        '--json',
+        '--dry-run',
+        '--check-manifests',
+        '--sync-manifests',
+        '--enclave',
+        '-h',
+        '--help',
+      ],
+      values: [
+        '--files',
+        '--plan',
+        '--handle',
+        '--slice',
+        '--base',
+        '--timeout-ms',
+        '--max-bytes',
+        '--cwd',
+      ],
+      numericValues: ['--timeout-ms', '--max-bytes'],
+    });
+    if (flags.has('-h') || flags.has('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${autofixHelpText}\n` };
+    }
+    const asJson = flags.has('--json');
+    const explicitCwdFlag = flags.get('--cwd');
+    if (typeof explicitCwdFlag === 'string' && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+      throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+    }
+    const { hasExplicitCwd, rawCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+
+    const {
+      MAX_AUTOFIX_OUTPUT_BYTES,
+      MIN_AUTOFIX_MAX_BYTES,
+      runSliceAutofix,
+      formatAutofixHuman,
+    } = loadAutofixHook();
+
+    const maxBytesRaw = flags.get('--max-bytes');
+    let parsedMaxBytes;
+    if (maxBytesRaw !== undefined) {
+      if (!/^\d+$/.test(maxBytesRaw)) {
+        throw new Error(
+          `Invalid --max-bytes "${maxBytesRaw}": expected integer between ${MIN_AUTOFIX_MAX_BYTES} and ${MAX_AUTOFIX_OUTPUT_BYTES}`
+        );
+      }
+      parsedMaxBytes = Number.parseInt(maxBytesRaw, 10);
+      if (
+        !Number.isSafeInteger(parsedMaxBytes) ||
+        parsedMaxBytes < MIN_AUTOFIX_MAX_BYTES ||
+        parsedMaxBytes > MAX_AUTOFIX_OUTPUT_BYTES
+      ) {
+        throw new Error(
+          `Invalid --max-bytes "${maxBytesRaw}": expected integer between ${MIN_AUTOFIX_MAX_BYTES} and ${MAX_AUTOFIX_OUTPUT_BYTES}`
+        );
+      }
+    }
+
+    const timeoutRaw = flags.get('--timeout-ms');
+    let parsedTimeoutMs;
+    if (timeoutRaw !== undefined) {
+      if (!/^\d+$/.test(timeoutRaw)) {
+        throw new Error(`Invalid --timeout-ms "${timeoutRaw}": expected positive integer milliseconds`);
+      }
+      parsedTimeoutMs = Number.parseInt(timeoutRaw, 10);
+    }
+
+    const planFlag = flags.get('--plan');
+    if (typeof planFlag === 'string' && planFlag.trim().split(/[\\/]+/).includes('..')) {
+      throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --plan: ${planFlag}`);
+    }
+    const planTarget = resolveOptionalCwdPath(planFlag, hasExplicitCwd, rawCwd);
+
+    const requestedBudget =
+      parsedMaxBytes !== undefined ? parsedMaxBytes : MAX_AUTOFIX_OUTPUT_BYTES;
+    const effectiveMaxBytes = asJson ? Math.max(MIN_AUTOFIX_MAX_BYTES, requestedBudget - 1) : requestedBudget;
+
+    const autofixReport = runSliceAutofix({
+      cwd: rawCwd,
+      files: flags.get('--files'),
+      planPath: planTarget,
+      handle: flags.get('--handle') || flags.get('--slice'),
+      baseRef: flags.get('--base'),
+      dryRun: flags.has('--dry-run'),
+      checkManifests: flags.has('--check-manifests'),
+      syncManifests: flags.has('--sync-manifests'),
+      enclave: flags.has('--enclave'),
+      timeoutMs: parsedTimeoutMs,
+      maxBytes: effectiveMaxBytes,
+      env,
+    });
+
+    const exitCode = autofixReport.ok ? 0 : 1;
+    if (asJson) {
+      const jsonStdout = `${JSON.stringify(autofixReport)}\n`;
+      if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_AUTOFIX_OUTPUT_BYTES) {
+        throw new Error(`autofix JSON exceeds ${MAX_AUTOFIX_OUTPUT_BYTES} byte stdout limit`);
+      }
+      return {
+        ok: autofixReport.ok,
+        exitCode,
+        stdout: jsonStdout,
+        data: autofixReport,
+      };
+    }
+
+    return {
+      ok: autofixReport.ok,
+      exitCode,
+      stdout: `${formatAutofixHuman(autofixReport)}\n`,
+      data: autofixReport,
     };
   }
 
