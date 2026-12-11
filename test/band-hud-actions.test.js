@@ -5,30 +5,28 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 
-const {
-  SUPPORTED_PROMPT_WEIGHTS,
-  isProcessOk,
-  resolveHomeDir,
-  resolveCrewConfigDir,
-  isHudHidden,
-  readStatusCache,
-  readSavedPromptWeight,
-  runCrewFlashmobCli,
-  persistPromptWeightSetting,
-  scanWorkspaceRoster,
-  launchDashboardInBrowser,
-} = require('../hooks/band/actions');
 const {
   VALID_PROMPT_WEIGHTS,
   resolveEffectiveModelProfile,
 } = require('../lib/model-profiles');
 const { routeTaskTopology } = require('../lib/policy-router');
 const { buildE2ePrompt } = require('../lib/agent-runner');
+const { syncAllHarnesses } = require('../scripts/install-all');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const CLI_PATH = path.join(REPO_ROOT, 'bin', 'crew-flashmob.js');
+const BAND_ACTIONS_PATH = path.join(REPO_ROOT, 'hooks', 'band', 'actions.mjs');
+
+let bandActionsPromise = null;
+function loadBandActions() {
+  if (!bandActionsPromise) {
+    bandActionsPromise = import(pathToFileURL(BAND_ACTIONS_PATH).href);
+  }
+  return bandActionsPromise;
+}
 
 function createMockBandEngine({ env = {}, files = new Map(), onProcessRun, openUrl } = {}) {
   const envMap = new Map(Object.entries(env));
@@ -75,6 +73,7 @@ function createMockBandEngine({ env = {}, files = new Map(), onProcessRun, openU
 }
 
 test('Band HUD launchDashboardInBrowser opens existing dashboard.html immediately on macOS before background refresh', async () => {
+  const { launchDashboardInBrowser } = await loadBandActions();
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-band-mac-'));
   try {
     const cfgDir = path.join(tmpRoot, 'crew-cfg');
@@ -117,6 +116,7 @@ test('Band HUD launchDashboardInBrowser opens existing dashboard.html immediatel
 });
 
 test('Band HUD launchDashboardInBrowser builds missing dashboard.html via absolute-node fallback when bare PATH fails, then opens', async () => {
+  const { launchDashboardInBrowser } = await loadBandActions();
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-band-build-'));
   try {
     const fakeHome = path.join(tmpRoot, 'home');
@@ -170,38 +170,39 @@ test('Band HUD launchDashboardInBrowser builds missing dashboard.html via absolu
 });
 
 test('Band HUD launchDashboardInBrowser walks launcher fallbacks on non-zero exit and NEVER silently swallows total failure', async () => {
+  const { launchDashboardInBrowser } = await loadBandActions();
   const htmlFile = '/tmp/cfm-fake-telemetry/telemetry/dashboard.html';
   const files = new Map([
     [htmlFile, '<html></html>'],
     ['/usr/bin/open', 'bin'],
   ]);
 
-  // 1. Walks /usr/bin/open -> open -> /usr/bin/open file:// -> ui.openUrl
-  const openedUrls = [];
+  // 1. Walks /usr/bin/open -> open -> /usr/bin/open file:// until one succeeds
   const { $, calls } = createMockBandEngine({
     env: { HOME: '/Users/testuser', CREW_CONFIG_DIR: '/tmp/cfm-fake-telemetry' },
     files,
     onProcessRun(argv) {
       if (argv[0] === '/usr/bin/uname') return { exitCode: 0, stdout: 'Darwin\n', stderr: '' };
-      if (argv[0] === '/usr/bin/open' || argv[0] === 'open') {
+      if (argv[0] === '/usr/bin/open' && argv[1] === htmlFile) {
         return { exitCode: 1, stdout: '', stderr: 'LSOpenURLsWithRole() failed (-10810)' };
+      }
+      if (argv[0] === 'open') {
+        return { exitCode: 1, stdout: '', stderr: 'open failed' };
+      }
+      if (argv[0] === '/usr/bin/open' && argv[1] === `file://${encodeURI(htmlFile)}`) {
+        return { exitCode: 0, stdout: '', stderr: '' };
       }
       return { exitCode: 0, stdout: '', stderr: '' };
     },
-    async openUrl(url) {
-      openedUrls.push(url);
-    },
   });
 
-  const uiRes = await launchDashboardInBrowser($);
-  assert.equal(uiRes.launcherUsed, 'ui.openUrl');
-  assert.equal(openedUrls.length, 1);
-  assert.equal(openedUrls[0], `file://${encodeURI(htmlFile)}`);
+  const fallbackRes = await launchDashboardInBrowser($);
+  assert.equal(fallbackRes.launcherUsed, '/usr/bin/open');
   assert.ok(calls.some((a) => a[0] === '/usr/bin/open' && a[1] === htmlFile));
   assert.ok(calls.some((a) => a[0] === 'open' && a[1] === htmlFile));
   assert.ok(calls.some((a) => a[0] === '/usr/bin/open' && a[1] === `file://${encodeURI(htmlFile)}`));
 
-  // 2. Without ui.openUrl, non-zero exit codes MUST throw diagnostic error (never silent no-op)
+  // 2. When every OS launcher exits non-zero, MUST throw diagnostic error (never silent no-op)
   const { $: failEngine } = createMockBandEngine({
     env: { HOME: '/Users/testuser', CREW_CONFIG_DIR: '/tmp/cfm-fake-telemetry' },
     files,
@@ -231,6 +232,7 @@ test('Band HUD launchDashboardInBrowser walks launcher fallbacks on non-zero exi
 });
 
 test('Band HUD launchDashboardInBrowser supports Linux xdg-open and Windows cmd start', async () => {
+  const { launchDashboardInBrowser } = await loadBandActions();
   const linuxHtml = '/tmp/linux-cfg/telemetry/dashboard.html';
   const linuxFiles = new Map([[linuxHtml, '<html></html>']]);
   const { $: linuxEngine, calls: linuxCalls } = createMockBandEngine({
@@ -267,6 +269,11 @@ test('Band HUD launchDashboardInBrowser supports Linux xdg-open and Windows cmd 
 });
 
 test('Band HUD promptWeight buttons stay in strict contract parity with model-profiles, CLI, policy-router, and agent-runner', async () => {
+  const {
+    SUPPORTED_PROMPT_WEIGHTS,
+    persistPromptWeightSetting,
+    readSavedPromptWeight,
+  } = await loadBandActions();
   // 1. Every weight exposed by the Band HUD MUST be accepted by lib/model-profiles.js
   for (const w of SUPPORTED_PROMPT_WEIGHTS) {
     assert.ok(
@@ -387,6 +394,15 @@ test('Band HUD promptWeight buttons stay in strict contract parity with model-pr
 });
 
 test('Band HUD helper actions (status cache, hidden toggle, roster scan, exit-code normalization) behave deterministically', async () => {
+  const {
+    isProcessOk,
+    resolveHomeDir,
+    resolveCrewConfigDir,
+    isHudHidden,
+    readStatusCache,
+    scanWorkspaceRoster,
+    runCrewFlashmobCli,
+  } = await loadBandActions();
   assert.equal(isProcessOk({ exitCode: 0 }), true);
   assert.equal(isProcessOk({ code: 0 }), true);
   assert.equal(isProcessOk({ exitCode: 1 }), false);
@@ -442,4 +458,56 @@ test('Band HUD helper actions (status cache, hidden toggle, roster scan, exit-co
   // runCrewFlashmobCli returns failure result cleanly when no fallback exists
   const cliFail = await runCrewFlashmobCli($, ['--help']);
   assert.equal(cliFail.exitCode, 1);
+});
+
+test('Claude CLI Band HUD passes static checker invariants and real `claude plugin validate --json` with 0 errors and 0 hook warnings', () => {
+  const actionsSrc = fs.readFileSync(BAND_ACTIONS_PATH, 'utf8');
+  const registerSrc = fs.readFileSync(path.join(REPO_ROOT, 'hooks', 'band', 'register.tsx'), 'utf8');
+
+  // 1. Static invariants required by Claude Code plugin analyzer
+  assert.match(actionsSrc, /\bexport\s+(?:async\s+)?function\s+launchDashboardInBrowser\b/);
+  assert.doesNotMatch(actionsSrc, /\bmodule\.exports\b/, 'hooks/band/actions.mjs must use ESM exports, never CommonJS module.exports');
+  assert.doesNotMatch(actionsSrc, /typeof\s+\$\./, 'never value-test $ SDK methods (Claude plugin checker rejects typeof $.ui.*)');
+  assert.doesNotMatch(actionsSrc, /\$\.ui\s*&&/, 'never read $.ui as a runtime boolean value');
+  assert.doesNotMatch(actionsSrc, /\$\.ui\.openUrl\b/, 'never call unsupported $.ui.openUrl API');
+  assert.doesNotMatch(registerSrc, /\$\.ui\.openUrl\b/, 'register.tsx must never call unsupported $.ui.openUrl API');
+  assert.match(registerSrc, /from '\.\/actions\.mjs'/, 'register.tsx must import ESM ./actions.mjs');
+
+  // 2. When real `claude` CLI is available on PATH, validate the staged Claude Code bundle end-to-end
+  const claudeProbe = spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 5000 });
+  if (claudeProbe.status !== 0) return;
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-claude-validate-'));
+  try {
+    fs.mkdirSync(path.join(tmp, '.claude'), { recursive: true });
+    syncAllHarnesses({
+      env: { ...process.env, HOME: tmp, CREW_CONFIG_DIR: path.join(tmp, 'cfg') },
+      harnesses: ['claude'],
+      autoPull: false,
+      skipDashboard: true,
+      linkBin: false,
+    });
+    const ver = require('../package.json').version;
+    const bundleDir = path.join(tmp, '.claude', 'plugins', 'cache', 'crew-flashmob', 'crew-flashmob', ver);
+    const valRes = spawnSync('claude', ['plugin', 'validate', '--json', bundleDir], {
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    assert.equal(valRes.status, 0, `claude plugin validate failed:\n${valRes.stdout}\n${valRes.stderr}`);
+    const parsed = JSON.parse(valRes.stdout);
+    assert.equal(parsed.success, true, `expected claude plugin validate success: ${valRes.stdout}`);
+    assert.deepEqual(parsed.manifest.errors, []);
+
+    const hooksEntry = (parsed.contents || []).find((c) => c.file.endsWith('hooks/claude-band.json'));
+    assert.ok(hooksEntry, 'claude plugin validate must inspect hooks/claude-band.json');
+    assert.deepEqual(hooksEntry.errors, [], `hooks/claude-band.json errors: ${JSON.stringify(hooksEntry.errors)}`);
+    assert.deepEqual(hooksEntry.warnings, [], `hooks/claude-band.json warnings: ${JSON.stringify(hooksEntry.warnings)}`);
+    const registerEntry = (parsed.contents || []).find((c) => c.file.endsWith('hooks/band/register.tsx'));
+    if (registerEntry) {
+      assert.deepEqual(registerEntry.errors, []);
+      assert.deepEqual(registerEntry.warnings, []);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

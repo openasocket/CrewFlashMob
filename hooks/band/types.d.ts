@@ -22,6 +22,12 @@ export type EngagedMember = {
 export type CrewHudState = {
   promptWeight: PromptWeight
   fullAuto: boolean
+  autoUpdateEnabled: boolean
+  autoUpdateIntervalHours: number
+  autoUpdateStatus: string
+  installedVersion: string | null
+  latestVersion: string | null
+  lastCheckedAt: string | null
   modelId: string
   baselineCostUsd: number
   taskCostUsd: number

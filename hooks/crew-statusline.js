@@ -8,6 +8,7 @@
 
 const fs = require('fs');
 const { renderStatusBar } = require('../lib/status-bar');
+const { maybeSpawnBackgroundUpdateCheck } = require('../lib/auto-update');
 
 const MAX_LIVE_STDIN_BYTES = 64 * 1024;
 
@@ -64,6 +65,12 @@ try {
     env: process.env,
   });
   process.stdout.write(res.text);
+  // Non-blocking (<1ms check) 8-hour auto-update trigger when running in a CLI harness
+  try {
+    maybeSpawnBackgroundUpdateCheck({ harness, env: process.env });
+  } catch {
+    // Fail-open; never slow down or pollute statusLine
+  }
 } catch {
   // Never fail or pollute a user's prompt status line
   process.exit(0);

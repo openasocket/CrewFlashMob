@@ -2,6 +2,7 @@ import type { EngineInterface } from 'claude-code'
 import type { EngagedMember, PromptWeight } from './types'
 
 export const SUPPORTED_PROMPT_WEIGHTS: readonly PromptWeight[]
+export const DEFAULT_AUTO_UPDATE_INTERVAL_HOURS: number
 
 export function isProcessOk(res: unknown): boolean
 export function normalizeProcessResult(res: unknown): {
@@ -21,6 +22,34 @@ export function readStatusCache($: EngineInterface): Promise<{
   cacheHitPct: number
 }>
 export function readSavedPromptWeight($: EngineInterface, modelId: string): Promise<PromptWeight | null>
+export type BandAutoUpdateSetting = {
+  enabled: boolean
+  intervalHours: number
+  status: string
+  installedVersion: string | null
+  latestVersion: string | null
+  lastCheckedAt: string | null
+}
+export function readAutoUpdateSetting($: EngineInterface): Promise<BandAutoUpdateSetting>
+export function isBandAutoUpdateDue(autoUpdate: BandAutoUpdateSetting, nowMs?: number): boolean
+export function persistAutoUpdateSetting(
+  $: EngineInterface,
+  patch: { enabled?: boolean; intervalHours?: number }
+): Promise<boolean>
+export function maybeTriggerBandAutoUpdate(
+  $: EngineInterface,
+  autoUpdate: BandAutoUpdateSetting,
+  nowMs?: number
+): Promise<{ triggered: boolean; reason: string }>
+export function runManualBandUpdateCheck($: EngineInterface): Promise<{
+  ok?: boolean
+  updated?: boolean
+  status?: string
+  previousVersion?: string
+  installedVersion?: string
+  latestVersion?: string
+  error?: string
+}>
 export function runCrewFlashmobCli(
   $: EngineInterface,
   cliArgs: string[]

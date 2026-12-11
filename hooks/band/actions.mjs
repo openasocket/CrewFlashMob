@@ -1,23 +1,28 @@
-'use strict';
 /**
- * Pure, directly testable runtime actions for the CrewFlashMob Claude Code
+ * Pure, directly testable ESM runtime actions for the CrewFlashMob Claude Code
  * AbovePrompt Band HUD (`hooks/band/register.tsx`).
  *
- * Kept free of JSX and virtual `claude-code` runtime imports so Node.js 18/20/22
- * (`node --test`) can execute every interactive HUD action (dashboard browser
- * launching, restricted-PATH CLI resolution, promptWeight persistence, status
- * cache loading, and workspace roster discovery) end-to-end against mocks and
- * real CLI subprocesses.
+ * Uses native ES module `export` declarations (required by Claude Code's static
+ * plugin analyzer and natively importable by Node.js 18/20/22 `node --test`
+ * without JSX or virtual `claude-code` runtime imports).
+ *
+ * Static-checker invariants:
+ * - Always call `$.<noun>.<method>(...)` directly (never probe SDK methods as
+ *   runtime values).
+ * - Only invoke supported Claude Code EngineInterface methods.
  */
 
-const SUPPORTED_PROMPT_WEIGHTS = Object.freeze(['lean', 'guided', 'strict']);
+export const SUPPORTED_PROMPT_WEIGHTS = Object.freeze(['lean', 'guided', 'strict']);
+export const DEFAULT_AUTO_UPDATE_INTERVAL_HOURS = 8;
+const MIN_AUTO_UPDATE_INTERVAL_HOURS = 1;
+const MAX_AUTO_UPDATE_INTERVAL_HOURS = 168;
 
-function isProcessOk(res) {
+export function isProcessOk(res) {
   if (!res || typeof res !== 'object') return false;
   return res.exitCode === 0 || res.code === 0;
 }
 
-function normalizeProcessResult(res) {
+export function normalizeProcessResult(res) {
   const rec = res && typeof res === 'object' ? res : {};
   const exitCode =
     typeof rec.exitCode === 'number'
@@ -32,11 +37,11 @@ function normalizeProcessResult(res) {
   };
 }
 
-async function resolveHomeDir($) {
+export async function resolveHomeDir($) {
   return (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE')) ?? '';
 }
 
-async function resolveCrewConfigDir($) {
+export async function resolveCrewConfigDir($) {
   const explicit = (await $.env.get('CREW_CONFIG_DIR'))?.trim();
   if (explicit) return explicit;
   const xdg = (await $.env.get('XDG_CONFIG_HOME'))?.trim();
@@ -44,7 +49,7 @@ async function resolveCrewConfigDir($) {
   return `${base}/crew`;
 }
 
-async function isHudHidden($) {
+export async function isHudHidden($) {
   const claudeDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${await resolveHomeDir($)}/.claude`;
   try {
     return (await $.fs.read(`${claudeDir}/.crew-flashmob-band`)).trim() === 'off';
@@ -53,7 +58,7 @@ async function isHudHidden($) {
   }
 }
 
-async function readStatusCache($) {
+export async function readStatusCache($) {
   const cfgDir = await resolveCrewConfigDir($);
   try {
     const raw = await $.fs.read(`${cfgDir}/telemetry/status-cache.json`);
@@ -78,7 +83,7 @@ async function readStatusCache($) {
   }
 }
 
-async function readSavedPromptWeight($, modelId) {
+export async function readSavedPromptWeight($, modelId) {
   const cfgDir = await resolveCrewConfigDir($);
   try {
     const raw = await $.fs.read(`${cfgDir}/model-profiles.json`);
@@ -93,15 +98,97 @@ async function readSavedPromptWeight($, modelId) {
   return null;
 }
 
-async function runCrewFlashmobCli($, cliArgs) {
+function parseBoolEnv(raw) {
+  if (raw === undefined || raw === null) return null;
+  const s = String(raw).trim().toLowerCase();
+  if (s === '1' || s === 'true' || s === 'yes' || s === 'on') return true;
+  if (s === '0' || s === 'false' || s === 'no' || s === 'off') return false;
+  return null;
+}
+
+export async function readAutoUpdateSetting($) {
+  const cfgDir = await resolveCrewConfigDir($);
+  const envKill = parseBoolEnv(await $.env.get('CREW_AUTO_UPDATE'));
+  const defaults = {
+    enabled: envKill === false ? false : true,
+    intervalHours: DEFAULT_AUTO_UPDATE_INTERVAL_HOURS,
+    status: 'idle',
+    installedVersion: null,
+    latestVersion: null,
+    lastCheckedAt: null,
+  };
+  try {
+    const raw = await $.fs.read(`${cfgDir}/auto-update.json`);
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const hours = Number(parsed.intervalHours);
+      const intervalHours =
+        Number.isInteger(hours) &&
+        hours >= MIN_AUTO_UPDATE_INTERVAL_HOURS &&
+        hours <= MAX_AUTO_UPDATE_INTERVAL_HOURS
+          ? hours
+          : DEFAULT_AUTO_UPDATE_INTERVAL_HOURS;
+      return {
+        enabled: envKill === false ? false : typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+        intervalHours,
+        status: typeof parsed.lastCheckStatus === 'string' && parsed.lastCheckStatus.trim()
+          ? parsed.lastCheckStatus.trim()
+          : 'idle',
+        installedVersion: typeof parsed.installedVersion === 'string' && parsed.installedVersion.trim()
+          ? parsed.installedVersion.trim()
+          : null,
+        latestVersion: typeof parsed.latestVersion === 'string' && parsed.latestVersion.trim()
+          ? parsed.latestVersion.trim()
+          : null,
+        lastCheckedAt: typeof parsed.lastCheckedAt === 'string' && parsed.lastCheckedAt.trim()
+          ? parsed.lastCheckedAt.trim()
+          : null,
+      };
+    }
+  } catch {
+    // ignore missing or unreadable auto-update.json
+  }
+  return defaults;
+}
+
+export function isBandAutoUpdateDue(autoUpdate, nowMs = Date.now()) {
+  if (!autoUpdate || autoUpdate.enabled !== true) return false;
+  const hours = Number.isInteger(autoUpdate.intervalHours) && autoUpdate.intervalHours >= MIN_AUTO_UPDATE_INTERVAL_HOURS
+    ? autoUpdate.intervalHours
+    : DEFAULT_AUTO_UPDATE_INTERVAL_HOURS;
+  if (!autoUpdate.lastCheckedAt) return true;
+  const lastMs = Date.parse(autoUpdate.lastCheckedAt);
+  if (!Number.isFinite(lastMs)) return true;
+  return nowMs >= lastMs + hours * 60 * 60 * 1000;
+}
+
+export async function runCrewFlashmobCli($, cliArgs) {
+  const pluginRoot = (await $.env.get('CLAUDE_PLUGIN_ROOT'))?.trim() || '';
+  const homeDir = await resolveHomeDir($);
+  const claudeDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? (homeDir ? `${homeDir}/.claude` : '');
+  const nodeCandidates = ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node', 'node'];
+
+  // 1. Prefer the exact bundled CLI matching the loaded Claude Code plugin version
+  if (pluginRoot) {
+    const bundledCli = `${pluginRoot}/bin/crew-flashmob.js`;
+    if (await $.fs.exists(bundledCli).catch(() => false)) {
+      for (const nodeBin of nodeCandidates) {
+        if (nodeBin.startsWith('/') && !(await $.fs.exists(nodeBin).catch(() => false))) continue;
+        const res = normalizeProcessResult(
+          await $.process.run([nodeBin, bundledCli, ...cliArgs]).catch(() => ({ exitCode: 1 }))
+        );
+        if (res.exitCode === 0) return res;
+      }
+    }
+  }
+
+  // 2. Fallback to PATH `crew-flashmob`
   const direct = normalizeProcessResult(
     await $.process.run(['crew-flashmob', ...cliArgs]).catch(() => ({ exitCode: 1 }))
   );
   if (direct.exitCode === 0) return direct;
 
-  const homeDir = await resolveHomeDir($);
-  const claudeDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? (homeDir ? `${homeDir}/.claude` : '');
-
+  // 3. Fallback to ~/.local/bin/crew-flashmob shim
   if (homeDir) {
     const localShim = `${homeDir}/.local/bin/crew-flashmob`;
     if (await $.fs.exists(localShim).catch(() => false)) {
@@ -112,10 +199,10 @@ async function runCrewFlashmobCli($, cliArgs) {
     }
   }
 
+  // 4. Fallback to Claude marketplace bundle script via absolute node binary
   const cliCandidates = claudeDir
     ? [`${claudeDir}/plugins/marketplaces/crew-flashmob/bin/crew-flashmob.js`]
     : [];
-  const nodeCandidates = ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node', 'node'];
 
   for (const scriptPath of cliCandidates) {
     if (!(await $.fs.exists(scriptPath).catch(() => false))) continue;
@@ -131,7 +218,7 @@ async function runCrewFlashmobCli($, cliArgs) {
   return direct;
 }
 
-async function persistPromptWeightSetting($, modelId, nextWeight) {
+export async function persistPromptWeightSetting($, modelId, nextWeight) {
   const targetModel = modelId || 'default';
   // Prefer canonical CLI so atomic symlink-safe writes & validation stay centralized
   const cliRes = await runCrewFlashmobCli($, [
@@ -174,7 +261,84 @@ async function persistPromptWeightSetting($, modelId, nextWeight) {
   }
 }
 
-async function scanWorkspaceRoster($, rootDir, parsers) {
+export async function persistAutoUpdateSetting($, { enabled, intervalHours } = {}) {
+  const cliArgs = ['update', 'config'];
+  if (enabled === true) cliArgs.push('--enable');
+  else if (enabled === false) cliArgs.push('--disable');
+  if (
+    Number.isInteger(intervalHours) &&
+    intervalHours >= MIN_AUTO_UPDATE_INTERVAL_HOURS &&
+    intervalHours <= MAX_AUTO_UPDATE_INTERVAL_HOURS
+  ) {
+    cliArgs.push('--interval-hours', String(intervalHours));
+  }
+  cliArgs.push('--json');
+
+  const cliRes = await runCrewFlashmobCli($, cliArgs);
+  if (cliRes.exitCode === 0) return true;
+
+  // Fallback: direct JSON update inside $CREW_CONFIG_DIR/auto-update.json
+  try {
+    const cfgDir = await resolveCrewConfigDir($);
+    const file = `${cfgDir}/auto-update.json`;
+    let doc = {
+      schemaVersion: 1,
+      enabled: true,
+      intervalHours: DEFAULT_AUTO_UPDATE_INTERVAL_HOURS,
+      lastCheckStatus: 'idle',
+    };
+    try {
+      const parsed = JSON.parse(await $.fs.read(file));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        doc = { ...doc, ...parsed };
+      }
+    } catch {
+      // start fresh
+    }
+    if (typeof enabled === 'boolean') doc.enabled = enabled;
+    if (
+      Number.isInteger(intervalHours) &&
+      intervalHours >= MIN_AUTO_UPDATE_INTERVAL_HOURS &&
+      intervalHours <= MAX_AUTO_UPDATE_INTERVAL_HOURS
+    ) {
+      doc.intervalHours = intervalHours;
+    }
+    await $.fs.write(file, `${JSON.stringify(doc, null, 2)}\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function maybeTriggerBandAutoUpdate($, autoUpdate, nowMs = Date.now()) {
+  const enclave = parseBoolEnv(await $.env.get('CREW_ENCLAVE')) === true;
+  const noNet = parseBoolEnv(await $.env.get('CREW_NO_NETWORK')) === true;
+  const envKill = parseBoolEnv(await $.env.get('CREW_AUTO_UPDATE')) === false;
+  if (enclave || noNet || envKill) {
+    return { triggered: false, reason: envKill ? 'disabled' : 'enclave' };
+  }
+  if (!isBandAutoUpdateDue(autoUpdate, nowMs)) {
+    return { triggered: false, reason: autoUpdate && autoUpdate.enabled ? 'not_due' : 'disabled' };
+  }
+  // Fire-and-forget background check inside Claude Code CLI harness so UI never stalls
+  void runCrewFlashmobCli($, ['update', 'check', '--background', '--harness', 'claude']).catch(() => {});
+  return { triggered: true, reason: 'due' };
+}
+
+export async function runManualBandUpdateCheck($) {
+  const res = await runCrewFlashmobCli($, ['update', 'check', '--force', '--harness', 'claude', '--json']);
+  if (res.exitCode !== 0 && !res.stdout.trim().startsWith('{')) {
+    return { ok: false, status: 'error', error: res.stderr.trim() || 'update check failed' };
+  }
+  try {
+    const parsed = JSON.parse(res.stdout);
+    return parsed && typeof parsed === 'object' ? parsed : { ok: false, status: 'error' };
+  } catch {
+    return { ok: res.exitCode === 0, status: res.exitCode === 0 ? 'up_to_date' : 'error' };
+  }
+}
+
+export async function scanWorkspaceRoster($, rootDir, parsers) {
   const collected = [];
   let activeBoards = 0;
   let activeSlug = null;
@@ -220,16 +384,14 @@ async function scanWorkspaceRoster($, rootDir, parsers) {
   };
 }
 
-async function launchDashboardInBrowser($) {
+export async function launchDashboardInBrowser($) {
   const cfgDir = await resolveCrewConfigDir($);
   const htmlFile = `${cfgDir}/telemetry/dashboard.html`;
   const homeDir = await resolveHomeDir($);
 
   const existedBefore = await $.fs.exists(htmlFile).catch(() => false);
   if (!existedBefore) {
-    if ($.ui && typeof $.ui.toast === 'function') {
-      $.ui.toast('Building Crew HQ dashboard…');
-    }
+    $.ui.toast('Building Crew HQ dashboard…');
     await runCrewFlashmobCli($, ['dashboard', '--no-open']).catch(() => ({
       exitCode: 1,
       stdout: '',
@@ -262,8 +424,7 @@ async function launchDashboardInBrowser($) {
   if (isWin) {
     launchCandidates = [['cmd', '/c', 'start', '', htmlFile]];
   } else {
-    const unameRes = await $.process
-      .run(['/usr/bin/uname'])
+    const unameRes = await $.process.run(['/usr/bin/uname'])
       .catch(() => $.process.run(['uname']))
       .catch(() => ({ stdout: '' }));
     const unameOut = typeof unameRes?.stdout === 'string' ? unameRes.stdout.trim() : '';
@@ -295,23 +456,11 @@ async function launchDashboardInBrowser($) {
     if (attempt.err) lastErr = attempt.err;
   }
 
-  if (!opened && $.ui && typeof $.ui.openUrl === 'function') {
-    try {
-      await $.ui.openUrl(fileUrl);
-      opened = true;
-      launcherUsed = 'ui.openUrl';
-    } catch (e) {
-      lastErr = e instanceof Error ? e.message : String(e);
-    }
-  }
-
   if (!opened) {
     throw new Error(lastErr ? `browser launch failed (${lastErr})` : `unable to open ${htmlFile}`);
   }
 
-  if ($.ui && typeof $.ui.toast === 'function') {
-    $.ui.toast('Opened Crew HQ dashboard');
-  }
+  $.ui.toast('Opened Crew HQ dashboard');
 
   // Refresh dashboard.html asynchronously when opening an existing file so clicks never stall 3+ seconds
   if (existedBefore) {
@@ -320,18 +469,3 @@ async function launchDashboardInBrowser($) {
 
   return { ok: true, htmlFile, fileUrl, launcherUsed, existedBefore };
 }
-
-module.exports = {
-  SUPPORTED_PROMPT_WEIGHTS,
-  isProcessOk,
-  normalizeProcessResult,
-  resolveHomeDir,
-  resolveCrewConfigDir,
-  isHudHidden,
-  readStatusCache,
-  readSavedPromptWeight,
-  runCrewFlashmobCli,
-  persistPromptWeightSetting,
-  scanWorkspaceRoster,
-  launchDashboardInBrowser,
-};

@@ -120,6 +120,14 @@ function loadStatusBar() {
   return statusBarMod;
 }
 
+let autoUpdateMod = null;
+function loadAutoUpdate() {
+  if (!autoUpdateMod) {
+    autoUpdateMod = require('../lib/auto-update');
+  }
+  return autoUpdateMod;
+}
+
 let graphOwnerMod = null;
 function loadGraphOwner() {
   if (!graphOwnerMod) {
@@ -1171,6 +1179,12 @@ function formatUsage() {
     '                               Build standalone Crew HQ & Command Center HTML dashboard + SQLite telemetry cache (zero LLM tokens, <= 8 KiB JSON)',
     '  statusbar [--harness claude|codex|antigravity|auto] [--format ansi|plain|json] [--cwd <d>]',
     '                               Render instant zero-token CLI status bar from local status-cache.json',
+    '  update status [--harness <id>] [--json]',
+    '                               Show 8-hour auto-update config, installed/latest version, and next check window',
+    '  update config [--enable|--disable|--toggle] [--interval-hours <1..168>] [--json]',
+    '                               Configure CLI status bar auto-update toggle and check interval in $CREW_CONFIG_DIR/auto-update.json',
+    '  update check [--harness <id>] [--force] [--check-only] [--background] [--json]',
+    '                               Check for newer CrewFlashMob release (every 8h by default) and auto-update when running in a CLI harness',
     '  wins record [--file <p>] [--cwd <d>] [--json]',
     '                               Verify & append crew.verifiable-wins.v1 JSON/JSONL records from stdin (unverified = 0.00 VV)',
     '  wins list [--file <p>] [--persona <id>] [--cwd <d>] [--json]',
@@ -3707,6 +3721,145 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     };
   }
 
+  if (cmd === 'update') {
+    const sub = args.shift();
+    if (!sub || sub === '-h' || sub === '--help') {
+      return {
+        ok: true,
+        stdout: [
+          'Usage:',
+          '  crew-flashmob update status [--harness <id>] [--json]',
+          '  crew-flashmob update config [--enable|--disable|--toggle] [--interval-hours <1..168>] [--json]',
+          '  crew-flashmob update check [--harness <id>] [--force] [--check-only] [--background] [--json]',
+          '',
+        ].join('\n'),
+      };
+    }
+
+    const {
+      getAutoUpdateStatusSummary,
+      updateAutoUpdateConfig,
+      checkAndMaybeAutoUpdate,
+      parseIntervalHours,
+    } = loadAutoUpdate();
+
+    if (sub === 'status') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'update status',
+        booleans: ['--json'],
+        values: ['--harness'],
+      });
+      const asJson = flags.has('--json');
+      const summary = getAutoUpdateStatusSummary({
+        env,
+        harness: flags.get('--harness') || null,
+      });
+      const lines = [
+        `CrewFlashMob Auto-Update: ${summary.enabled ? 'ENABLED' : 'DISABLED'} (every ${summary.intervalHours}h)`,
+        `  Installed Version : v${summary.installedVersion}`,
+        `  Latest Known      : ${summary.latestVersion ? `v${summary.latestVersion}` : '(not checked yet)'}`,
+        `  Status            : ${summary.status}${summary.enclaveBlocked ? ' (enclave/no-network)' : ''}`,
+        `  CLI Harness       : ${summary.harness} (${summary.isCliHarness ? 'eligible for auto-update' : 'non-CLI; check-only'})`,
+        `  Last Checked      : ${summary.lastCheckedAt || 'never'}`,
+        `  Next Check        : ${summary.nextCheckAt || 'disabled'}`,
+        ...(summary.lastUpdatedAt ? [`  Last Updated      : ${summary.lastUpdatedAt} (from v${summary.lastUpdatedFrom || '?'})`] : []),
+        ...(summary.lastError ? [`  Last Error        : ${summary.lastError}`] : []),
+      ];
+      return {
+        ok: true,
+        stdout: asJson ? `${JSON.stringify(summary)}\n` : `${lines.join('\n')}\n`,
+        data: summary,
+      };
+    }
+
+    if (sub === 'config') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'update config',
+        booleans: ['--enable', '--disable', '--toggle', '--json'],
+        values: ['--interval-hours'],
+        numericValues: ['--interval-hours'],
+      });
+      const modeFlags = [flags.has('--enable'), flags.has('--disable'), flags.has('--toggle')].filter(Boolean).length;
+      if (modeFlags > 1) {
+        throw new Error('Specify at most one of --enable, --disable, or --toggle');
+      }
+      const patch = {};
+      if (flags.has('--enable')) patch.enabled = true;
+      if (flags.has('--disable')) patch.enabled = false;
+      if (flags.has('--toggle')) patch.toggle = true;
+      if (flags.get('--interval-hours') !== undefined) {
+        patch.intervalHours = parseIntervalHours(flags.get('--interval-hours'));
+      }
+      const saved = updateAutoUpdateConfig(patch, { env });
+      const summary = getAutoUpdateStatusSummary({ env });
+      const asJson = flags.has('--json');
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(summary)}\n`
+          : `CrewFlashMob auto-update -> ${saved.enabled ? 'ENABLED' : 'DISABLED'} (interval: ${saved.intervalHours}h)\n`,
+        data: summary,
+      };
+    }
+
+    if (sub === 'check') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'update check',
+        booleans: ['--force', '--check-only', '--background', '--json'],
+        values: ['--harness'],
+      });
+      const asJson = flags.has('--json');
+      const background = flags.has('--background');
+      const checkOpts = {
+        env,
+        harness: flags.get('--harness') || null,
+        force: flags.has('--force'),
+        checkOnly: flags.has('--check-only'),
+      };
+      return {
+        ok: true,
+        stdout: '',
+        asyncTask: async () => {
+          const res = await checkAndMaybeAutoUpdate(checkOpts);
+          if (background) {
+            return { ok: true, stdout: '', exitCode: 0, data: res };
+          }
+          if (asJson) {
+            return {
+              ok: res.ok !== false,
+              stdout: `${JSON.stringify(res)}\n`,
+              exitCode: res.ok === false ? 1 : 0,
+              data: res,
+            };
+          }
+          const msg = res.updated
+            ? `Updated CrewFlashMob v${res.previousVersion} -> v${res.installedVersion} (${res.harness})`
+            : res.status === 'up_to_date'
+              ? `CrewFlashMob v${res.installedVersion} is up to date`
+              : res.status === 'update_available'
+                ? `CrewFlashMob update available: v${res.installedVersion} -> v${res.latestVersion}${res.error ? ` (${res.error})` : ''}`
+                : res.status === 'skipped_non_cli'
+                  ? `CrewFlashMob update available: v${res.installedVersion} -> v${res.latestVersion} (skipped auto-update outside CLI harness: ${res.harness})`
+                  : res.status === 'skipped_disabled'
+                    ? 'CrewFlashMob auto-update is disabled (run `crew-flashmob update config --enable` or use `--force`)'
+                    : res.status === 'skipped_enclave'
+                      ? 'CrewFlashMob auto-update skipped (enclave/no-network mode)'
+                      : res.status === 'error'
+                        ? `CrewFlashMob update check failed: ${res.error || 'unknown error'}`
+                        : `CrewFlashMob auto-update status: ${res.status}${res.nextCheckAt ? ` (next check ${res.nextCheckAt})` : ''}`;
+          return {
+            ok: res.ok !== false,
+            stdout: `${msg}\n`,
+            exitCode: res.ok === false ? 1 : 0,
+            data: res,
+          };
+        },
+      };
+    }
+
+    throw new Error(`Unknown update subcommand: ${sub} (expected: status, config, check)`);
+  }
+
   if (cmd === 'wins') {
     const sub = args.shift();
     if (sub === 'record') {
@@ -4274,7 +4427,21 @@ if (require.main === module) {
     if (res && res.stdout) {
       process.stdout.write(res.stdout);
     }
-    if (res && res.serveConfig) {
+    if (res && typeof res.asyncTask === 'function') {
+      Promise.resolve(res.asyncTask())
+        .then((asyncRes) => {
+          if (asyncRes && asyncRes.stdout) {
+            process.stdout.write(asyncRes.stdout);
+          }
+          if (asyncRes && (asyncRes.ok === false || (typeof asyncRes.exitCode === 'number' && asyncRes.exitCode !== 0))) {
+            process.exit(typeof asyncRes.exitCode === 'number' && asyncRes.exitCode !== 0 ? asyncRes.exitCode : 1);
+          }
+        })
+        .catch((err) => {
+          process.stderr.write(`Error: ${err && err.message ? err.message : String(err)}\n`);
+          process.exit(1);
+        });
+    } else if (res && res.serveConfig) {
       const { createCrewHqServer } = loadHqServer();
       const srv = createCrewHqServer(res.serveConfig);
       srv

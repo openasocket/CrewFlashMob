@@ -35,19 +35,30 @@ import {
   sumTokenBuckets,
 } from './analyzer'
 import {
+  DEFAULT_AUTO_UPDATE_INTERVAL_HOURS,
   SUPPORTED_PROMPT_WEIGHTS,
   isHudHidden,
   launchDashboardInBrowser,
+  maybeTriggerBandAutoUpdate,
+  persistAutoUpdateSetting,
   persistPromptWeightSetting,
+  readAutoUpdateSetting,
   readSavedPromptWeight,
   readStatusCache,
+  runManualBandUpdateCheck,
   scanWorkspaceRoster as scanWorkspaceRosterWithParsers,
-} from './actions'
+} from './actions.mjs'
 import type { CrewHudState, EngagedMember, GateTestStatus, PromptWeight } from './types'
 
 const INITIAL_HUD_STATE: CrewHudState = {
   promptWeight: 'lean',
   fullAuto: false,
+  autoUpdateEnabled: true,
+  autoUpdateIntervalHours: DEFAULT_AUTO_UPDATE_INTERVAL_HOURS,
+  autoUpdateStatus: 'idle',
+  installedVersion: null,
+  latestVersion: null,
+  lastCheckedAt: null,
   modelId: '',
   baselineCostUsd: 0,
   taskCostUsd: 0,
@@ -102,6 +113,7 @@ async function initializeHudSession($: EngineInterface) {
   const sessionId = await $.session.id().catch(() => '')
   const usage = await $.session.usage().catch(() => undefined)
   const cache = await readStatusCache($)
+  const autoUpd = await readAutoUpdateSetting($)
   const wsRoster = await scanWorkspaceRoster($, rootDir)
 
   const savedWeight = await readSavedPromptWeight($, '')
@@ -114,6 +126,12 @@ async function initializeHudSession($: EngineInterface) {
     ...prev,
     promptWeight,
     fullAuto: storedFullAuto,
+    autoUpdateEnabled: autoUpd.enabled,
+    autoUpdateIntervalHours: autoUpd.intervalHours,
+    autoUpdateStatus: autoUpd.status,
+    installedVersion: autoUpd.installedVersion,
+    latestVersion: autoUpd.latestVersion,
+    lastCheckedAt: autoUpd.lastCheckedAt,
     expandedDrawer,
     projectName,
     sessionId,
@@ -127,6 +145,8 @@ async function initializeHudSession($: EngineInterface) {
     engagedRoster: mergeEngagedRoster(prev.engagedRoster, wsRoster.roster),
     baselineCostUsd: usage?.cost?.usd ?? prev.baselineCostUsd,
   }))
+
+  void maybeTriggerBandAutoUpdate($, autoUpd).catch(() => {})
 }
 
 export const register: Register = (on) => {
@@ -160,20 +180,15 @@ export const register: Register = (on) => {
 
   on('tool.call', async ($, evt, next) => {
     // Detect engaged personas from Skill, Agent/Task, or SKILL.md Read calls
-    const toolName = String(evt.tool ?? '')
     const liveMentions: (EngagedMember | null)[] = []
-    if (toolName === 'Read' && typeof evt.file_path === 'string' && evt.file_path.includes('SKILL.md')) {
+    if (evt.tool === 'Read' && typeof evt.file_path === 'string' && evt.file_path.includes('SKILL.md')) {
       liveMentions.push(resolveRosterMember(evt.file_path))
-    } else if (toolName === 'Skill') {
-      const skillArg = (evt as Record<string, unknown>).skill ?? (evt as Record<string, unknown>).name
-      liveMentions.push(resolveRosterMember(skillArg))
-    } else if (toolName === 'Agent' || toolName === 'Task') {
-      const rawDesc = String(
-        (evt as Record<string, unknown>).subagent_type ??
-          (evt as Record<string, unknown>).description ??
-          (evt as Record<string, unknown>).prompt ??
-          ''
-      )
+    } else if (evt.tool === 'Skill') {
+      const skillEvt = evt as Record<string, unknown>
+      liveMentions.push(resolveRosterMember(skillEvt.skill ?? skillEvt.name))
+    } else if (evt.tool === 'Agent' || String(evt.tool) === 'Task') {
+      const agentEvt = evt as Record<string, unknown>
+      const rawDesc = String(agentEvt.subagent_type ?? agentEvt.description ?? agentEvt.prompt ?? '')
       liveMentions.push(resolveRosterMember(rawDesc), ...detectRosterMentionsInText(rawDesc))
     }
 
@@ -184,7 +199,7 @@ export const register: Register = (on) => {
       }))
     }
 
-    if (toolName === 'Bash') {
+    if (evt.tool === 'Bash') {
       const outcome = await next(evt)
       if (outcome.deny !== undefined) {
         await update($, hudAtom, (s) => ({ ...s, guardBlockCount: s.guardBlockCount + 1 }))
@@ -197,11 +212,11 @@ export const register: Register = (on) => {
       return outcome
     }
 
-    if (toolName !== 'Edit' && toolName !== 'Write') return next(evt)
+    if (evt.tool !== 'Edit' && evt.tool !== 'Write') return next(evt)
 
     const targetPath = evt.file_path
-    const beforeText = toolName === 'Write' ? await $.fs.read(targetPath).catch(() => '') : evt.old_string ?? ''
-    const afterText = toolName === 'Write' ? evt.content ?? '' : evt.new_string ?? ''
+    const beforeText = evt.tool === 'Write' ? await $.fs.read(targetPath).catch(() => '') : evt.old_string ?? ''
+    const afterText = evt.tool === 'Write' ? evt.content ?? '' : evt.new_string ?? ''
     const outcome = await next(evt)
 
     if (outcome.deny !== undefined) {
@@ -245,6 +260,7 @@ export const register: Register = (on) => {
     const repo = await $.session.repo().catch(() => null)
     const rootDir = repo?.root ?? (await $.session.cwd())
     const cache = await readStatusCache($)
+    const autoUpd = await readAutoUpdateSetting($)
     const wsRoster = await scanWorkspaceRoster($, rootDir)
 
     await update($, hudAtom, (s) => {
@@ -258,6 +274,12 @@ export const register: Register = (on) => {
         recentTurnCosts: [...s.recentTurnCosts, turnDeltaCost].slice(-16),
         tokenBuckets: turnUsage ? accumulateTokenBuckets(s.tokenBuckets, turnUsage) : s.tokenBuckets,
         activeDurationMs: s.activeDurationMs + (evt.durationMs ?? 0),
+        autoUpdateEnabled: autoUpd.enabled,
+        autoUpdateIntervalHours: autoUpd.intervalHours,
+        autoUpdateStatus: autoUpd.status,
+        installedVersion: autoUpd.installedVersion,
+        latestVersion: autoUpd.latestVersion,
+        lastCheckedAt: autoUpd.lastCheckedAt,
         installedAgents: cache.installedAgents || s.installedAgents,
         totalVerifiedVvu: cache.totalVerifiedVvu,
         verifiedWins: cache.verifiedWins,
@@ -268,6 +290,8 @@ export const register: Register = (on) => {
         engagedRoster: mergeEngagedRoster(s.engagedRoster, wsRoster.roster),
       }
     })
+
+    void maybeTriggerBandAutoUpdate($, autoUpd).catch(() => {})
 
     return next(evt)
   }).catch(($, evt, next) => next(evt))
@@ -301,13 +325,62 @@ export const register: Register = (on) => {
       $.ui.toast(`Crew Full-Auto Pushback -> ${nextAuto ? 'ON' : 'OFF'}`)
     }
 
+    const toggleAutoUpdate = async () => {
+      const nextEnabled = !state.autoUpdateEnabled
+      await update($, hudAtom, (s) => ({ ...s, autoUpdateEnabled: nextEnabled }))
+      const ok = await persistAutoUpdateSetting($, {
+        enabled: nextEnabled,
+        intervalHours: state.autoUpdateIntervalHours,
+      })
+      $.ui.toast(
+        ok
+          ? `Crew Auto-Update (${state.autoUpdateIntervalHours}h) -> ${nextEnabled ? 'ON' : 'OFF'}`
+          : `Crew Auto-Update -> ${nextEnabled ? 'ON' : 'OFF'} (session only)`
+      )
+      if (nextEnabled) {
+        const latest = await readAutoUpdateSetting($)
+        void maybeTriggerBandAutoUpdate($, latest).catch(() => {})
+      }
+    }
+
+    const runUpdateNow = async () => {
+      $.ui.toast('Checking CrewFlashMob updates…')
+      const res = await runManualBandUpdateCheck($)
+      const latest = await readAutoUpdateSetting($)
+      await update($, hudAtom, (s) => ({
+        ...s,
+        autoUpdateEnabled: latest.enabled,
+        autoUpdateIntervalHours: latest.intervalHours,
+        autoUpdateStatus: latest.status,
+        installedVersion: latest.installedVersion,
+        latestVersion: latest.latestVersion,
+        lastCheckedAt: latest.lastCheckedAt,
+      }))
+      if (res.updated) {
+        $.ui.toast(`Updated CrewFlashMob -> v${res.installedVersion ?? latest.latestVersion ?? ''}`)
+      } else if (res.status === 'up_to_date') {
+        $.ui.toast(`CrewFlashMob v${res.installedVersion ?? latest.installedVersion ?? ''} is up to date`)
+      } else if (res.status === 'update_available') {
+        $.ui.toast(`Update v${res.latestVersion ?? ''} available${res.error ? ` (${res.error})` : ''}`)
+      } else {
+        $.ui.toast(`Update check: ${res.error || res.status || 'done'}`)
+      }
+    }
+
     const refreshHud = async () => {
       const repo = await $.session.repo().catch(() => null)
       const rootDir = repo?.root ?? (await $.session.cwd())
       const cache = await readStatusCache($)
+      const autoUpd = await readAutoUpdateSetting($)
       const wsRoster = await scanWorkspaceRoster($, rootDir)
       await update($, hudAtom, (s) => ({
         ...s,
+        autoUpdateEnabled: autoUpd.enabled,
+        autoUpdateIntervalHours: autoUpd.intervalHours,
+        autoUpdateStatus: autoUpd.status,
+        installedVersion: autoUpd.installedVersion,
+        latestVersion: autoUpd.latestVersion,
+        lastCheckedAt: autoUpd.lastCheckedAt,
         installedAgents: cache.installedAgents,
         totalVerifiedVvu: cache.totalVerifiedVvu,
         verifiedWins: cache.verifiedWins,
@@ -320,9 +393,21 @@ export const register: Register = (on) => {
       $.ui.toast('Crew HQ status & roster refreshed')
     }
 
-    const triggerPlan = () => $.command.run({ command: 'crew-flashmob:crew-plan', args: '' })
-    const triggerMob = () => $.command.run({ command: 'crew-flashmob:crew-flashmob', args: '' })
-    const triggerAudit = () => $.command.run({ command: 'crew-flashmob:crew', args: 'audit' })
+    const triggerPlan = () =>
+      $.command.run({ command: 'crew-flashmob:crew-plan', args: '' }).catch((err) => {
+        const detail = err instanceof Error && err.message ? err.message.slice(0, 100) : 'failed to run /crew-plan'
+        $.ui.toast(`crew-flashmob: ${detail}`)
+      })
+    const triggerMob = () =>
+      $.command.run({ command: 'crew-flashmob:crew-flashmob', args: '' }).catch((err) => {
+        const detail = err instanceof Error && err.message ? err.message.slice(0, 100) : 'failed to run /crew-flashmob'
+        $.ui.toast(`crew-flashmob: ${detail}`)
+      })
+    const triggerAudit = () =>
+      $.command.run({ command: 'crew-flashmob:crew', args: 'audit' }).catch((err) => {
+        const detail = err instanceof Error && err.message ? err.message.slice(0, 100) : 'failed to run /crew audit'
+        $.ui.toast(`crew-flashmob: ${detail}`)
+      })
     const openDashboard = () =>
       launchDashboardInBrowser($).catch((err) => {
         const detail = err instanceof Error && err.message ? err.message.slice(0, 120) : 'unable to launch dashboard.html'
@@ -367,6 +452,14 @@ export const register: Register = (on) => {
             </Text>
           )}
           {state.guardBlockCount > 0 && <Text color="warning">🛡️ {state.guardBlockCount}</Text>}
+          {state.autoUpdateStatus === 'updated' && state.latestVersion && (
+            <Text color="success">↑v{state.latestVersion}</Text>
+          )}
+          {state.autoUpdateStatus === 'update_available' && state.latestVersion && (
+            <Button key="cfm-upd-now" plain onPress={runUpdateNow}>
+              <Text color="warning">↑v{state.latestVersion}</Text>
+            </Button>
+          )}
           <Box flexGrow={1} />
           <Button key="cfm-plan" plain label="Plan" onPress={triggerPlan} />
           <Button key="cfm-mob" plain label="Mob" onPress={triggerMob} />
@@ -412,7 +505,9 @@ export const register: Register = (on) => {
         id: 'value',
         heading: 'crew hq value',
         primaryValue: `${state.totalVerifiedVvu.toFixed(1)} VV (${state.verifiedWins} wins)`,
-        secondaryNote: `${state.installedAgents} agents${state.readinessGrade ? ` · Grade ${state.readinessGrade}` : ''}`,
+        secondaryNote: `${state.installedAgents} agents${state.readinessGrade ? ` · Grade ${state.readinessGrade}` : ''} · ${
+          state.autoUpdateEnabled ? `upd:${state.autoUpdateIntervalHours}h` : 'upd:off'
+        }`,
         statusTone: state.verifiedWins > 0 ? 'success' : undefined,
       },
     ]
@@ -435,10 +530,11 @@ export const register: Register = (on) => {
       })
     }
 
+    const dividerWidth = Math.max(1, Math.floor(evt.props.bodyColumns ?? 40))
     let detailsNode = (
       <Box flexDirection="column">
         <Text dimColor wrap="truncate-end">
-          {'─'.repeat(evt.props.bodyColumns)}
+          {'─'.repeat(dividerWidth)}
         </Text>
         <Box flexDirection="row" gap={2}>
           {cards.map((c) => (
@@ -490,6 +586,12 @@ export const register: Register = (on) => {
             label={state.fullAuto ? 'auto:on' : 'auto:off'}
             {...(state.fullAuto ? { variant: 'primary' as const } : { plain: true as const, dimColor: true })}
             onPress={toggleFullAuto}
+          />
+          <Button
+            key="cfm-upd"
+            label={state.autoUpdateEnabled ? `upd:${state.autoUpdateIntervalHours}h` : 'upd:off'}
+            {...(state.autoUpdateEnabled ? { variant: 'primary' as const } : { plain: true as const, dimColor: true })}
+            onPress={toggleAutoUpdate}
           />
           <Box flexGrow={1} />
           <Button key="cfm-copy" plain label="Copy" onPress={copyReport} />

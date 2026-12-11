@@ -10,6 +10,7 @@
 
 const fs = require('fs');
 const { ingestHookEvent } = require('../lib/hq-telemetry');
+const { maybeSpawnBackgroundUpdateCheck } = require('../lib/auto-update');
 
 function readBoundedEventPayload(argv) {
   // Codex `notify` passes event JSON as the final CLI argument
@@ -54,6 +55,8 @@ try {
     cwd: (payload && payload.cwd) || process.cwd(),
     env: process.env,
   });
+  // Non-blocking (<1ms check) 8-hour auto-update trigger when running in a CLI harness (0 stdout bytes)
+  maybeSpawnBackgroundUpdateCheck({ harness, env: process.env });
 } catch {
   // Fail-open on hook execution so we never interrupt user turns
 }
