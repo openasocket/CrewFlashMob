@@ -347,7 +347,7 @@ test('2. Bug 5 red-team (board-audit): hand-crafted board spoofing writes: true 
 
     const cliRes = runCli(['board', 'audit', '--file', boardFile, '--plan', planFile, '--json'], {
       cwd: tmpDir,
-      env: {},
+      env: { HOME: tmpDir, CREW_CONFIG_DIR: path.join(tmpDir, '.crew-cfg') },
     });
     assert.equal(cliRes.ok, false);
     assert.equal(cliRes.exitCode, 1);

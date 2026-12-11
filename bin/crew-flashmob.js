@@ -1518,12 +1518,25 @@ function runCli(argv, io = {}) {
     };
   }
 
+function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCwd) {
+  if (hasExplicitCwd && resolvedCwd) {
+    return resolvedCwd;
+  }
+  const slugDir = path.dirname(resolvedBoardPath);
+  const fmDir = path.dirname(slugDir);
+  const crewDir = path.dirname(fmDir);
+  if (path.basename(fmDir) === 'flashmob' && path.basename(crewDir) === '.crew') {
+    return path.dirname(crewDir);
+  }
+  return path.dirname(resolvedBoardPath);
+}
+
   if (cmd === 'board') {
     const boardHelpText = [
       'Usage:',
       '  crew-flashmob board validate --file <board.md> [--json]',
       '  crew-flashmob board post --file <board.md> --flashmob <slug> --number <n> --from <handle> --to <handle> [--body <text>] [--json]',
-      '  crew-flashmob board audit --file <board.md> [--plan <plan.json>] [--max-rounds <n>] [--cwd <d>] [--json]',
+      '  crew-flashmob board audit --file <board.md> [--plan <plan.json>] [--max-rounds <n>] [--cwd <d>] [--no-record] [--json]',
       '  crew-flashmob board feed --file <board.md> --for <handle> [--plan <plan.json>] [--since <n>] [--urgent-only] [--advance-cursor] [--max-bytes <n>] [--graph <p>] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
@@ -1639,20 +1652,22 @@ function runCli(argv, io = {}) {
     if (sub === 'audit') {
       const flags = parseCommandFlags(args, {
         commandName: 'board audit',
-        booleans: ['--json'],
+        booleans: ['--json', '--no-record'],
         values: ['--file', '--plan', '--max-rounds', '--cwd'],
         numericValues: ['--max-rounds'],
       });
       const asJson = flags.has('--json');
+      const noRecord = flags.has('--no-record');
       const fileFlag = flags.get('--file');
       if (!fileFlag) {
         throw new Error('Missing required --file <path>');
       }
-      const { hasExplicitCwd, rawCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
 
       const fileTarget = resolveOptionalCwdPath(fileFlag, hasExplicitCwd, rawCwd);
       assertNoAncestorSymlinks(fileTarget, 'board file');
-      const boardText = readRegularFileBounded(path.resolve(fileTarget), MAX_BOARD_BYTES, 'board file');
+      const resolvedBoardPath = path.resolve(fileTarget);
+      const boardText = readRegularFileBounded(resolvedBoardPath, MAX_BOARD_BYTES, 'board file');
 
       const planFlag = flags.get('--plan');
       let plan;
@@ -1688,6 +1703,23 @@ function runCli(argv, io = {}) {
         maxReviewRounds,
         maxBytes: asJson ? MAX_BOARD_AUDIT_OUTPUT_BYTES - 1 : MAX_BOARD_AUDIT_OUTPUT_BYTES,
       });
+      if (!noRecord) {
+        try {
+          const { recordLiveFlashmobFromBoard } = loadHqTelemetry();
+          const telemetryCwd = resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCwd);
+          recordLiveFlashmobFromBoard({
+            boardText,
+            plan,
+            flashmobSlug: report.flashmob || '',
+            auditReport: report,
+            cwd: telemetryCwd,
+            env,
+            settleMode: 'audit',
+          });
+        } catch {
+          // Fail-open: board audit verdict & exit code must never break on telemetry recording
+        }
+      }
       return {
         ok: report.readyToLand,
         exitCode: report.readyToLand ? 0 : 1,
@@ -1912,6 +1944,31 @@ function runCli(argv, io = {}) {
         body,
         cwd: enforceContainment ? resolvedCwd : undefined,
       });
+
+      // Fail-open auto-recording of deduplicated verifier wave_events on verdict posts
+      try {
+        const { classifyVerdictPostBody, extractBoardLiveTelemetry } = loadHqTelemetry();
+        if (classifyVerdictPostBody(body) !== null) {
+          const resolvedBoardPath = path.resolve(fileTarget);
+          const updatedBoardText = readRegularFileBounded(resolvedBoardPath, MAX_BOARD_BYTES, 'board file');
+          const telemetryCwd = resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCwd);
+          const extracted = extractBoardLiveTelemetry({
+            boardText: updatedBoardText,
+            plan,
+            cwd: telemetryCwd,
+            env,
+          });
+          if (extracted.waveEvents.length > 0) {
+            const { recordWaveEventsDeduplicated } = loadWaveTelemetry();
+            recordWaveEventsDeduplicated(extracted.waveEvents, {
+              cwd: telemetryCwd,
+              env,
+            });
+          }
+        }
+      } catch {
+        // Fail-open: never block wave ingest-output on local telemetry write errors
+      }
 
       if (asJson) {
         const jsonStdout = `${JSON.stringify(result)}\n`;
@@ -3778,7 +3835,7 @@ function runCli(argv, io = {}) {
       const flags = parseCommandFlags(subArgs, {
         commandName: 'models export',
         booleans: ['--json', '--group-by-version'],
-        values: ['--out', '--format', '--model', '--task-type', '--work-domain', '--topology', '--persona', '--outcome', '--cwd'],
+        values: ['--out', '--format', '--model', '--task-type', '--work-domain', '--topology', '--persona', '--outcome', '--source', '--workspace-hash', '--cwd'],
       });
       const asJson = flags.has('--json');
       const outFlag = flags.get('--out');
@@ -3796,6 +3853,8 @@ function runCli(argv, io = {}) {
         topology: flags.get('--topology'),
         persona: flags.get('--persona'),
         outcome: flags.get('--outcome'),
+        runSource: flags.get('--source'),
+        workspaceHash: flags.get('--workspace-hash'),
         groupByVersion: flags.has('--group-by-version'),
         cwd: resolvedCwd,
         env,
@@ -3814,19 +3873,25 @@ function runCli(argv, io = {}) {
         commandName: 'models record',
         booleans: ['--json', '--success', '--failed', '--timed-out', '--timeout'],
         values: [
-          '--model', '--version', '--harness', '--task-type', '--work-domain', '--task-label', '--benchmark-id',
+          '--run-id', '--model', '--version', '--harness', '--task-type', '--work-domain', '--task-label', '--benchmark-id',
           '--persona', '--lane', '--topology', '--prompt-weight', '--slices', '--score',
           '--checks-passed', '--checks-total', '--vvu', '--retries', '--rejections',
           '--wall-clock-ms', '--input-tokens', '--output-tokens', '--cached-tokens',
-          '--cost-usd', '--outcome', '--failure-reason', '--exit-code', '--notes',
+          '--cost-usd', '--outcome', '--source', '--workspace-hash', '--failure-reason', '--exit-code', '--notes',
         ],
         allowFreeTextValues: ['--notes', '--failure-reason'],
       });
       const asJson = flags.has('--json');
+      const rawWsHashFlag = flags.get('--workspace-hash');
+      if (rawWsHashFlag !== undefined && !/^[0-9a-f]{16,64}$/i.test(String(rawWsHashFlag).trim())) {
+        throw new Error('Invalid --workspace-hash: expected 16-char lowercase hex SHA-256 prefix (never a raw filesystem path)');
+      }
+      const explicitSourceFlag = flags.get('--source');
       let payload;
       if (flags.get('--model') || flags.get('--harness')) {
         const isTimedOut = flags.has('--timed-out') || flags.has('--timeout');
         payload = {
+          runId: flags.get('--run-id'),
           modelId: flags.get('--model') || '',
           modelVersion: flags.get('--version'),
           harness: flags.get('--harness') || 'unknown',
@@ -3841,6 +3906,8 @@ function runCli(argv, io = {}) {
           sliceCount: flags.get('--slices') ? Number(flags.get('--slices')) : 1,
           success: flags.has('--failed') || isTimedOut ? false : true,
           outcome: flags.get('--outcome'),
+          runSource: explicitSourceFlag,
+          workspaceHash: rawWsHashFlag,
           timedOut: isTimedOut,
           failureReason: flags.get('--failure-reason'),
           exitCode: flags.get('--exit-code') !== undefined ? Number(flags.get('--exit-code')) : undefined,
@@ -3864,12 +3931,12 @@ function runCli(argv, io = {}) {
         }
         payload = JSON.parse(raw);
       }
-      const res = recordModelRun(payload, { env });
+      const res = recordModelRun(payload, { env, strictRunSource: explicitSourceFlag !== undefined });
       return {
         ok: true,
         stdout: asJson
           ? `${JSON.stringify(res)}\n`
-          : `Recorded model run (${res.backend}): ${res.run.modelId}@${res.run.modelVersion} [${res.run.taskType}/${res.run.topology}/${res.run.promptWeight}] outcome=${res.run.outcome} score=${res.run.score}% latency=${res.run.wallClockMs}ms\n`,
+          : `Recorded model run (${res.backend}): ${res.run.modelId}@${res.run.modelVersion} [${res.run.taskType}/${res.run.topology}/${res.run.promptWeight}] source=${res.run.runSource} outcome=${res.run.outcome} score=${res.run.score}% latency=${res.run.wallClockMs}ms\n`,
         data: res,
       };
     }
@@ -4021,7 +4088,7 @@ function runCli(argv, io = {}) {
     const flags = parseCommandFlags(subArgs, {
       commandName: 'models stats',
       booleans: ['--json', '--group-by-version'],
-      values: ['--model', '--task-type', '--work-domain', '--topology', '--persona', '--outcome', '--limit', '--offset'],
+      values: ['--model', '--task-type', '--work-domain', '--topology', '--persona', '--outcome', '--source', '--workspace-hash', '--limit', '--offset'],
       numericValues: ['--limit', '--offset'],
     });
     const asJson = flags.has('--json');
@@ -4035,14 +4102,17 @@ function runCli(argv, io = {}) {
       topology: flags.get('--topology'),
       persona: flags.get('--persona'),
       outcome: flags.get('--outcome'),
+      runSource: flags.get('--source'),
+      workspaceHash: flags.get('--workspace-hash'),
       groupByVersion: flags.has('--group-by-version'),
       limit: limitVal,
       offset: offsetVal,
       maxBytes: asJson ? MAX_MODEL_OUTPUT_BYTES - 1 : MAX_MODEL_OUTPUT_BYTES,
     });
     const fmtCost = (v, pricedRuns) => (v === null || v === undefined ? 'unpriced' : `$${v}${pricedRuns !== undefined ? ` (n=${pricedRuns})` : ''}`);
+    const inProgSuffix = summary.inProgressCount > 0 ? `, inProgress=${summary.inProgressCount}` : '';
     const lines = [
-      `Model Performance Telemetry (${summary.totalRuns} run(s), ${summary.modelsTracked} model(s), backend=${summary.backend}):`,
+      `Model Performance Telemetry (${summary.totalRuns} run(s)${inProgSuffix}, ${summary.modelsTracked} model(s), backend=${summary.backend}):`,
       ...(summary.byModel.length === 0
         ? ['  (no model runs recorded yet)']
         : summary.byModel.map(

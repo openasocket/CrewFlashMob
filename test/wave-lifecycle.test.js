@@ -130,7 +130,16 @@ test('full multi-wave CLI lifecycle chains plan --semantic-check -> verify-diff 
     post('billing-slice', 'coordinator', 'Updated src/billing/invoice.js; tests pass.');
     post('neckbeard-reviewer', 'coordinator', 'Verified auth-slice and billing-slice: PASS.');
 
-    const auditRes = runCli(['board', 'audit', '--file', boardFile, '--plan', planFile, '--cwd', tmpDir, '--json'], { cwd: tmpDir });
+    const fakeHome = path.join(tmpDir, '.isolated-home');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    const isolatedEnv = {
+      ...process.env,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      XDG_CONFIG_HOME: path.join(fakeHome, '.config'),
+      CREW_CONFIG_DIR: path.join(fakeHome, '.config', 'crew'),
+    };
+    const auditRes = runCli(['board', 'audit', '--file', boardFile, '--plan', planFile, '--cwd', tmpDir, '--no-record', '--json'], { cwd: tmpDir, env: isolatedEnv });
     assert.equal(auditRes.status, 0, `board audit failed: ${auditRes.stderr}`);
     const auditPayload = JSON.parse(auditRes.stdout);
     assert.equal(auditPayload.readyToLand, true, `expected readyToLand: ${auditRes.stdout}`);
@@ -190,15 +199,6 @@ test('full multi-wave CLI lifecycle chains plan --semantic-check -> verify-diff 
     assert.ok(Buffer.byteLength(recoRes.stdout, 'utf8') <= 8192);
 
     // 6. Doctor check on the same workspace (hermetic HOME so host crew-home symlinks never leak in)
-    const fakeHome = path.join(tmpDir, '.isolated-home');
-    fs.mkdirSync(fakeHome, { recursive: true });
-    const isolatedEnv = {
-      ...process.env,
-      HOME: fakeHome,
-      USERPROFILE: fakeHome,
-      XDG_CONFIG_HOME: path.join(fakeHome, '.config'),
-      CREW_CONFIG_DIR: path.join(fakeHome, '.config', 'crew'),
-    };
     const docRes = runCli(['doctor', '--cwd', tmpDir, '--json'], { cwd: tmpDir, env: isolatedEnv });
     assert.equal(docRes.status, 0, `doctor failed: ${docRes.stderr}`);
     const docPayload = JSON.parse(docRes.stdout);

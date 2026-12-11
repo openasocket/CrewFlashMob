@@ -433,9 +433,10 @@ test('3. symlinked --file or --plan fails closed, oversized audit diagnostics st
     assert.ok(bloatedReport.unknownSenders.length > 0);
     assert.ok(bloatedReport.unknownSenders.length < spoofCount);
 
+    const isolatedEnv = { ...process.env, HOME: tmpDir, CREW_CONFIG_DIR: path.join(tmpDir, '.crew-cfg') };
     const bloatedFile = path.join(realDir, 'bloated-board.md');
     fs.writeFileSync(bloatedFile, bloatedBoard, 'utf8');
-    const cliBloated = runCli(['board', 'audit', '--file', bloatedFile, '--plan', planFile, '--json']);
+    const cliBloated = runCli(['board', 'audit', '--file', bloatedFile, '--plan', planFile, '--json'], { env: isolatedEnv });
     assert.equal(cliBloated.ok, false);
     assert.equal(cliBloated.exitCode, 1);
     assert.ok(
@@ -478,14 +479,14 @@ test('3. symlinked --file or --plan fails closed, oversized audit diagnostics st
     assert.throws(() => capBoardAuditReport(syntheticCapped, 256), /too small/);
 
     // 3c. CLI round-trip (runCli + real subprocess) for passing (exit 0) and failing (exit 1) boards
-    const cliPass = runCli(['board', 'audit', '--file', boardFile, '--plan', planFile, '--json']);
+    const cliPass = runCli(['board', 'audit', '--file', boardFile, '--plan', planFile, '--json'], { env: isolatedEnv });
     assert.equal(cliPass.ok, true);
     assert.equal(cliPass.exitCode, 0);
     const passJson = JSON.parse(cliPass.stdout);
     assert.equal(passJson.readyToLand, true);
     assert.equal(passJson.recommendedGitTrailer, plan.gitTrailer);
 
-    const cliPassHuman = runCli(['board', 'audit', '--file', boardFile, '--plan', planFile]);
+    const cliPassHuman = runCli(['board', 'audit', '--file', boardFile, '--plan', planFile], { env: isolatedEnv });
     assert.equal(cliPassHuman.ok, true);
     assert.match(cliPassHuman.stdout, /Board Audit READY TO LAND/);
     assert.match(cliPassHuman.stdout, /Git Trailer:/);
@@ -493,7 +494,7 @@ test('3. symlinked --file or --plan fails closed, oversized audit diagnostics st
     const procPass = spawnSync(
       process.execPath,
       [CLI_BIN, 'board', 'audit', '--file', boardFile, '--plan', planFile, '--json'],
-      { encoding: 'utf8', shell: false }
+      { encoding: 'utf8', shell: false, env: isolatedEnv }
     );
     assert.equal(procPass.status, 0, procPass.stderr);
     assert.equal(JSON.parse(procPass.stdout).readyToLand, true);
@@ -501,7 +502,7 @@ test('3. symlinked --file or --plan fails closed, oversized audit diagnostics st
     const procFail = spawnSync(
       process.execPath,
       [CLI_BIN, 'board', 'audit', '--file', bloatedFile, '--plan', planFile, '--json'],
-      { encoding: 'utf8', shell: false }
+      { encoding: 'utf8', shell: false, env: isolatedEnv }
     );
     assert.equal(procFail.status, 1, procFail.stderr);
     assert.equal(JSON.parse(procFail.stdout).readyToLand, false);
@@ -617,7 +618,8 @@ test('4. checker-review regressions: 1:4 early-verifier round count, Gate 1 empt
     fs.writeFileSync(path.join(workDir, 'board.md'), staggeredBoard, 'utf8');
     fs.writeFileSync(path.join(workDir, 'plan.json'), JSON.stringify(simple), 'utf8');
 
-    const relRes = runCli(['board', 'audit', '--file', 'board.md', '--plan', 'plan.json', '--json'], { cwd: workDir });
+    const relEnv = { HOME: tmpDir, CREW_CONFIG_DIR: path.join(tmpDir, '.crew-cfg') };
+    const relRes = runCli(['board', 'audit', '--file', 'board.md', '--plan', 'plan.json', '--json'], { cwd: workDir, env: relEnv });
     assert.equal(relRes.ok, true);
     assert.equal(relRes.exitCode, 0);
     assert.equal(JSON.parse(relRes.stdout).readyToLand, true);
@@ -837,7 +839,9 @@ test('6. Bug 5 regression: legacy plan JSON omitting entry.writes with "You insp
     fs.writeFileSync(boardPath, legacyBoard, 'utf8');
     fs.writeFileSync(planPath, JSON.stringify(legacyPlan, null, 2), 'utf8');
 
-    const cliRes = runCli(['board', 'audit', '--file', boardPath, '--plan', planPath, '--json']);
+    const cliRes = runCli(['board', 'audit', '--file', boardPath, '--plan', planPath, '--json'], {
+      env: { HOME: tmpDir, CREW_CONFIG_DIR: path.join(tmpDir, '.crew-cfg') },
+    });
     assert.equal(cliRes.ok, true);
     assert.equal(cliRes.exitCode, 0);
     const parsed = JSON.parse(cliRes.stdout);

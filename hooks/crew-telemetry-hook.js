@@ -3,7 +3,8 @@
 /**
  * Zero-token CrewFlashMob local telemetry hook receiver.
  * Invoked on Claude Code Stop/SessionEnd, Codex CLI notify, or Antigravity hooks.
- * Updates local SQLite session cache + status-cache.json with ZERO LLM tokens
+ * Updates local SQLite session cache, `status-cache.json`, live `model_runs`,
+ * and deduplicated `.local/wave-telemetry.sqlite` wave events with ZERO LLM tokens
  * and exits 0 cleanly so it never blocks an interactive CLI session.
  */
 

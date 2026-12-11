@@ -687,7 +687,7 @@ test('planFullCrewAudit + board audit end-to-end compatibility on 10-agent pure 
 
       const auditRes = runCli(
         ['board', 'audit', '--cwd', tmpDir, '--file', `${w.flashmob}-board.md`, '--plan', 'audit-plan.json', '--json'],
-        { cwd: tmpDir, env: {} }
+        { cwd: tmpDir, env: { HOME: tmpDir, CREW_CONFIG_DIR: path.join(tmpDir, '.crew-cfg') } }
       );
       assert.equal(auditRes.ok, true);
       assert.equal(auditRes.exitCode, 0);
@@ -1608,7 +1608,7 @@ test('planFullCrewAudit and CLI audit-plan wire sharding, .neckbeard.json trust-
     fs.writeFileSync(path.join(tmpDir, 'fine-board.md'), waveBoard, 'utf8');
     const boardRes = runCli(
       ['board', 'audit', '--cwd', tmpDir, '--file', 'fine-board.md', '--plan', 'fine-plan.json', '--json'],
-      { cwd: tmpDir, env: {} }
+      { cwd: tmpDir, env: { HOME: tmpDir, CREW_CONFIG_DIR: path.join(tmpDir, '.crew-cfg') } }
     );
     assert.equal(boardRes.ok, true);
 
