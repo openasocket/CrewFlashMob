@@ -1714,9 +1714,15 @@ function installLocalBinShims(home, opts) {
     throw new Error('Unsafe CLI shim target: expected non-empty path without null bytes');
   }
   const isWin = process.platform === 'win32';
+  const nodeExec = typeof process.execPath === 'string' && process.execPath.trim() && !process.execPath.includes('\0')
+    ? process.execPath.trim()
+    : '';
+  const quotedTarget = shellSingleQuote(targetScript);
   const content = isWin
     ? formatWindowsCmdShim(targetScript)
-    : `#!/usr/bin/env sh\nexec node ${shellSingleQuote(targetScript)} "$@"\n`;
+    : nodeExec
+      ? `#!/usr/bin/env sh\nif [ -x ${shellSingleQuote(nodeExec)} ]; then\n  exec ${shellSingleQuote(nodeExec)} ${quotedTarget} "$@"\nfi\nexec node ${quotedTarget} "$@"\n`
+      : `#!/usr/bin/env sh\nexec node ${quotedTarget} "$@"\n`;
   for (const name of ['crew-flashmob', 'crew-mob']) {
     const shimPath = path.join(binDir, isWin ? `${name}.cmd` : name);
     writeAtomicNoFollow(shimPath, content, `${name} CLI shim`, 0o755, home);

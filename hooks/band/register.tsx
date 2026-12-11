@@ -34,9 +34,16 @@ import {
   resolveRosterMember,
   sumTokenBuckets,
 } from './analyzer'
+import {
+  SUPPORTED_PROMPT_WEIGHTS,
+  isHudHidden,
+  launchDashboardInBrowser,
+  persistPromptWeightSetting,
+  readSavedPromptWeight,
+  readStatusCache,
+  scanWorkspaceRoster as scanWorkspaceRosterWithParsers,
+} from './actions'
 import type { CrewHudState, EngagedMember, GateTestStatus, PromptWeight } from './types'
-
-const SUPPORTED_PROMPT_WEIGHTS: readonly PromptWeight[] = ['lean', 'guided', 'strict']
 
 const INITIAL_HUD_STATE: CrewHudState = {
   promptWeight: 'lean',
@@ -78,173 +85,12 @@ const basenameOf = (p: string) => {
   return (end === p.length ? p : p.slice(0, end)).split('/').pop() ?? p
 }
 
-async function resolveHomeDir($: EngineInterface): Promise<string> {
-  return (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE')) ?? ''
-}
-
-async function resolveCrewConfigDir($: EngineInterface): Promise<string> {
-  const explicit = (await $.env.get('CREW_CONFIG_DIR'))?.trim()
-  if (explicit) return explicit
-  const xdg = (await $.env.get('XDG_CONFIG_HOME'))?.trim()
-  const base = xdg || `${await resolveHomeDir($)}/.config`
-  return `${base}/crew`
-}
-
-async function isHudHidden($: EngineInterface): Promise<boolean> {
-  const claudeDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${await resolveHomeDir($)}/.claude`
-  try {
-    return (await $.fs.read(`${claudeDir}/.crew-flashmob-band`)).trim() === 'off'
-  } catch {
-    return false
-  }
-}
-
-async function readStatusCache($: EngineInterface) {
-  const cfgDir = await resolveCrewConfigDir($)
-  try {
-    const raw = await $.fs.read(`${cfgDir}/telemetry/status-cache.json`)
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    return {
-      installedAgents: Number(parsed.installedAgents ?? 0),
-      totalVerifiedVvu: Number(parsed.totalVerifiedVvu ?? 0),
-      verifiedWins: Number(parsed.verifiedWins ?? 0),
-      readinessGrade: typeof parsed.readinessGrade === 'string' ? parsed.readinessGrade : null,
-      vibesActive: Boolean(parsed.vibesActive),
-      cacheHitPct: Number(parsed.cacheHitPct ?? 0),
-    }
-  } catch {
-    return {
-      installedAgents: 0,
-      totalVerifiedVvu: 0,
-      verifiedWins: 0,
-      readinessGrade: null,
-      vibesActive: false,
-      cacheHitPct: 0,
-    }
-  }
-}
-
-async function readSavedPromptWeight($: EngineInterface, modelId: string): Promise<PromptWeight | null> {
-  const cfgDir = await resolveCrewConfigDir($)
-  try {
-    const raw = await $.fs.read(`${cfgDir}/model-profiles.json`)
-    const parsed = JSON.parse(raw) as { profiles?: Record<string, { promptWeight?: string }> }
-    const profiles = parsed.profiles ?? {}
-    const key = modelId && profiles[modelId] ? modelId : profiles.default ? 'default' : ''
-    const w = key ? profiles[key]?.promptWeight : undefined
-    if (w === 'lean' || w === 'guided' || w === 'strict') return w
-  } catch {
-    // ignore missing profile file
-  }
-  return null
-}
-
-async function persistPromptWeightSetting($: EngineInterface, modelId: string, nextWeight: PromptWeight) {
-  const targetModel = modelId || 'default'
-  // Prefer canonical CLI so atomic symlink-safe writes & validation stay centralized
-  const cliRes = await $.process
-    .run(['crew-flashmob', 'models', 'profile', 'set', '--model', targetModel, '--prompt-weight', nextWeight, '--json'])
-    .catch(() => ({ exitCode: 1 }))
-  if (cliRes.exitCode === 0) return true
-
-  // Fallback: direct JSON update inside $CREW_CONFIG_DIR/model-profiles.json
-  try {
-    const cfgDir = await resolveCrewConfigDir($)
-    const file = `${cfgDir}/model-profiles.json`
-    let doc: { schemaVersion: number; profiles: Record<string, Record<string, unknown>> } = {
-      schemaVersion: 1,
-      profiles: {},
-    }
-    try {
-      const parsed = JSON.parse(await $.fs.read(file)) as typeof doc
-      if (parsed && typeof parsed === 'object' && parsed.profiles && typeof parsed.profiles === 'object') {
-        doc = parsed
-      }
-    } catch {
-      // start fresh
-    }
-    doc.profiles[targetModel] = {
-      ...(doc.profiles[targetModel] ?? {}),
-      promptWeight: nextWeight,
-      updatedAt: new Date().toISOString(),
-    }
-    await $.fs.write(file, `${JSON.stringify(doc, null, 2)}\n`)
-    return true
-  } catch {
-    return false
-  }
-}
-
-async function scanWorkspaceRoster(
-  $: EngineInterface,
-  rootDir: string
-): Promise<{ roster: EngagedMember[]; activeBoards: number; activeSlug: string | null }> {
-  const collected: EngagedMember[] = []
-  let activeBoards = 0
-  let activeSlug: string | null = null
-
-  // Discover active .crew/flashmob/<slug>/board.md and plan.json via lightweight ls/find
-  const fmRoot = `${rootDir}/.crew/flashmob`
-  if (await $.fs.exists(fmRoot).catch(() => false)) {
-    const lsRes = await $.process.run(['ls', '-1t', fmRoot]).catch(() => ({ exitCode: 1, stdout: '' }))
-    const slugs = (lsRes.exitCode === 0 ? lsRes.stdout : '')
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter((s) => s && !s.startsWith('.'))
-      .slice(0, 12)
-    for (const slug of slugs) {
-      const boardFile = `${fmRoot}/${slug}/board.md`
-      if (await $.fs.exists(boardFile).catch(() => false)) {
-        activeBoards += 1
-        if (!activeSlug) activeSlug = slug
-        const rawBoard = await $.fs.read(boardFile).catch(() => '')
-        collected.push(...parseRosterFromBoardText(rawBoard))
-      }
-      const planFile = `${fmRoot}/${slug}/plan.json`
-      if (await $.fs.exists(planFile).catch(() => false)) {
-        const rawPlan = await $.fs.read(planFile).catch(() => '')
-        collected.push(...parseRosterFromPlanText(rawPlan))
-      }
-    }
-  }
-
-  // Fallback: check workspace-root plan.json if no board roster was found yet
-  if (collected.length === 0) {
-    const rootPlan = `${rootDir}/plan.json`
-    if (await $.fs.exists(rootPlan).catch(() => false)) {
-      const rawPlan = await $.fs.read(rootPlan).catch(() => '')
-      collected.push(...parseRosterFromPlanText(rawPlan))
-    }
-  }
-
-  return {
-    roster: mergeEngagedRoster([], collected),
-    activeBoards,
-    activeSlug,
-  }
-}
-
-async function launchDashboardInBrowser($: EngineInterface) {
-  const cfgDir = await resolveCrewConfigDir($)
-  const htmlFile = `${cfgDir}/telemetry/dashboard.html`
-  const homeDir = await resolveHomeDir($)
-  await $.process.run(['crew-flashmob', 'dashboard', '--no-open']).catch(() => {})
-  const isWin = (await $.env.get('OS')) === 'Windows_NT'
-  if (isWin) {
-    await $.process.run(['cmd', '/c', 'start', '', htmlFile])
-    return
-  }
-  const uname = await $.process.run(['uname']).catch(() => ({ stdout: homeDir.startsWith('/Users/') ? 'Darwin' : 'Linux' }))
-  const isMac = uname.stdout.trim() === 'Darwin' || homeDir.startsWith('/Users/')
-  if (isMac) {
-    const res = await $.process.run(['open', htmlFile]).catch(() => ({ exitCode: 1 }))
-    if (res.exitCode !== 0) {
-      await $.process.run(['/usr/bin/open', htmlFile])
-    }
-  } else {
-    await $.process.run(['xdg-open', htmlFile])
-  }
-}
+const scanWorkspaceRoster = ($: EngineInterface, rootDir: string) =>
+  scanWorkspaceRosterWithParsers($, rootDir, {
+    parseRosterFromBoardText,
+    parseRosterFromPlanText,
+    mergeEngagedRoster,
+  })
 
 async function initializeHudSession($: EngineInterface) {
   const expandedDrawer = (await $.store.get('expandedDrawer')) === true
@@ -478,7 +324,10 @@ export const register: Register = (on) => {
     const triggerMob = () => $.command.run({ command: 'crew-flashmob:crew-flashmob', args: '' })
     const triggerAudit = () => $.command.run({ command: 'crew-flashmob:crew', args: 'audit' })
     const openDashboard = () =>
-      launchDashboardInBrowser($).catch(() => $.ui.toast('crew-flashmob: unable to launch dashboard.html'))
+      launchDashboardInBrowser($).catch((err) => {
+        const detail = err instanceof Error && err.message ? err.message.slice(0, 120) : 'unable to launch dashboard.html'
+        $.ui.toast(`crew-flashmob: ${detail}`)
+      })
     const copyReport = async () => {
       const copied = await $.ui.copy({ text: renderMarkdownSummary(await readHud($)), surface: evt.surface })
       $.ui.toast(copied.isCopied ? 'Crew HQ session summary copied' : `Copy failed: ${copied.reason}`)

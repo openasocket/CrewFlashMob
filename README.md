@@ -67,7 +67,7 @@ If the full `crew` Rust CLI is also installed on `PATH`, the skills interoperate
 
 ## Quick Install (All Detected Local Harnesses)
 
-### Install CrewFlashMob + All 15 Public Crew Personas (Recommended)
+### Install CrewFlashMob + All 16 Public Crew Personas (Recommended)
 
 ```bash
 git clone https://github.com/openasocket/CrewFlashMob.git && cd CrewFlashMob && node scripts/install-personas.js

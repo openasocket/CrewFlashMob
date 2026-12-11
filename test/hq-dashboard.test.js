@@ -456,6 +456,8 @@ test('Claude Code AbovePrompt Band HUD manifest, modules, and absolute-node stat
   const bandManifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'hooks', 'claude-band.json'), 'utf8'));
   assert.ok(Array.isArray(bandManifest.modules) && bandManifest.modules.includes('./band/register.tsx'));
   assert.ok(fs.existsSync(path.join(repoRoot, 'hooks', 'band', 'register.tsx')));
+  assert.ok(fs.existsSync(path.join(repoRoot, 'hooks', 'band', 'actions.js')));
+  assert.ok(fs.existsSync(path.join(repoRoot, 'hooks', 'band', 'actions.d.ts')));
   assert.ok(fs.existsSync(path.join(repoRoot, 'hooks', 'band', 'analyzer.ts')));
   assert.ok(fs.existsSync(path.join(repoRoot, 'hooks', 'band', 'types.d.ts')));
 
@@ -472,6 +474,8 @@ test('Claude Code AbovePrompt Band HUD manifest, modules, and absolute-node stat
     const cacheDir = path.join(tmpHome, '.claude', 'plugins', 'cache', 'crew-flashmob', 'crew-flashmob', pkgVer);
     assert.ok(fs.existsSync(path.join(cacheDir, 'hooks', 'claude-band.json')));
     assert.ok(fs.existsSync(path.join(cacheDir, 'hooks', 'band', 'register.tsx')));
+    assert.ok(fs.existsSync(path.join(cacheDir, 'hooks', 'band', 'actions.js')));
+    assert.ok(fs.existsSync(path.join(cacheDir, 'hooks', 'band', 'actions.d.ts')));
     assert.ok(fs.existsSync(path.join(cacheDir, 'hooks', 'band', 'analyzer.ts')));
     assert.ok(fs.existsSync(path.join(cacheDir, 'hooks', 'band', 'types.d.ts')));
 
@@ -600,5 +604,38 @@ test('Crew HQ Dashboard defaults to Nordic Blue dark, includes all 3 website pal
     }
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Band HUD wires actions.js and POSIX CLI shim executes under restricted PATH=/usr/bin:/bin', () => {
+  const { execFileSync } = require('node:child_process');
+  const { installLocalBinShims } = require('../scripts/install-all');
+  const repoRoot = path.resolve(__dirname, '..');
+  const registerSrc = fs.readFileSync(path.join(repoRoot, 'hooks', 'band', 'register.tsx'), 'utf8');
+
+  // Verify register.tsx imports executable actions module (tested behaviorally in test/band-hud-actions.test.js)
+  assert.match(registerSrc, /from '\.\/actions'/);
+  assert.match(registerSrc, /launchDashboardInBrowser/);
+  assert.match(registerSrc, /persistPromptWeightSetting/);
+
+  // POSIX CLI shim must resolve absolute process.execPath so minimal PATH=/usr/bin:/bin subshells succeed
+  if (process.platform !== 'win32') {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-shim-path-'));
+    try {
+      fs.mkdirSync(path.join(tmpHome, '.local', 'bin'), { recursive: true });
+      installLocalBinShims(tmpHome, { targetScript: path.join(repoRoot, 'bin', 'crew-flashmob.js') });
+      const shimPath = path.join(tmpHome, '.local', 'bin', 'crew-flashmob');
+      const shimSrc = fs.readFileSync(shimPath, 'utf8');
+      assert.ok(shimSrc.includes(process.execPath), 'shim must prefer absolute process.execPath');
+      assert.ok(shimSrc.includes('exec node '), 'shim must retain PATH node fallback');
+
+      const out = execFileSync(shimPath, ['--help'], {
+        env: { HOME: tmpHome, PATH: '/usr/bin:/bin' },
+        encoding: 'utf8',
+      });
+      assert.match(out, /dashboard/i);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
   }
 });
