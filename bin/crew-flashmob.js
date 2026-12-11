@@ -484,6 +484,31 @@ function resolveCommandCwd(cwdFlag, ioCwd) {
   };
 }
 
+function loadExecutiveSummaryOption(summaryText, summaryFile, resolvedCwd) {
+  if (typeof summaryFile === 'string' && summaryFile.trim()) {
+    if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(summaryFile) || summaryFile.includes('\0')) {
+      throw new Error(`Refusing unsafe --summary-file path: ${summaryFile}`);
+    }
+    const absPath = path.isAbsolute(summaryFile) ? path.resolve(summaryFile) : path.resolve(resolvedCwd, summaryFile);
+    assertNoAncestorSymlinks(absPath, 'executive summary file');
+    assertNotSymlinkIfExists(absPath, 'executive summary file');
+    const raw = readRegularFileBounded(absPath, 64 * 1024, 'executive summary file').trim();
+    if (!raw) return summaryText || null;
+    if (absPath.toLowerCase().endsWith('.json') || raw.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return summaryText && !parsed.narrative ? { ...parsed, narrative: summaryText } : parsed;
+        }
+      } catch {
+        // Fall through to plain-text narrative if file is prose starting with '{'
+      }
+    }
+    return raw;
+  }
+  return typeof summaryText === 'string' && summaryText.trim() ? summaryText.trim() : null;
+}
+
 function resolveOptionalCwdPath(rawPath, hasExplicitCwd, rawCwd) {
   if (rawPath === undefined) return undefined;
   if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
@@ -1138,9 +1163,9 @@ function formatUsage() {
     '                               Incremental PR review funnel: treeHash cache hits + mutated Stage 1 + 1-hop Stage 2 blast radius (<= 8 KiB JSON)',
     '  funnel ingest --boards <p1,p2,...> [--name <slug>] [--target <paths>] [--graph <p>] [--cwd <d>] [--json]',
     '                               Ingest Stage 1 DOSSIER/EDGE_ASSUMPTION/ANOMALY/COVERAGE lines into treeHash-keyed dossier cache',
-    '  funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--out <md>] [--html <html>] [--cwd <d>] [--json]',
+    '  funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--out <md>] [--html <html>] [--cwd <d>] [--json]',
     '                               Aggregate Funnel Stage 0-3 boards + cached dossier coverage + Stage 3 false-positive filtering (<= 8 KiB JSON)',
-    '  report --boards <p1,p2,...> [--baseline <p1,p2,...>] [--title <t>] [--target <t>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
+    '  report --boards <p1,p2,...> [--baseline <p1,p2,...>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
     '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML risk visuals + crew.verifiable-wins.v1 ledger (<= 8 KiB JSON)',
     '  dashboard [--out <html>] [--theme dark|light] [--cwd <d>] [--json]',
     '                               Build standalone Crew HQ & Command Center HTML dashboard + SQLite telemetry cache (zero LLM tokens, <= 8 KiB JSON)',
@@ -3188,13 +3213,15 @@ function runCli(argv, io = {}) {
         '--baseline',
         '--title',
         '--target',
+        '--summary',
+        '--summary-file',
         '--graph',
         '--out',
         '--html',
         '--theme',
         '--cwd',
       ],
-      allowFreeTextValues: ['--title', '--target'],
+      allowFreeTextValues: ['--title', '--target', '--summary'],
     });
     const asJson = flags.has('--json');
     const stage1Boards = splitCsv(flags.get('--stage1-boards')) || [];
@@ -3208,6 +3235,11 @@ function runCli(argv, io = {}) {
       throw new Error(`Invalid --theme "${themeRaw}": expected light or dark`);
     }
     const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    const executiveSummary = loadExecutiveSummaryOption(
+      flags.get('--summary'),
+      flags.get('--summary-file'),
+      resolvedCwd
+    );
     const { aggregateFunnelReport } = loadFunnelAudit();
     const { MAX_REPORT_OUTPUT_BYTES, capAggregateReport } = loadReportAggregate();
     const { renderExecutiveMarkdownReport, renderExecutiveHtmlReport } = loadReportVisuals();
@@ -3220,6 +3252,7 @@ function runCli(argv, io = {}) {
       baseline: splitCsv(flags.get('--baseline')),
       title: flags.get('--title'),
       target: splitCsv(flags.get('--target')),
+      executiveSummary,
       graphPath: flags.get('--graph'),
       useCache: !flags.has('--no-cache'),
       cwd: resolvedCwd,
@@ -3289,8 +3322,8 @@ function runCli(argv, io = {}) {
     const flags = parseCommandFlags(args, {
       commandName: 'report',
       booleans: ['--json', '--build-graph'],
-      values: ['--boards', '--baseline', '--title', '--target', '--graph', '--out', '--html', '--wins-out', '--assets-dir', '--theme', '--cwd'],
-      allowFreeTextValues: ['--title', '--target'],
+      values: ['--boards', '--baseline', '--title', '--target', '--summary', '--summary-file', '--graph', '--out', '--html', '--wins-out', '--assets-dir', '--theme', '--cwd'],
+      allowFreeTextValues: ['--title', '--target', '--summary'],
     });
     const asJson = flags.has('--json');
     const buildGraph = flags.has('--build-graph');
@@ -3315,6 +3348,11 @@ function runCli(argv, io = {}) {
       throw new Error(`Invalid --theme "${themeRaw}": expected light or dark`);
     }
     const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    const executiveSummary = loadExecutiveSummaryOption(
+      flags.get('--summary'),
+      flags.get('--summary-file'),
+      resolvedCwd
+    );
     const {
       MAX_REPORT_OUTPUT_BYTES,
       aggregateCrewReport,
@@ -3327,7 +3365,7 @@ function runCli(argv, io = {}) {
       renderExecutiveHtmlReport,
     } = loadReportVisuals();
 
-    const reportExcludePaths = [flags.get('--out'), flags.get('--html'), flags.get('--wins-out')].filter(
+    const reportExcludePaths = [flags.get('--out'), flags.get('--html'), flags.get('--wins-out'), flags.get('--summary-file')].filter(
       (p) => typeof p === 'string' && p.trim() && !p.includes('\0')
     );
     const reportExcludeDirs = [flags.get('--assets-dir')].filter(
@@ -3339,6 +3377,7 @@ function runCli(argv, io = {}) {
       baseline: baselinePaths,
       title: flags.get('--title'),
       target: flags.get('--target'),
+      executiveSummary,
       graphPath: flags.get('--graph'),
       buildGraph,
       cwd: resolvedCwd,

@@ -38,6 +38,7 @@ const {
   renderMarkdownReport,
 } = require('../lib/report-aggregate');
 const {
+  ensureVisualReportConsistent,
   renderExecutiveSvgBundle,
   renderExecutiveMarkdownReport,
   renderExecutiveHtmlReport,
@@ -3111,6 +3112,126 @@ test('5.3.3: CLI subprocess smoke test for bin/crew-flashmob.js audit-plan --bas
     assert.ok(htmlOut.includes('removed fallback in app.py:980'));
     assert.ok(htmlOut.includes('SQL Injection in Unparameterized Report Query'));
     assert.ok(!htmlOut.includes('Built with The Crew'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Executive report puts dashboard at top, adds 4-vector Executive Summary & concise Agents/Waves view, and keeps Readiness Index synced to findings', () => {
+  const { b1, b2 } = buildTwoWaveSampleBoards();
+  const { archiveCrewReport, loadArchivedReport } = require('../lib/hq-reports');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-exec-layout-'));
+  const cfgDir = path.join(tmpDir, 'crew-cfg');
+  try {
+    const b1Path = path.join(tmpDir, 'w1.md');
+    const b2Path = path.join(tmpDir, 'w2.md');
+    fs.writeFileSync(b1Path, b1, 'utf8');
+    fs.writeFileSync(b2Path, b2, 'utf8');
+
+    const agentSummary = {
+      narrative: 'Two critical security & compliance gaps block launch; remediate admin RBAC and cookie consent before GA.',
+      security: {
+        whatWasFound: 'Unauthenticated admin export and premature GA cookies create immediate breach/compliance risk.',
+        whatHappensNext: 'Enforce RBAC middleware on /api/admin/export and gate analytics behind explicit consent.',
+      },
+      scalability: 'Stream large CSV exports and enforce cursor pagination on ledger queries.',
+    };
+    const summaryFile = path.join(tmpDir, 'exec-summary.json');
+    fs.writeFileSync(summaryFile, JSON.stringify(agentSummary, null, 2), 'utf8');
+
+    const env = { ...process.env, HOME: tmpDir, CREW_CONFIG_DIR: cfgDir };
+    const cliRes = runCli(
+      [
+        'report',
+        '--cwd', tmpDir,
+        '--boards', 'w1.md,w2.md',
+        '--title', 'Acme Executive Readiness Briefing',
+        '--summary-file', 'exec-summary.json',
+        '--out', 'report.md',
+        '--html', 'report.html',
+        '--assets-dir', 'charts',
+        '--json',
+      ],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(cliRes.ok, true);
+    const data = cliRes.data;
+
+    // 1. Verify Readiness Index mathematically matches findings (2 crit + 3 high + 3 med => penalty 50+42+18=110 => round(100*exp(-110/95))=31)
+    const expectedScore = Math.round(100 * Math.exp(-(2 * 25 + 3 * 14 + 3 * 6) / 95));
+    assert.equal(data.readinessScore, expectedScore);
+    assert.equal(data.riskGrade, 'F');
+    assert.equal(data.waveSummary.totalWaves, 2);
+    assert.equal(data.waveSummary.totalFindings, 8);
+    assert.equal(data.executiveSummary.providedByAgent, true);
+
+    // 2. Verify HQ archived report snapshot preserves real readinessScore and bucket counts (no longer stuck at 0)
+    const report = aggregateCrewReport({ boards: [b1, b2], executiveSummary: agentSummary });
+    const archived = archiveCrewReport(report, { env, cwd: tmpDir, project: 'acme', forceNew: true });
+    const loaded = loadArchivedReport(path.join(cfgDir, 'telemetry'), archived.report.reportId);
+    assert.equal(loaded.readinessScore, expectedScore);
+    assert.equal(loaded.overallRiskScore, 100 - expectedScore);
+    assert.equal(loaded.bucketScores.security.count, 3);
+    assert.ok(loaded.bucketScores.security.readinessScore > 0 && loaded.bucketScores.security.readinessScore < 100);
+    assert.equal(loaded.bucketScores.security.riskScore, 100 - loaded.bucketScores.security.readinessScore);
+
+    // 3. Verify HTML section ordering: Dashboard AT THE TOP -> Executive Summary (4 vectors) -> Execution Overview (Agents & Waves) -> Coverage / Findings
+    const html = fs.readFileSync(path.join(tmpDir, 'report.html'), 'utf8');
+    const idxDashboard = html.indexOf('dashboard-top');
+    const idxExecSummary = html.indexOf('exec-summary');
+    const idxExecWaves = html.indexOf('exec-waves');
+    const idxFindingsBucket = html.indexOf('<h2>Security &amp; Compliance');
+    assert.ok(idxDashboard > 0, 'HTML must include top dashboard card');
+    assert.ok(idxExecSummary > idxDashboard, 'Executive Summary must appear immediately after top dashboard');
+    assert.ok(idxExecWaves > idxExecSummary, 'Agents & Waves overview must follow Executive Summary');
+    assert.ok(idxFindingsBucket > idxExecWaves, 'Detailed bucket findings must appear after Execution Overview');
+    assert.ok(html.includes('Two critical security &amp; compliance gaps block launch'));
+    assert.ok(html.includes('Enforce RBAC middleware on /api/admin/export'));
+    assert.ok(html.includes('Security &amp; Compliance'));
+    assert.ok(html.includes('Scalability &amp; Architecture'));
+    assert.ok(html.includes('Usability &amp; Experience'));
+    assert.ok(html.includes('Product Value &amp; Delivery'));
+    assert.ok(html.includes('Wave 1') && html.includes('Wave 2'));
+    assert.ok(!html.includes('Built with The Crew'));
+
+    // 4. Verify Markdown section ordering mirrors HTML
+    const md = fs.readFileSync(path.join(tmpDir, 'report.md'), 'utf8');
+    const mdDash = md.indexOf('## Executive Risk Dashboard');
+    const mdExec = md.indexOf('## Executive Summary');
+    const mdWaves = md.indexOf('## Execution Overview — Agents & Waves');
+    const mdFindings = md.indexOf('## Findings by Bucket');
+    assert.ok(mdDash > 0 && mdExec > mdDash && mdWaves > mdExec && mdFindings > mdWaves);
+    assert.ok(md.includes('Two critical security & compliance gaps block launch'));
+
+    // 5. Defensive renderer resync: if a caller mutates report.findings making readinessScore stale
+    //    (including uppercase severities and stale overallRiskScore), SVG & HTML resync to actual findings
+    const staleReport = {
+      ...report,
+      findings: report.findings.map((f) => ({ ...f, severity: String(f.severity).toUpperCase() })),
+      readinessScore: 100,
+      overallRiskScore: 0,
+      riskGrade: 'A',
+      severityCounts: { critical: 0, high: 0, medium: 0, low: 0, total: 0, corroborated: 0 },
+    };
+    const resynced = ensureVisualReportConsistent(staleReport);
+    assert.equal(resynced.readinessScore, expectedScore);
+    assert.equal(resynced.overallRiskScore, 100 - expectedScore);
+    assert.deepEqual(resynced.severityCounts, report.severityCounts);
+    const resyncedSvg = renderExecutiveSvgBundle(staleReport, 'light')['risk-scorecard.svg'];
+    assert.ok(resyncedSvg.includes(`${expectedScore} / 100`), 'Scorecard SVG must recompute readiness from findings when stale');
+    assert.ok(!resyncedSvg.includes('100 / 100'), 'Scorecard SVG must not display stale 100/100 when 8 findings exist');
+
+    // 6. Symlinked --summary-file must fail closed
+    if (process.platform !== 'win32') {
+      const outside = path.join(tmpDir, 'outside.txt');
+      fs.writeFileSync(outside, 'evil', 'utf8');
+      const symSummary = path.join(tmpDir, 'sym-summary.txt');
+      fs.symlinkSync(outside, symSummary);
+      assert.throws(
+        () => runCli(['report', '--cwd', tmpDir, '--boards', 'w1.md', '--summary-file', 'sym-summary.txt', '--json'], { cwd: tmpDir, env }),
+        /symlink/i
+      );
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
