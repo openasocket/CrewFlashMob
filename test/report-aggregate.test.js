@@ -1780,6 +1780,10 @@ test('report aggregates COVERAGE and NOT CHECKED across boards, gates PROVISIONA
     const mdB = renderExecutiveMarkdownReport(shallowReport);
     assert.equal(mdA, mdB);
     assert.ok(mdA.includes('## Audit Coverage & Confidence'));
+    assert.ok(
+      mdA.indexOf('## Audit Coverage & Confidence') > mdA.indexOf('## Findings by Bucket'),
+      'Markdown Audit Coverage & Confidence must render toward the bottom after Findings by Bucket'
+    );
     assert.ok(mdA.includes('> [!WARNING]'));
     assert.ok(mdA.includes('PROVISIONAL (LOW COVERAGE)'));
     assert.ok(mdA.includes('Unread Trust-Boundary Alert (2):'));
@@ -1793,6 +1797,14 @@ test('report aggregates COVERAGE and NOT CHECKED across boards, gates PROVISIONA
     const htmlB = renderExecutiveHtmlReport(shallowReport, { theme: 'light' });
     assert.equal(htmlA, htmlB);
     assert.ok(htmlA.includes('Audit Coverage &amp; Confidence'));
+    const htmlSecIdx = htmlA.indexOf('<h2>Security &amp; Compliance');
+    const htmlProdIdx = htmlA.indexOf('<h2>Product Value &amp; Delivery');
+    const htmlCovIdx = htmlA.indexOf('Audit Coverage &amp; Confidence');
+    assert.ok(htmlSecIdx > 0 && htmlProdIdx > htmlSecIdx, 'HTML must include all findings buckets');
+    assert.ok(
+      htmlCovIdx > htmlProdIdx,
+      'HTML/PDF Audit Coverage & Confidence must appear at the bottom after all findings buckets'
+    );
     assert.ok(htmlA.includes('PROVISIONAL (LOW COVERAGE)'));
     assert.ok(htmlA.includes('Unread Trust-Boundary Files (2):'));
     assert.ok(htmlA.includes('dashboard/sharepoint_pilot_production.py'));
@@ -3175,7 +3187,7 @@ test('Executive report puts dashboard at top, adds 4-vector Executive Summary & 
     assert.ok(loaded.bucketScores.security.readinessScore > 0 && loaded.bucketScores.security.readinessScore < 100);
     assert.equal(loaded.bucketScores.security.riskScore, 100 - loaded.bucketScores.security.readinessScore);
 
-    // 3. Verify HTML section ordering: Dashboard AT THE TOP -> Executive Summary (4 vectors) -> Execution Overview (Agents & Waves) -> Coverage / Findings
+    // 3. Verify HTML section ordering & table containment (Dashboard -> Exec Summary -> Agents & Waves -> Findings -> Audit Coverage at bottom)
     const html = fs.readFileSync(path.join(tmpDir, 'report.html'), 'utf8');
     const idxDashboard = html.indexOf('dashboard-top');
     const idxExecSummary = html.indexOf('exec-summary');
@@ -3185,6 +3197,17 @@ test('Executive report puts dashboard at top, adds 4-vector Executive Summary & 
     assert.ok(idxExecSummary > idxDashboard, 'Executive Summary must appear immediately after top dashboard');
     assert.ok(idxExecWaves > idxExecSummary, 'Agents & Waves overview must follow Executive Summary');
     assert.ok(idxFindingsBucket > idxExecWaves, 'Detailed bucket findings must appear after Execution Overview');
+    // Table layout containment invariants (prevent Recommended Action column from overrunning card background in HTML & PDF)
+    assert.ok(html.includes('table-layout: fixed;'), 'HTML tables must use fixed layout to stay within card bounds');
+    assert.ok(html.includes('overflow-wrap: anywhere;'), 'Table cells & code blocks must wrap long tokens inside columns');
+    assert.ok(html.includes('class="table-wrap"'), 'Tables must be enclosed in accessible .table-wrap scroll regions');
+    assert.ok(html.includes('class="findings-table"><colgroup>'), 'Findings tables must declare proportional column widths');
+    assert.ok(html.includes('thead { display: table-header-group; }'), 'Print/PDF pagination must repeat table headers cleanly');
+    const findingsColMatch = html.match(/<table class="findings-table"><colgroup>(.*?)<\/colgroup>/);
+    assert.ok(findingsColMatch, 'findings-table colgroup must be present');
+    const colPercents = [...findingsColMatch[1].matchAll(/width:(\d+)%/g)].map((m) => Number(m[1]));
+    assert.equal(colPercents.length, 7, 'findings-table must define widths for all 7 columns');
+    assert.equal(colPercents.reduce((a, b) => a + b, 0), 100, 'findings-table colgroup widths must sum to 100%');
     assert.ok(html.includes('Two critical security &amp; compliance gaps block launch'));
     assert.ok(html.includes('Enforce RBAC middleware on /api/admin/export'));
     assert.ok(html.includes('Security &amp; Compliance'));
