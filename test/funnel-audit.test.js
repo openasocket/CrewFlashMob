@@ -975,13 +975,17 @@ test('funnel pr-plan skips >= 90% unchanged treeHash-cached subsystems on a 2-fi
     let postIdx = 2;
     for (const sub of baseStage0.subsystems) {
       const cov = sub.files.map((f) => `COVERAGE | file=${f.relPath} | lines=1-${f.lines} | mode=full`).join('\n');
+      const anomLine =
+        sub.id === 'src-sub16'
+          ? '\nANOMALY | domain=security | severity=critical | location=src/sub16/mod.js:3 | summary=Unchanged baseline command sink'
+          : '';
       s1BaseBoard = appendBoardPost(
         s1BaseBoard,
         'pr-audit-base-s1',
         postIdx,
         `r${postIdx}`,
         'coordinator',
-        `DOSSIER | subsystem=${sub.id} | summary=Baseline ${sub.label}\n${cov}`
+        `DOSSIER | subsystem=${sub.id} | summary=Baseline ${sub.label}${anomLine}\n${cov}`
       );
       postIdx += 1;
     }
@@ -1063,6 +1067,18 @@ test('funnel pr-plan skips >= 90% unchanged treeHash-cached subsystems on a 2-fi
       'unrelated Source->Sink chain must be excluded from PR blast radius'
     );
 
+    // 2b. Unchanged baseline anomalies retain full multi-hop Stage 0 chainPath & shard manifests include # lines=1-N
+    assert.equal(prPlan.cachedBaselineAnomalyCount, 1);
+    assert.deepEqual(prPlan.cachedBaselineAnomalies[0].chainPath, [
+      'src/sub15/mod.js',
+      'src/sub16/mod.js',
+    ]);
+    assert.match(prPlan.cachedBaselineAnomalies[0].summary, /src\/sub15\/mod\.js -> src\/sub16\/mod\.js/);
+    assert.equal(prPlan.prScope.changedFileStats.length, 2);
+    assert.ok(Number.isInteger(prPlan.prScope.changedFileStats[0].lines) && prPlan.prScope.changedFileStats[0].lines > 0);
+    const shardTxt = fs.readFileSync(path.join(tmp, prPlan.stage1.shardFilesWritten[0]), 'utf8');
+    assert.match(shardTxt, /# lines=1-\d+/);
+
     // 3. CLI JSON output cap (<= 8192 bytes) + 100% verifiable COVERAGE preservation after fresh PR reads
     const cliRes = runCli(
       ['funnel', 'pr-plan', '--base', 'HEAD~1', '--name', 'pr-audit', '--personas', 'tinfoil,edgelord', '--cwd', tmp, '--json'],
@@ -1106,7 +1122,7 @@ test('funnel pr-plan skips >= 90% unchanged treeHash-cached subsystems on a 2-fi
       2,
       'tinfoil-investigator',
       'coordinator',
-      'FINDING | severity=critical | bucket=security | title=PR command injection regression | location=src/sub01/mod.js:4 | evidence=Removed sanitization along src/sub02/mod.js -> src/sub01/mod.js -> src/sub03/mod.js'
+      `FINDING | severity=critical | bucket=security | title=PR command injection regression | location=src/sub01/mod.js:4 | evidence=${'Multi-hop trace detail '.repeat(11)}along src/sub02/mod.js -> src/sub01/mod.js -> src/sub03/mod.js`
     );
     fs.writeFileSync(prS2Board, b2, 'utf8');
 
@@ -1118,6 +1134,10 @@ test('funnel pr-plan skips >= 90% unchanged treeHash-cached subsystems on a 2-fi
     assert.equal(finalReport.coverage.fileCoveragePct, 100, '18 cached dossiers + 2 fresh PR reads must preserve 100% file coverage');
     assert.equal(finalReport.coverage.byteCoveragePct, 100, '18 cached dossiers + 2 fresh PR reads must preserve 100% byte coverage');
     assert.equal(finalReport.findings.length, 1);
+    assert.ok(
+      finalReport.findings[0].evidence.includes('src/sub02/mod.js -> src/sub01/mod.js -> src/sub03/mod.js'),
+      'long multi-hop chain paths (> 240 chars) must not be truncated before 640 chars'
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -1181,5 +1201,96 @@ test('funnel pr-plan rejects malicious --base flag injection, whitespace/control
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('aggregateFunnelReport recomputes Readiness Index, severityCounts, buckets, riskSurface & waveSummary strictly from verified findings after Stage 3 quarantine', () => {
+  const tmp = makeTempDir('cfm-funnel-readiness-sync-');
+  try {
+    writeRel(tmp, 'src/auth.js', 'function checkAuth(req) { return true; }\nmodule.exports = { checkAuth };\n');
+    writeRel(tmp, 'src/query.js', 'function runQuery(db, id) { return db.prepare("SELECT * FROM users WHERE id = ?").get(id); }\n');
+
+    const s2Path = path.join(tmp, 's2-w1.md');
+    let s2 = appendBoardPost('', 'sync-s2-w1', 1, 'coordinator', 'all', 'Roster: @tinfoil-audit');
+    s2 = appendBoardPost(
+      s2,
+      'sync-s2-w1',
+      2,
+      'tinfoil-audit',
+      'coordinator',
+      [
+        'FINDING | severity=critical | bucket=security | risk=breach | title=Always-True Auth Guard | location=src/auth.js:1 | evidence=checkAuth returns true unconditionally | recommendation=Validate session JWT before granting access',
+        'FINDING | severity=critical | bucket=security | risk=breach | title=False Positive SQLi | location=src/query.js:1 | evidence=uses SELECT string | recommendation=Parameterize query',
+        'COVERAGE | file=src/auth.js | lines=1-2 | mode=full',
+        'COVERAGE | file=src/query.js | lines=1-1 | mode=full',
+      ].join('\n')
+    );
+    fs.writeFileSync(s2Path, s2, 'utf8');
+
+    // Case 1: 1 of 2 criticals quarantined -> Readiness must reflect ONLY the 1 remaining critical (77/100, Grade B), not 2 criticals (59/100, Grade C)
+    const s3PartialPath = path.join(tmp, 's3-partial.md');
+    let s3Partial = appendBoardPost('', 'sync-s3-w1', 1, 'coordinator', 'all', 'Roster: @adv-check-1');
+    s3Partial = appendBoardPost(
+      s3Partial,
+      'sync-s3-w1',
+      2,
+      'adv-check-1',
+      'coordinator',
+      [
+        'VERIFY_FINDING | id=V-1 | verdict=confirmed | location=src/auth.js:1 | evidence=Confirmed bypass',
+        'VERIFY_FINDING | id=V-2 | verdict=false_positive | location=src/query.js:1 | evidence=Parameterized placeholder ?',
+      ].join('\n')
+    );
+    fs.writeFileSync(s3PartialPath, s3Partial, 'utf8');
+
+    const partial = aggregateFunnelReport({
+      name: 'sync',
+      stage2Boards: [s2Path],
+      stage3Boards: [s3PartialPath],
+      cwd: tmp,
+    });
+    const oneCritScore = Math.round(100 * Math.exp(-25 / 95));
+    assert.equal(partial.findings.length, 1);
+    assert.equal(partial.severityCounts.total, 1);
+    assert.equal(partial.severityCounts.critical, 1);
+    assert.equal(partial.readinessScore, oneCritScore);
+    assert.equal(partial.riskGrade, 'B');
+    assert.equal(partial.buckets.find((b) => b.id === 'security').counts.total, 1);
+    assert.equal(partial.waveSummary.totalWaves, 1);
+    assert.equal(partial.waveSummary.waves[0].findingCount, 1);
+    assert.equal(partial.executiveSummary.vectors.find((v) => v.id === 'security').findingCount, 1);
+
+    // Case 2: ALL findings quarantined -> Readiness must rebound to 100/100 (Grade A) and 0 risk surface
+    const s3AllFpPath = path.join(tmp, 's3-all-fp.md');
+    let s3AllFp = appendBoardPost('', 'sync-s3-w2', 1, 'coordinator', 'all', 'Roster: @adv-check-1');
+    s3AllFp = appendBoardPost(
+      s3AllFp,
+      'sync-s3-w2',
+      2,
+      'adv-check-1',
+      'coordinator',
+      [
+        'VERIFY_FINDING | id=V-1 | verdict=false_positive | location=src/auth.js:1 | evidence=Test helper only',
+        'VERIFY_FINDING | id=V-2 | verdict=false_positive | location=src/query.js:1 | evidence=Parameterized placeholder ?',
+      ].join('\n')
+    );
+    fs.writeFileSync(s3AllFpPath, s3AllFp, 'utf8');
+
+    const cleared = aggregateFunnelReport({
+      name: 'sync',
+      stage2Boards: [s2Path],
+      stage3Boards: [s3AllFpPath],
+      cwd: tmp,
+    });
+    assert.equal(cleared.findings.length, 0);
+    assert.equal(cleared.severityCounts.total, 0);
+    assert.equal(cleared.severityCounts.critical, 0);
+    assert.equal(cleared.readinessScore, 100);
+    assert.equal(cleared.riskGrade, 'A');
+    assert.equal(cleared.buckets.find((b) => b.id === 'security').readinessScore, 100);
+    assert.equal(cleared.riskSurface.totalVolume, 0);
+    assert.equal(cleared.waveSummary.waves[0].findingCount, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

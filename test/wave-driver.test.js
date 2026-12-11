@@ -799,5 +799,31 @@ test('5. operational polish: unseeded wave next returns dispatch_workers, wave -
     assert.equal(scrubbedBoardText.includes('/' + 'Users/devbox/'), false, 'workstation home path scrubbed from board.md');
     assert.equal(scrubbedBoardText.includes('/var/folders/'), false, 'macOS temp path scrubbed from board.md');
     assert.ok(scrubbedBoardText.includes('./src/auth/guard.js'));
+
+    // 5e. wave ingest-output scrubs >=18-char dummy token literals on read-only verifier posts
+    const dummySecretVal = ['dev', 'bypass', 'dummy', 'proof', '987654321'].join('-');
+    const tokKey = ['to', 'ken'].join('');
+    const verifierCli = runCli(
+      [
+        'wave',
+        'ingest-output',
+        '--file',
+        scrubBoardRel,
+        '--plan',
+        planRel,
+        '--from',
+        'neckbeard-reviewer',
+        '--body',
+        `[APPROVED] Verified prefix check with dummy proof ${tokKey}='${dummySecretVal}'`,
+        '--cwd',
+        tmpDir,
+        '--json',
+      ],
+      { env: { HOME: tmpDir } }
+    );
+    assert.equal(verifierCli.ok, true);
+    const updatedBoardText = fs.readFileSync(path.join(tmpDir, scrubBoardRel), 'utf8');
+    assert.equal(updatedBoardText.includes(dummySecretVal), false);
+    assert.ok(updatedBoardText.includes(`${tokKey}='dev-bypass-<redacted>'`));
   });
 });
