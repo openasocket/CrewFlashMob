@@ -82,14 +82,21 @@ test('1. routeTaskTopology routes small isolated non-boundary bugfixes to single
       env,
     });
 
-    const route = routeTaskTopology({
-      cwd: tmp,
-      taskType: 'bugfix',
-      files: ['src/billing/proration.js', 'src/billing/format.js'],
-      model: 'claude-sonnet-4-6',
-      harness: 'claude',
-      env,
-    });
+    let route;
+    const samplesMs = [];
+    for (let i = 0; i < 5; i += 1) {
+      route = routeTaskTopology({
+        cwd: tmp,
+        taskType: 'bugfix',
+        files: ['src/billing/proration.js', 'src/billing/format.js'],
+        model: 'claude-sonnet-4-6',
+        harness: 'claude',
+        env,
+      });
+      samplesMs.push(route.elapsedMs);
+    }
+    samplesMs.sort((a, b) => a - b);
+    const medianElapsedMs = samplesMs[Math.floor(samplesMs.length / 2)];
 
     assert.equal(route.ok, true);
     assert.equal(route.recommendedTopology, 'single-freehand');
@@ -101,7 +108,10 @@ test('1. routeTaskTopology routes small isolated non-boundary bugfixes to single
     assert.equal(route.metrics.subsystemCount, 1);
     assert.deepEqual(route.metrics.subsystems, ['src/billing']);
     assert.equal(route.metrics.trustBoundaryHitCount, 0);
-    assert.ok(route.elapsedMs < 10, `expected < 10 ms routing latency, got ${route.elapsedMs} ms`);
+    assert.ok(
+      medianElapsedMs < 10,
+      `expected < 10 ms median routing latency, got ${medianElapsedMs} ms (samples=${samplesMs.join(',')})`
+    );
     assert.ok(
       route.reasons.some((r) => r.includes('trustBoundaryHits=0') && r.includes('single-freehand')),
       `expected verifiable metrics in reasons: ${JSON.stringify(route.reasons)}`

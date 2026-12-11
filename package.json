@@ -40,7 +40,8 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "test:lazy-loading": "node --test test/lazy-plugin-loading-gate.test.js",
-    "test:release": "npm run test:lazy-loading && npm test",
+    "test:ztcp": "node --test test/ztcp-crew-graph-gate.test.js",
+    "test:release": "npm run test:lazy-loading && npm run test:ztcp && npm test",
     "prepublishOnly": "npm run test:release",
     "scenarios:list": "node scripts/run-scenarios.js --list",
     "scenarios:topics": "node scripts/run-scenarios.js --list-topics",

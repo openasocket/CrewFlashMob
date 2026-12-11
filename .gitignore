@@ -2,6 +2,8 @@ node_modules/
 .DS_Store
 *.tmp
 .crew/flashmob/
+.crew/graph.json
+.crew/graph.cache.json
 .crew/scenario-04-rotation.json
 .local/
 rustygraphify-out/
