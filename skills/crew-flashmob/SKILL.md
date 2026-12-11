@@ -77,7 +77,7 @@ The persona `id` matches the slice `id`. `basis` is one of the fifteen worker pe
 
 ## Who checks
 
-A producing slice is checked by that persona's own read-only skill, one checker per four slices of the same checker handle. Load the skill named on the plan. Do not send a marketing, sales, support, code, or metrics slice to Hipster. Verifiers do not change files.
+A producing slice is checked by that persona's own read-only skill, one checker per four slices of the same checker handle. Load the skill named on the plan. Do not send a marketing, sales, support, code, or metrics slice to Hipster. Verifiers do not change files, and verifiers check strictly against the stated requirements and existing public API/function signatures (never push back to demand unrequested breaking required parameters, headers, or schema additions outside the spec).
 
 The monitor is you. Do not start a monitor agent. If a wave returns no board post, ask that owner once for a smaller slice, then stop. Cap review rounds at 3.
 
