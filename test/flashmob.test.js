@@ -303,7 +303,7 @@ test('S2 parity: policy lane uses redline-review, persona-prefixed slices are al
       makeSlice('policy-check', 'policy', 'docs/privacy.md', false),
       makeSlice('infrasmith-ci', 'infra', '.github/workflows/ci.yml', true),
       makeSlice('storyteller-docs', 'narrative', 'docs/launch.md', true),
-      makeSlice('measureup-kpi', 'metrics', 'src/metrics.ts', true),
+      makeSlice('measureup-kpi', 'metrics', 'docs/metrics-kpi.md', true),
     ],
   });
 

@@ -37,6 +37,7 @@ import {
 import {
   DEFAULT_AUTO_UPDATE_INTERVAL_HOURS,
   SUPPORTED_PROMPT_WEIGHTS,
+  formatCompactVvuBadge,
   isHudHidden,
   launchDashboardInBrowser,
   maybeTriggerBandAutoUpdate,
@@ -302,6 +303,7 @@ export const register: Register = (on) => {
     const state = await readHud($)
     const rosterCompact = formatRosterCompact(state.engagedRoster, 6)
     const cachePct = computeCacheHitPercent(state.tokenBuckets)
+    const vvuBadge = formatCompactVvuBadge(state.totalVerifiedVvu, state.verifiedWins)
     const latestTurnCost = state.recentTurnCosts[state.recentTurnCosts.length - 1]
     const avgTurnCost = state.turnCount > 0 ? state.taskCostUsd / state.turnCount : 0
 
@@ -457,10 +459,10 @@ export const register: Register = (on) => {
               +{state.linesInserted}/-{state.linesDeleted}
             </Text>
           )}
-          {(state.totalVerifiedVvu > 0 || state.verifiedWins > 0) && (
-            <Text color="success">
-              {state.totalVerifiedVvu.toFixed(1)}VV({state.verifiedWins}w)
-            </Text>
+          {vvuBadge.active ? (
+            <Text color="success">{vvuBadge.text}</Text>
+          ) : (
+            <Text dimColor>{vvuBadge.text}</Text>
           )}
           {state.guardBlockCount > 0 && <Text color="warning">🛡{state.guardBlockCount}</Text>}
           {state.autoUpdateStatus === 'updated' && state.latestVersion && (

@@ -265,6 +265,9 @@ test('RELEASE GATE 2: EVERY Crew agent (all 16 personas, all 15 worker lanes, al
     //     (iv) HARNESS_ADAPTERS.claude.buildInvocation
     for (const [lane, spec] of ALL_WORKER_LANES) {
       const sliceId = `${spec.persona}-slice`;
+      const slicePath = spec.codeWritesAllowed || !spec.writesAllowed
+        ? `src/${spec.persona}/module.js`
+        : `docs/${spec.persona}/artifact.md`;
       const req = {
         name: `load-${spec.persona}`,
         host: 'claude',
@@ -273,7 +276,7 @@ test('RELEASE GATE 2: EVERY Crew agent (all 16 personas, all 15 worker lanes, al
             id: sliceId,
             lane,
             summary: `Run ${spec.persona} (${lane}) on demand`,
-            owns: [`src/${spec.persona}/module.js`],
+            owns: [slicePath],
             writes: spec.writesAllowed,
             doneWhen: 'Checks pass',
           },

@@ -43,22 +43,22 @@ Run the deterministic planner and follow its output — do not invent a differen
 | Lane | Persona | Worker skill | Role | May write | Checker handle (skill) |
 | --- | --- | --- | --- | --- | --- |
 | `value` | RainMaker | `rainmaker` | value | no | RainMaker is the value check |
-| `decompose` | PropellerHead | `propellerhead` | decompose | yes | `propellerhead-postmortem` (`propellerhead-postmortem`) |
-| `implement` | NeckBeard | `neckbeard` | implement | yes | `neckbeard-reviewer` (`neckbeard-review`) |
-| `experience` | Hipster | `hipster` | experience | yes | `hipster-verifier` (`hipster-verify`) |
+| `decompose` | PropellerHead | `propellerhead` | decompose | code/specs | `propellerhead-postmortem` (`propellerhead-postmortem`) |
+| `implement` | NeckBeard | `neckbeard` | implement | code | `neckbeard-reviewer` (`neckbeard-review`) |
+| `experience` | Hipster | `hipster` | experience | UI code | `hipster-verifier` (`hipster-verify`) |
 | `audit` | EdgeLord | `edgelord-redteam` | audit | no | EdgeLord is the adversarial check |
-| `infra` | InfraSmith | `infrasmith` | implement | yes | `infrasmith-auditor` (`infrasmith`) |
+| `infra` | InfraSmith | `infrasmith` | implement | infra code | `infrasmith-auditor` (`infrasmith`) |
 | `policy` | RedLine | `redline-review` | audit | no | RedLine is the policy check |
-| `support` | UserChamp | `userchamp` | support | yes | `userchamp-triage` (`userchamp-triage`) |
-| `narrative` | StoryTeller | `storyteller` | narrative | yes | `storyteller-auditor` (`storyteller`) |
-| `growth` | CloutChaser | `cloutchaser` | growth | yes | `cloutchaser-reviewer` (`cloutchaser`) |
-| `metrics` | MeasureUp | `measureup` | metrics | yes | `measureup-auditor` (`measureup`) |
-| `sales` | DealMaker | `dealmaker` | sales | yes | `dealmaker-reviewer` (`dealmaker`) |
-| `progress` | PaceMaker | `pacemaker` | progress | yes | `pacemaker-auditor` (`pacemaker-audit`) |
+| `support` | UserChamp | `userchamp` | support | docs/non-code | `userchamp-triage` (`userchamp-triage`) |
+| `narrative` | StoryTeller | `storyteller` | narrative | docs/non-code | `storyteller-auditor` (`storyteller`) |
+| `growth` | CloutChaser | `cloutchaser` | growth | docs/non-code | `cloutchaser-reviewer` (`cloutchaser`) |
+| `metrics` | MeasureUp | `measureup` | metrics | docs/non-code | `measureup-auditor` (`measureup`) |
+| `sales` | DealMaker | `dealmaker` | sales | docs/non-code | `dealmaker-reviewer` (`dealmaker`) |
+| `progress` | PaceMaker | `pacemaker` | progress | docs/non-code | `pacemaker-auditor` (`pacemaker-audit`) |
 | `appsec` | TinFoil | `tinfoil-audit` | audit | no | TinFoil is the formal AppSec verification check |
-| `crypto` | CipherPunk | `cipherpunk` | crypto | yes | `cipherpunk-verifier` (`cipherpunk-verify`) |
+| `crypto` | CipherPunk | `cipherpunk` | crypto | crypto code | `cipherpunk-verifier` (`cipherpunk-verify`) |
 
-Hipster checks experience only: UX, DX, and graphics. Marketing goes to CloutChaser, sales to DealMaker, support to UserChamp, code review to NeckBeard, progress receipts to PaceMaker, formal AppSec verification to TinFoil, cryptography & post-quantum readiness to CipherPunk, and an adversarial pass to EdgeLord. `value`, `audit`, `policy`, and `appsec` are already the check, so they stay read-only and do not get a second checker. HeadHoncho is the coordinator posture, not a worker.
+**Engineering vs Non-Code Write Fence (hard rule):** Never assign application source code (`src/`, `app/`, `server/`, `.ts`, `.tsx`, `.js`, `.py`, `.sql`, `.css`, etc.) with `writes: true` to non-developer lanes (`support`, `narrative`, `growth`, `metrics`, `sales`, `progress`) or session personas based on them — route production code to `implement` (NeckBeard), `experience` (Hipster — UI/UX/DX/graphics), `infra` (InfraSmith), or `crypto` (CipherPunk) so engineering verifiers check every code change. Non-dev lanes write only non-code docs/copy/specs (`docs/`, `content/`, `*.md`) or inspect code read-only (`writes: false`). `value`, `audit`, `policy`, and `appsec` are read-only checks. HeadHoncho is the coordinator posture, not a worker.
 
 **Pipeline-Priority Lead & Decomposition Order (mandatory):** Frame and decompose work in `pipelinePriority` order: **HeadHoncho** (`10`, coordinator) → **RainMaker** (`20`, `value` cutline for greenfield, full-app, or multi-surface builds) → **PropellerHead** (`30`, `decompose` architecture & boundaries) → producing workers → read-only verifiers (**EdgeLord** `60` is strictly a post-plan/post-build adversarial check — **never** spawn EdgeLord first to decompose or analyze a build). Check `crew-flashmob route --json` (`recommendedLead` + `stageOrder`) before assembling waves.
 

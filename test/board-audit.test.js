@@ -61,8 +61,8 @@ function makeMultiSlicePlan() {
       makeSlice('impl-3', 'implement', ['lib/mod3.js'], true),
       makeSlice('impl-4', 'implement', ['lib/mod4.js'], true),
       makeSlice('impl-5', 'implement', ['lib/mod5.js'], true),
-      makeSlice('metrics-1', 'metrics', ['lib/metrics.js'], true),
-      makeSlice('sec-audit', 'audit', ['lib/mod1.js', 'lib/metrics.js'], false),
+      makeSlice('metrics-1', 'metrics', ['docs/metrics-plan.md'], true),
+      makeSlice('sec-audit', 'audit', ['lib/mod1.js', 'docs/metrics-plan.md'], false),
     ],
   });
 }
@@ -74,7 +74,7 @@ function makeSimpleTwoSlicePlan() {
     slices: [
       makeSlice('slice-a', 'implement', ['lib/a.js'], true),
       makeSlice('slice-b', 'implement', ['lib/b.js'], true),
-      makeSlice('metrics-a', 'metrics', ['lib/m.js'], true),
+      makeSlice('metrics-a', 'metrics', ['docs/metrics-a.md'], true),
     ],
   });
 }
@@ -143,7 +143,7 @@ test('1. complete multi-slice board with worker posts + 1:4 verifier pass return
         makeSlice('impl-3', 'implement', ['lib/mod3.js'], true),
         makeSlice('impl-4', 'implement', ['lib/mod4.js'], true),
         makeSlice('impl-5', 'implement', ['lib/mod5.js'], true),
-        makeSlice('metrics-1', 'metrics', ['lib/metrics.js'], true),
+        makeSlice('metrics-1', 'metrics', ['docs/metrics-plan.md'], true),
         makeSlice('sec-audit', 'audit', ['lib/mod1.js', 'lib/metrics.js'], false),
       ],
     },

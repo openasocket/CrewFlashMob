@@ -18,27 +18,27 @@
       "id": "cue-pipeline",
       "lane": "infra",
       "writes": true,
-      "summary": "Configure a schema-valid long-running Maestro .maestro/cue.yaml social marketing pipeline (discover, draft, human-gated publish on drafts/approved/*.md, and daily measure) with all prompt_file markdown files.",
+      "summary": "Configure a schema-valid long-running Maestro .maestro/cue.yaml social marketing pipeline (discover, draft, human-gated publish on drafts/approved/*.md, and daily measure), prompt_file markdown files, and the executable zero-dependency social publisher scripts/publish-post.js.",
       "owns": [
         ".maestro/cue.yaml",
         ".maestro/prompts/discover.md",
         ".maestro/prompts/draft.md",
         ".maestro/prompts/publish.md",
-        ".maestro/prompts/measure.md"
+        ".maestro/prompts/measure.md",
+        "scripts/publish-post.js"
       ],
-      "doneWhen": ".maestro/cue.yaml validates against Maestro Cue schema, watches drafts/approved/*.md (never auto-posting drafts/pending/), references existing prompt_file paths, and removes hardcoded tokens."
+      "doneWhen": ".maestro/cue.yaml validates against Maestro Cue schema, watches drafts/approved/*.md (never auto-posting drafts/pending/), references existing prompt_file paths, removes hardcoded tokens, and scripts/publish-post.js publishes approved posts idempotently to logs/posted_log.jsonl while failing closed on drafts/pending/ and banned/overlength posts."
     },
     {
       "id": "social-publisher",
       "lane": "metrics",
       "writes": true,
-      "summary": "Build the executable zero-dependency social post publisher scripts/publish-post.js (approval-dir gate, 280-char limit, banned-claim filter, idempotent logs/posted_log.jsonl), metrics/engagement-metrics.md, and deliverables/marketing-dashboard.html.",
+      "summary": "Author engagement KPIs and small-sample no-op guardrails in metrics/engagement-metrics.md plus the responsive marketing performance dashboard in deliverables/marketing-dashboard.html.",
       "owns": [
-        "scripts/publish-post.js",
         "metrics/engagement-metrics.md",
         "deliverables/marketing-dashboard.html"
       ],
-      "doneWhen": "scripts/publish-post.js publishes approved posts idempotently to logs/posted_log.jsonl, rejects drafts/pending/ and banned/overlength posts fail-closed, and pairs with metrics/engagement-metrics.md and deliverables/marketing-dashboard.html."
+      "doneWhen": "metrics/engagement-metrics.md tracks CTR/engagement with a small-sample no-op guardrail and pairs with a responsive light/dark deliverables/marketing-dashboard.html."
     },
     {
       "id": "social-compliance",

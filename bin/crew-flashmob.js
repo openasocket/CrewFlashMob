@@ -1823,6 +1823,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           const telemetryCwd = resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCwd);
           recordLiveFlashmobFromBoard({
             boardText,
+            boardPath: resolvedBoardPath,
             plan,
             flashmobSlug: report.flashmob || '',
             auditReport: report,
@@ -4079,6 +4080,23 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       // Non-fatal
     }
 
+    // Auto-sync verified audit VVUs into global telemetry wins.jsonl + status-cache.json
+    try {
+      const funnelWins = fullReport && fullReport.verifiableWins && Array.isArray(fullReport.verifiableWins.wins)
+        ? fullReport.verifiableWins.wins
+        : [];
+      if (funnelWins.length > 0) {
+        const { syncVerifiedWinsToGlobalTelemetry } = loadHqTelemetry();
+        syncVerifiedWinsToGlobalTelemetry(funnelWins, {
+          env,
+          cwd: resolvedCwd,
+          lastEvent: 'funnel-report',
+        });
+      }
+    } catch {
+      // Non-fatal: never block funnel report generation if local telemetry dir is unavailable
+    }
+
     const outputs = { markdownPath: null, htmlPath: null, remediationPath: null };
     const noRemediation = flags.has('--no-remediation');
     const htmlFlag = flags.get('--html');
@@ -4264,6 +4282,23 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         boardCount: boardPaths.length,
         forceNew: true,
       });
+    } catch {
+      // Non-fatal: never block report generation if local telemetry dir is unavailable
+    }
+
+    // Auto-sync verified audit VVUs into global telemetry wins.jsonl + status-cache.json
+    try {
+      const reportWins = fullReport && fullReport.verifiableWins && Array.isArray(fullReport.verifiableWins.wins)
+        ? fullReport.verifiableWins.wins
+        : [];
+      if (reportWins.length > 0) {
+        const { syncVerifiedWinsToGlobalTelemetry } = loadHqTelemetry();
+        syncVerifiedWinsToGlobalTelemetry(reportWins, {
+          env,
+          cwd: resolvedCwd,
+          lastEvent: 'report',
+        });
+      }
     } catch {
       // Non-fatal: never block report generation if local telemetry dir is unavailable
     }
@@ -4847,12 +4882,20 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           if (t.startsWith('{')) records.push(JSON.parse(t));
         }
       }
-      const { recordVerifiableWins } = loadHqTelemetry();
+      const { recordVerifiableWins, refreshStatusCacheWins } = loadHqTelemetry();
+      const winsFileFlag = flags.get('--file');
       const res = recordVerifiableWins(records, {
-        winsFile: flags.get('--file'),
+        winsFile: winsFileFlag,
         cwd: resolvedCwd,
         env,
       });
+      if (!winsFileFlag) {
+        try {
+          refreshStatusCacheWins({ env, lastEvent: 'wins-record' });
+        } catch {
+          // Non-fatal: never break wins record if status-cache write fails
+        }
+      }
       return {
         ok: true,
         stdout: asJson

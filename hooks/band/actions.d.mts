@@ -21,6 +21,13 @@ export function readStatusCache($: EngineInterface): Promise<{
   vibesActive: boolean
   cacheHitPct: number
 }>
+export function formatCompactVvuBadge(
+  totalVerifiedVvu: number,
+  verifiedWins: number
+): {
+  text: string
+  active: boolean
+}
 export function readSavedPromptWeight($: EngineInterface, modelId: string): Promise<PromptWeight | null>
 export type BandAutoUpdateSetting = {
   enabled: boolean

@@ -63,13 +63,17 @@ export async function readStatusCache($) {
   try {
     const raw = await $.fs.read(`${cfgDir}/telemetry/status-cache.json`);
     const parsed = JSON.parse(raw);
+    const numOrZero = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    };
     return {
-      installedAgents: Number(parsed.installedAgents ?? 0),
-      totalVerifiedVvu: Number(parsed.totalVerifiedVvu ?? 0),
-      verifiedWins: Number(parsed.verifiedWins ?? 0),
+      installedAgents: Math.trunc(numOrZero(parsed.installedAgents)),
+      totalVerifiedVvu: numOrZero(parsed.totalVerifiedVvu),
+      verifiedWins: Math.trunc(numOrZero(parsed.verifiedWins)),
       readinessGrade: typeof parsed.readinessGrade === 'string' ? parsed.readinessGrade : null,
       vibesActive: Boolean(parsed.vibesActive),
-      cacheHitPct: Number(parsed.cacheHitPct ?? 0),
+      cacheHitPct: numOrZero(parsed.cacheHitPct),
     };
   } catch {
     return {
@@ -81,6 +85,19 @@ export async function readStatusCache($) {
       cacheHitPct: 0,
     };
   }
+}
+
+export function formatCompactVvuBadge(totalVerifiedVvu, verifiedWins) {
+  const vvu = Number.isFinite(Number(totalVerifiedVvu)) && Number(totalVerifiedVvu) > 0
+    ? Number(totalVerifiedVvu)
+    : 0;
+  const wins = Number.isFinite(Number(verifiedWins)) && Number(verifiedWins) > 0
+    ? Math.trunc(Number(verifiedWins))
+    : 0;
+  if (vvu > 0 || wins > 0) {
+    return { text: `${vvu.toFixed(1)}VV(${wins}w)`, active: true };
+  }
+  return { text: '0.0VV', active: false };
 }
 
 export async function readSavedPromptWeight($, modelId) {
