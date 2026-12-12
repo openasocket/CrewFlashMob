@@ -684,6 +684,7 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
     'checks',
     'activePersonas',
     'pluginDirs',
+    'recommendedMaxTurns',
   ];
 
   const plan = planFlashmob(req);
@@ -697,6 +698,7 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
     'provenanceBadge',
     'activePersonas',
     'pluginDirs',
+    'recommendedMaxTurns',
     'members',
     'board',
   ]);

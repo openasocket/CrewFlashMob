@@ -1417,13 +1417,22 @@ function runCli(argv, io = {}) {
     const flags = parseCommandFlags(args, {
       commandName: 'plan',
       booleans: ['--json', '--semantic-check'],
-      values: ['--host', '--model', '--prompt-weight', '--graph', '--cwd', '--out', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
-      numericValues: ['--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
+      values: ['--host', '--model', '--prompt-weight', '--max-turns', '--graph', '--cwd', '--out', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
+      numericValues: ['--max-turns', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
     });
     const asJson = flags.has('--json');
     const cliHost = flags.get('--host') ?? null;
     const cliModel = flags.get('--model') ?? null;
     const cliPromptWeight = flags.get('--prompt-weight') ?? null;
+    let cliMaxTurns = null;
+    const planMaxTurnsRaw = flags.get('--max-turns');
+    if (planMaxTurnsRaw !== undefined) {
+      const parsedTurns = Number(String(planMaxTurnsRaw).trim());
+      if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > DEFAULT_AGENT_TURN_LIMITS.hardMax) {
+        throw new Error(`Invalid --max-turns "${planMaxTurnsRaw}": expected integer between 10 and ${DEFAULT_AGENT_TURN_LIMITS.hardMax}`);
+      }
+      cliMaxTurns = parsedTurns;
+    }
     const graphPath = flags.get('--graph');
     const cwd = flags.get('--cwd') || process.cwd();
     const outPath = flags.get('--out');
@@ -1468,7 +1477,12 @@ function runCli(argv, io = {}) {
     const skillPaths = resolveSkillPathsForRequest(req, env);
     const pluginDirs = resolvePluginDirsForRequest(req, env);
     const { createUserStyleResolver } = loadUserStyle();
-    const plan = planFlashmob(req, { skillPaths, pluginDirs, userStyleResolver: createUserStyleResolver(env) });
+    const plan = planFlashmob(req, {
+      skillPaths,
+      pluginDirs,
+      userStyleResolver: createUserStyleResolver(env),
+      ...(cliMaxTurns !== null ? { maxTurns: cliMaxTurns } : {}),
+    });
     let outputPlan = shouldRunSemanticCheck
       ? {
           ...plan,
@@ -3150,7 +3164,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const turnCapHelpText = [
       'Usage:',
       '  crew-flashmob turn-cap config [--default-quit true|false] [--timeout <sec>] [--raise-step <n>] [--max-cap <n>] [--json]',
-      '  crew-flashmob turn-cap size [--target <paths>] [--bytes <n>] [--files <n>] [--corpus auto|code|documents|data|mixed] [--role audit|worker|verifier] [--trust-boundary] [--cwd <d>] [--json]',
+      '  crew-flashmob turn-cap size [--target <paths>] [--bytes <n>] [--files <n>] [--corpus auto|code|documents|data|mixed] [--role audit|worker|solo|verifier] [--trust-boundary] [--cwd <d>] [--json]',
       '  crew-flashmob turn-cap prompt [--name <slug>] [--plan <p>] [--boards <p1,p2>] [--handle <h>] [--turns <n>] [--limit <n>] [--remaining <text>] [--timeout <sec>] [--answer <y|n|num>] [--non-interactive] [--cwd <d>] [--json]',
       '  crew-flashmob turn-cap checkpoint --name <slug> [--plan <p>] [--boards <p1,p2>] [--reason <text>] [--max-turns <n>] [--cwd <d>] [--json]',
       '  crew-flashmob turn-cap status --name <slug> [--cwd <d>] [--json]',
@@ -3220,8 +3234,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       });
       const asJson = flags.has('--json');
       const role = String(flags.get('--role') || 'audit').trim().toLowerCase();
-      if (!['audit', 'worker', 'verifier'].includes(role)) {
-        throw new Error(`Invalid --role "${role}": expected audit, worker, or verifier`);
+      if (!['audit', 'worker', 'solo', 'verifier'].includes(role)) {
+        throw new Error(`Invalid --role "${role}": expected audit, worker, solo, or verifier`);
       }
       const corpusArg = flags.get('--corpus') ? String(flags.get('--corpus')).trim().toLowerCase() : 'auto';
       if (!['auto', 'code', 'documents', 'data', 'mixed'].includes(corpusArg)) {

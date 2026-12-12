@@ -507,6 +507,37 @@ test('HARNESS_ADAPTERS.claude isolates global plugins via --setting-sources "" +
     assert.equal(capRes.turnCapAlert.maxTurns, 60);
     const capTranscript = fs.readFileSync(capRes.transcriptPath, 'utf8');
     assert.match(capTranscript, /\[TURN CAP ALERT\]/);
+
+    // 9. invokeLocalHarness adheres to plan.json recommendedMaxTurns automatically, and solo mode never gets a low turn cap
+    fs.writeFileSync(
+      path.join(sandboxDir, 'plan.json'),
+      JSON.stringify({ name: 'big-build', recommendedMaxTurns: 230, activePersonas: ['neckbeard'] }),
+      'utf8'
+    );
+    const planAdherenceRes = await invokeLocalHarness({
+      harnessId: 'claude',
+      binaryPath: argvEchoScript,
+      prompt: 'Execute build wave',
+      cwd: sandboxDir,
+      artifactsDir: path.join(tmpDir, 'artifacts-plan-turns'),
+      slicePersona: 'neckbeard',
+      writes: true,
+      env,
+    });
+    assert.deepEqual(getFlagValues(planAdherenceRes.args, '--max-turns'), ['230']);
+
+    const soloRes = await invokeLocalHarness({
+      harnessId: 'claude',
+      binaryPath: argvEchoScript,
+      prompt: 'Solo feature work',
+      cwd: sandboxDir,
+      artifactsDir: path.join(tmpDir, 'artifacts-solo-turns'),
+      topology: 'single-freehand',
+      writes: true,
+      env,
+    });
+    const soloTurns = Number(getFlagValues(soloRes.args, '--max-turns')[0]);
+    assert.ok(Number.isInteger(soloTurns) && soloTurns >= 100, `solo mode must receive >= 100 turns, got ${soloTurns}`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

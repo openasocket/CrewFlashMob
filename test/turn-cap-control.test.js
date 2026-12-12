@@ -38,7 +38,7 @@ test('1. turn-cap config defaults to default_quit=true, persists atomically at 0
     assert.equal(def.default_quit, true);
     assert.equal(def.promptTimeoutSeconds, 60);
     assert.equal(def.raiseStepTurns, 30);
-    assert.equal(def.maxCapTurns, 350);
+    assert.equal(def.maxCapTurns, 500);
 
     const cliSet = runCli(
       ['turn-cap', 'config', '--default-quit', 'false', '--timeout', '15', '--raise-step', '25', '--max-cap', '150', '--json'],
@@ -449,6 +449,51 @@ test('5. empirically calibrated work-volume turn sizing anchors Maestro-class re
     const maestroCliBudget = JSON.parse(cliMaestroSize.stdout);
     assert.equal(maestroCliBudget.tier, 'medium');
     assert.equal(maestroCliBudget.recommendedMaxTurns, 130); // ceil((95*1.2 + 15)/5)*5 = 130
+
+    // Solo mode (`--role solo`) and greenfield large builds NEVER drop to tiny 20-50 turn caps
+    const soloSmallCode = computeWorkAnchoredTurnBudget({ role: 'solo', bytes: 2 * 1024 * 1024, fileCount: 150, corpusKind: 'code' });
+    assert.equal(soloSmallCode.recommendedMaxTurns, 120); // 100 * 1.2
+    const soloMaestro = computeWorkAnchoredTurnBudget({ role: 'solo', bytes: 57 * 1024 * 1024, fileCount: 6259, corpusKind: 'code', hasTrustBoundary: true });
+    assert.equal(soloMaestro.recommendedMaxTurns, 210); // ceil((160*1.2 + 15)/5)*5 = 210
+
+    const greenfieldWorker = computeWorkAnchoredTurnBudget({
+      role: 'worker',
+      bytes: 1024,
+      fileCount: 1,
+      corpusKind: 'code',
+      isGreenfield: true,
+      multiSurface: true,
+      sliceCount: 4,
+    });
+    assert.equal(greenfieldWorker.tier, 'large');
+    assert.equal(greenfieldWorker.scopeFloorApplied, true);
+    assert.equal(greenfieldWorker.recommendedMaxTurns, 230); // ceil((190*1.2)/5)*5 = 230
+
+    // Build plans (`planFlashmob` / `crew-flashmob plan`) emit recommendedMaxTurns on plan + members + briefs
+    const { planFlashmob } = require('../lib/flashmob');
+    const buildPlan = planFlashmob({
+      name: 'full-web-build',
+      host: 'claude',
+      slices: [
+        { id: 'backend-api', lane: 'implement', summary: 'Build web application REST API from scratch', owns: ['src/api/server.ts', 'src/api/routes.ts'], writes: true, doneWhen: 'tests pass' },
+        { id: 'web-ui', lane: 'experience', summary: 'Build dashboard UI views', owns: ['src/ui/App.tsx', 'src/ui/Dashboard.tsx'], writes: true, doneWhen: 'ui renders' },
+        { id: 'auth-layer', lane: 'implement', summary: 'Implement session auth', owns: ['src/auth/session.ts', 'src/auth/guard.ts'], writes: true, doneWhen: 'auth tests pass' },
+        { id: 'infra-cfg', lane: 'infra', summary: 'Add Docker and CI config', owns: ['Dockerfile', '.github/workflows/ci.yml'], writes: true, doneWhen: 'build passes' },
+      ],
+    });
+    assert.equal(buildPlan.recommendedMaxTurns, 230);
+    const writerMember = buildPlan.members.find((m) => m.handle === 'backend-api');
+    assert.equal(writerMember.recommendedMaxTurns, 230);
+    assert.match(writerMember.brief, /Turn budget: recommendedMaxTurns=230/);
+
+    // Policy router emits generous recommendedMaxTurns for BOTH solo mode (`single-freehand`) and greenfield builds
+    const { routeTaskTopology } = require('../lib/policy-router');
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src', 'util.js'), 'exports.x = 1;\n', 'utf8');
+    const soloRoute = routeTaskTopology({ cwd: dir, taskType: 'bugfix', files: ['src/util.js'], env });
+    assert.equal(soloRoute.recommendedTopology, 'single-freehand');
+    assert.ok(soloRoute.recommendedMaxTurns >= 100, `solo mode must never have tiny turn cap, got ${soloRoute.recommendedMaxTurns}`);
+    assert.ok(soloRoute.turnBudgets && soloRoute.turnBudgets.solo >= 100 && soloRoute.turnBudgets.hardMax === 500);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

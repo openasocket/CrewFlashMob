@@ -3272,15 +3272,16 @@ test('audit-plan exposes wave.members in both flat and funnel modes, raises audi
     fs.writeFileSync(path.join(tmpDir, 'src', 'auth.js'), 'exports.login = () => true;\n', 'utf8');
     fs.writeFileSync(path.join(tmpDir, 'src', 'billing.js'), 'exports.charge = () => 1;\n', 'utf8');
 
-    // 1. Empirically calibrated work-volume-anchored harness turn limits (Small/Medium/Large/XL + hardMax=350)
+    // 1. Empirically calibrated work-volume-anchored harness turn limits (Small/Medium/Large/XL + solo + hardMax=500)
     assert.equal(DEFAULT_AGENT_TURN_LIMITS.verifier, 40);
-    assert.equal(DEFAULT_AGENT_TURN_LIMITS.worker, 50);
+    assert.equal(DEFAULT_AGENT_TURN_LIMITS.worker, 80);
+    assert.equal(DEFAULT_AGENT_TURN_LIMITS.solo, 100);
     assert.equal(DEFAULT_AGENT_TURN_LIMITS.audit, 60);
     assert.equal(DEFAULT_AGENT_TURN_LIMITS.auditMedium, 95);
     assert.equal(DEFAULT_AGENT_TURN_LIMITS.auditLarge, 140);
     assert.equal(DEFAULT_AGENT_TURN_LIMITS.auditXLarge, 190);
-    assert.equal(DEFAULT_AGENT_TURN_LIMITS.hardMax, 350);
-    assert.match(PROVIDER_BY_HOST.claude.readOnlyTier, /work-anchored maxTurns=40-350/);
+    assert.equal(DEFAULT_AGENT_TURN_LIMITS.hardMax, 500);
+    assert.match(PROVIDER_BY_HOST.claude.readOnlyTier, /work-anchored maxTurns=40-500/);
 
     // 2. Flat `audit-plan --json` MUST include top-level `wave.members` (no KeyError: 'members') + recommendedMaxTurns
     const flatRes = runCli(
