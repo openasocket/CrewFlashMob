@@ -61,6 +61,7 @@ try {
     harness,
     format,
     livePayload,
+    trailingNewline: false,
     cwd: (livePayload && livePayload.cwd) || process.cwd(),
     env: process.env,
   });

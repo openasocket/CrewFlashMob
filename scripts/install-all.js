@@ -1219,14 +1219,54 @@ function mergeGrokEnabledPluginsToml(rawToml, pluginName, opts = {}) {
   return `${out.join('\n').trimEnd()}\n`;
 }
 
-function syncClaudeCode(binPath, home, version, commitSha, opts) {
-  const claudeRoot = resolveEnvDirOverride(opts.env, 'CLAUDE_CONFIG_DIR', path.join(home, '.claude'));
-  const hasDir = lstatExists(claudeRoot);
-  if (!binPath && !hasDir) return { id: 'claude', harness: 'Claude Code', detected: false, action: 'skipped (not installed)' };
-  if (opts.dryRun) {
-    return { id: 'claude', harness: 'Claude Code', detected: true, action: `would sync tailored plugin -> v${version}` };
+function isClaudeProfileDirectory(dirPath) {
+  try {
+    const st = fs.lstatSync(dirPath);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    for (const marker of ['settings.json', '.claude.json', 'plugins', 'projects']) {
+      if (lstatExists(path.join(dirPath, marker))) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function discoverClaudeConfigRoots(home, env, binPath) {
+  const explicit = env && typeof env.CLAUDE_CONFIG_DIR === 'string' && env.CLAUDE_CONFIG_DIR.trim()
+    ? env.CLAUDE_CONFIG_DIR.trim()
+    : '';
+  if (explicit) {
+    const root = resolveEnvDirOverride(env, 'CLAUDE_CONFIG_DIR', path.join(home, '.claude'));
+    return lstatExists(root) || binPath ? [root] : [];
   }
 
+  const roots = [];
+  const defaultRoot = path.join(home, '.claude');
+  if (lstatExists(defaultRoot) || binPath) {
+    roots.push(defaultRoot);
+  }
+
+  try {
+    const homeSt = fs.lstatSync(home);
+    if (!homeSt.isSymbolicLink() && homeSt.isDirectory()) {
+      const entries = fs.readdirSync(home).sort();
+      for (const name of entries) {
+        if (!/^\.claude-[A-Za-z0-9._-]+$/.test(name)) continue;
+        const candidate = path.join(home, name);
+        if (isClaudeProfileDirectory(candidate)) {
+          roots.push(candidate);
+        }
+      }
+    }
+  } catch {
+    // Ignore unreadable home directory
+  }
+
+  return roots;
+}
+
+function syncSingleClaudeConfigRoot(claudeRoot, home, version, commitSha, opts) {
   const stopDir = resolveStopDir(claudeRoot, home);
   assertNoAncestorSymlinks(claudeRoot, 'Claude config root', stopDir);
   const rootSt = assertNotSymlinkIfExists(claudeRoot, 'Claude config root');
@@ -1410,7 +1450,35 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
     if (pruned > 0) note = `plugin-only${statusBarNote} (pruned ${pruned} duplicate skills)`;
   }
 
-  return { id: 'claude', harness: 'Claude Code', detected: true, action: `synced ${note} -> v${version}` };
+  return { note, claudeRoot };
+}
+
+function syncClaudeCode(binPath, home, version, commitSha, opts) {
+  const roots = discoverClaudeConfigRoots(home, opts.env, binPath);
+  if (roots.length === 0) {
+    return { id: 'claude', harness: 'Claude Code', detected: false, action: 'skipped (not installed)' };
+  }
+  if (opts.dryRun) {
+    const profileSuffix = roots.length > 1 ? ` across ${roots.length} profiles (${roots.map((r) => path.basename(r)).join(', ')})` : '';
+    return { id: 'claude', harness: 'Claude Code', detected: true, action: `would sync tailored plugin${profileSuffix} -> v${version}` };
+  }
+
+  let primaryNote = 'plugin-only';
+  for (let i = 0; i < roots.length; i += 1) {
+    const synced = syncSingleClaudeConfigRoot(roots[i], home, version, commitSha, opts);
+    if (i === 0) primaryNote = synced.note;
+  }
+
+  const profileSuffix = roots.length > 1
+    ? ` across ${roots.length} profiles (${roots.map((r) => path.basename(r)).join(', ')})`
+    : '';
+  return {
+    id: 'claude',
+    harness: 'Claude Code',
+    detected: true,
+    profiles: roots.map((r) => path.basename(r)),
+    action: `synced ${primaryNote}${profileSuffix} -> v${version}`,
+  };
 }
 
 function syncCodex(binPath, home, version, opts) {

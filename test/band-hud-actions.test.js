@@ -472,6 +472,19 @@ test('Claude CLI Band HUD passes static checker invariants and real `claude plug
   assert.doesNotMatch(actionsSrc, /\$\.ui\.openUrl\b/, 'never call unsupported $.ui.openUrl API');
   assert.doesNotMatch(registerSrc, /\$\.ui\.openUrl\b/, 'register.tsx must never call unsupported $.ui.openUrl API');
   assert.match(registerSrc, /from '\.\/actions\.mjs'/, 'register.tsx must import ESM ./actions.mjs');
+  assert.doesNotMatch(registerSrc, /variant:\s*'primary'/, 'Band HUD must use compact 1-line plain buttons (never tall bordered primary buttons)');
+  assert.ok(registerSrc.includes('marginBottom={0}'), 'Band HUD must explicitly zero bottom margin to prevent trailing blank space');
+  assert.ok(registerSrc.includes('weightColor'), 'Band HUD must color-differentiate lean/guided/strict prompt weights');
+
+  // Verify standalone statusline hook emits exact 1 line with zero trailing newline
+  const statusRes = spawnSync(
+    process.execPath,
+    [path.join(REPO_ROOT, 'hooks', 'crew-statusline.js'), '--harness', 'claude', '--format', 'plain'],
+    { encoding: 'utf8', env: { ...process.env, CREW_CONFIG_DIR: path.join(os.tmpdir(), 'cfm-empty-sl-check') }, timeout: 5000 }
+  );
+  assert.equal(statusRes.status, 0);
+  assert.ok(statusRes.stdout.length > 0);
+  assert.equal(statusRes.stdout.endsWith('\n'), false, 'crew-statusline.js must not emit a trailing newline');
 
   // 2. When real `claude` CLI is available on PATH, validate the staged Claude Code bundle end-to-end
   const claudeProbe = spawnSync('claude', ['--version'], { encoding: 'utf8', timeout: 5000 });

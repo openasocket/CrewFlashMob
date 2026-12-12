@@ -1120,3 +1120,55 @@ test('loadAndValidatePersonaManifest wraps malformed crew-persona.json and norma
     /^Error: Invalid --antigravity-mode: expected skills or agents$/
   );
 });
+
+test('syncClaudeCode syncs sibling ~/.claude-* multi-account profile dirs and skips symlinks/non-Claude dirs', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flashmob-claude-profiles-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const home = path.join(tmp, 'home');
+  const cfgDir = path.join(tmp, 'crew-cfg');
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}\n', 'utf8');
+
+  // Sibling profile 1 (e.g. Trogdor multi-account profile)
+  fs.mkdirSync(path.join(home, '.claude-work', 'plugins'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude-work', 'settings.json'), '{}\n', 'utf8');
+
+  // Non-Claude directory matching prefix without Claude markers must be ignored
+  fs.mkdirSync(path.join(home, '.claude-notes'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude-notes', 'readme.txt'), 'not a profile\n', 'utf8');
+
+  // Symlinked directory must be skipped safely
+  if (process.platform !== 'win32') {
+    const outside = path.join(tmp, 'outside-profile');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, 'settings.json'), '{}\n', 'utf8');
+    fs.symlinkSync(outside, path.join(home, '.claude-symlink'));
+  }
+
+  const res = syncAllHarnesses({
+    env: { HOME: home, USERPROFILE: home, CREW_CONFIG_DIR: cfgDir, PATH: '' },
+    harnesses: ['claude'],
+    autoPull: false,
+    skipDashboard: true,
+    linkBin: false,
+  });
+
+  const claudeRes = res.results.find((r) => r.id === 'claude');
+  assert.equal(claudeRes.detected, true);
+  assert.deepEqual(claudeRes.profiles, ['.claude', '.claude-work']);
+  assert.match(claudeRes.action, /across 2 profiles/);
+
+  for (const profile of ['.claude', '.claude-work']) {
+    const settings = JSON.parse(fs.readFileSync(path.join(home, profile, 'settings.json'), 'utf8'));
+    assert.equal(settings.enabledPlugins[`${PLUGIN_ID}@${PLUGIN_ID}`], true);
+    assert.ok(settings.statusLine && settings.statusLine.command.includes('crew-statusline.js'));
+    assert.ok(fs.existsSync(path.join(home, profile, 'plugins', 'cache', PLUGIN_ID, PLUGIN_ID, res.version, 'hooks', 'band', 'register.tsx')));
+  }
+
+  // Non-Claude folder and symlink target must remain untouched
+  assert.equal(fs.existsSync(path.join(home, '.claude-notes', 'settings.json')), false);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.readFileSync(path.join(tmp, 'outside-profile', 'settings.json'), 'utf8'), '{}\n');
+  }
+});

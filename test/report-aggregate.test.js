@@ -3259,3 +3259,155 @@ test('Executive report puts dashboard at top, adds 4-vector Executive Summary & 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('audit-plan exposes wave.members in both flat and funnel modes, raises audit turn limits, and surfaces turn-cap alerts across wave next & executive reports', () => {
+  const { DEFAULT_AGENT_TURN_LIMITS, PROVIDER_BY_HOST } = require('../lib/harness');
+  const { computeWaveNextAction } = require('../lib/wave-driver');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-audit-members-turns-'));
+  const cfgDir = path.join(tmpDir, 'crew-cfg');
+  const env = { ...process.env, HOME: tmpDir, CREW_CONFIG_DIR: cfgDir };
+
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'src', 'auth.js'), 'exports.login = () => true;\n', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'src', 'billing.js'), 'exports.charge = () => 1;\n', 'utf8');
+
+    // 1. Raised harness turn limits (never stuck at maxTurns<=20 for source-code audits)
+    assert.equal(DEFAULT_AGENT_TURN_LIMITS.verifier, 35);
+    assert.equal(DEFAULT_AGENT_TURN_LIMITS.worker, 50);
+    assert.equal(DEFAULT_AGENT_TURN_LIMITS.audit, 60);
+    assert.equal(DEFAULT_AGENT_TURN_LIMITS.auditLarge, 80);
+    assert.match(PROVIDER_BY_HOST.claude.readOnlyTier, /audit maxTurns=60-80/);
+
+    // 2. Flat `audit-plan --json` MUST include top-level `wave.members` (no KeyError: 'members') + recommendedMaxTurns
+    const flatRes = runCli(
+      ['audit-plan', '--cwd', tmpDir, '--host', 'claude', '--architecture', 'flat', '--personas', 'tinfoil,neckbeard,edgelord', '--json'],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(flatRes.ok, true);
+    const flatPlan = JSON.parse(flatRes.stdout);
+    assert.ok(flatPlan.waves.length >= 1);
+    assert.ok(flatPlan.recommendedMaxTurns >= 60);
+    for (const w of flatPlan.waves) {
+      assert.ok(Array.isArray(w.members) && w.members.length > 0, 'flat wave must expose top-level wave.members array');
+      for (const m of w.members) {
+        assert.ok(m.handle && m.brief);
+        const minExpectedTurns = m.kind === 'verifier' ? DEFAULT_AGENT_TURN_LIMITS.verifier : DEFAULT_AGENT_TURN_LIMITS.audit;
+        assert.ok(m.recommendedMaxTurns >= minExpectedTurns);
+        assert.ok(m.brief.includes('TURN_CAP_HIT'), 'audit member brief must include TURN_CAP_HIT alert contract');
+        assert.ok(m.brief.includes(`recommendedMaxTurns=${m.recommendedMaxTurns}`), 'audit member brief must state recommendedMaxTurns');
+      }
+    }
+
+    // 3. Explicit --max-turns override works across flat audit-plan and funnel plan & rejects invalid bounds
+    const customRes = runCli(
+      ['audit-plan', '--cwd', tmpDir, '--host', 'claude', '--architecture', 'flat', '--personas', 'tinfoil', '--max-turns', '75', '--json'],
+      { cwd: tmpDir, env }
+    );
+    const customPlan = JSON.parse(customRes.stdout);
+    assert.equal(customPlan.recommendedMaxTurns, 75);
+    assert.equal(customPlan.waves[0].members[0].recommendedMaxTurns, 75);
+    assert.throws(
+      () => runCli(['audit-plan', '--cwd', tmpDir, '--max-turns', '5', '--json'], { cwd: tmpDir, env }),
+      /Invalid --max-turns/
+    );
+    const funnelCustomRes = runCli(
+      ['funnel', 'plan', '--stage', '1', '--cwd', tmpDir, '--host', 'claude', '--max-turns', '85', '--json'],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(funnelCustomRes.ok, true);
+    const funnelCustom = JSON.parse(funnelCustomRes.stdout);
+    assert.equal(funnelCustom.waves[0].recommendedMaxTurns, 85);
+
+    // 4. Funnel `audit-plan --architecture funnel --json` ALSO guarantees top-level `wave.members` array
+    const funnelRes = runCli(
+      ['audit-plan', '--cwd', tmpDir, '--host', 'claude', '--architecture', 'funnel', '--json'],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(funnelRes.ok, true);
+    const funnelPlan = JSON.parse(funnelRes.stdout);
+    assert.ok(Array.isArray(funnelPlan.waves));
+    for (const w of funnelPlan.waves) {
+      assert.ok(Array.isArray(w.members), 'funnel wave must always expose wave.members array');
+    }
+
+    // 5. Turn-cap alert detection in `board audit`, `wave next`, and executive reports (JSON + human + HTML + MD)
+    let board = flatPlan.waves[0].plan.board;
+    board = appendBoardPost(
+      board,
+      flatPlan.waves[0].flashmob,
+      parseBoard(board).posts.length + 1,
+      flatPlan.waves[0].members[0].handle,
+      'coordinator',
+      [
+        'TURN_CAP_HIT | handle=' + flatPlan.waves[0].members[0].handle + ' | turns=60 | limit=60 | remaining=src/billing.js',
+        'COVERAGE | file=src/auth.js | lines=1-1 | mode=full',
+      ].join('\n')
+    );
+    const boardPath = path.join(tmpDir, 'turn-cap-board.md');
+    const planPath = path.join(tmpDir, 'turn-cap-plan.json');
+    fs.writeFileSync(boardPath, board, 'utf8');
+    fs.writeFileSync(planPath, JSON.stringify(flatPlan.waves[0].plan, null, 2), 'utf8');
+
+    const boardAuditJson = runCli(
+      ['board', 'audit', '--cwd', tmpDir, '--file', boardPath, '--plan', planPath, '--json'],
+      { cwd: tmpDir, env }
+    );
+    const boardAuditParsed = JSON.parse(boardAuditJson.stdout);
+    assert.ok(Array.isArray(boardAuditParsed.turnCapAlerts) && boardAuditParsed.turnCapAlerts.length === 1);
+    assert.equal(boardAuditParsed.turnCapAlerts[0].limit, 60);
+
+    const boardAuditHuman = runCli(
+      ['board', 'audit', '--cwd', tmpDir, '--file', boardPath, '--plan', planPath],
+      { cwd: tmpDir, env }
+    );
+    assert.match(boardAuditHuman.stdout, /ALERT \[TURN CAP HIT\]/);
+
+    const nextVerdict = computeWaveNextAction({
+      boardPath,
+      plan: flatPlan.waves[0].plan,
+      cwd: tmpDir,
+    });
+    assert.ok(Array.isArray(nextVerdict.turnCapAlerts) && nextVerdict.turnCapAlerts.length === 1);
+    assert.equal(nextVerdict.turnCapAlerts[0].limit, 60);
+    assert.match(nextVerdict.turnCapAlerts[0].message, /hit turn cap \(60\/60\)/);
+
+    const nextHuman = runCli(['wave', 'next', '--cwd', tmpDir, '--file', boardPath, '--plan', planPath], { cwd: tmpDir, env });
+    assert.equal(nextHuman.ok, true);
+    assert.match(nextHuman.stdout, /ALERT \[TURN CAP HIT\]/);
+
+    const reportCli = runCli(
+      ['report', '--cwd', tmpDir, '--boards', 'turn-cap-board.md', '--out', 'tc.md', '--html', 'tc.html', '--json'],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(reportCli.ok, true);
+    const reportJson = JSON.parse(reportCli.stdout);
+    assert.ok(Array.isArray(reportJson.turnCapAlerts) && reportJson.turnCapAlerts.length === 1, 'report --json must preserve turnCapAlerts');
+    const html = fs.readFileSync(path.join(tmpDir, 'tc.html'), 'utf8');
+    const md = fs.readFileSync(path.join(tmpDir, 'tc.md'), 'utf8');
+    assert.ok(html.includes('AGENT TURN CAP HIT (1)'), 'HTML executive report must display turn-cap alert banner');
+    assert.ok(md.includes('Agent Turn Cap Hit (1)'), 'Markdown executive report must display turn-cap alert warning');
+
+    // 6. HTML + human report still display turn-cap alert even when agent hit turn cap before posting COVERAGE
+    let noCovBoard = flatPlan.waves[0].plan.board;
+    noCovBoard = appendBoardPost(
+      noCovBoard,
+      flatPlan.waves[0].flashmob,
+      parseBoard(noCovBoard).posts.length + 1,
+      flatPlan.waves[0].members[0].handle,
+      'coordinator',
+      'TURN_CAP_HIT | handle=' + flatPlan.waves[0].members[0].handle + ' | turns=60 | limit=60 | remaining=src/auth.js,src/billing.js'
+    );
+    fs.writeFileSync(path.join(tmpDir, 'no-cov-turn-cap.md'), noCovBoard, 'utf8');
+    const noCovReport = runCli(
+      ['report', '--cwd', tmpDir, '--boards', 'no-cov-turn-cap.md', '--html', 'nocov.html'],
+      { cwd: tmpDir, env }
+    );
+    assert.equal(noCovReport.ok, true);
+    assert.match(noCovReport.stdout, /ALERT \[TURN CAP HIT\]/);
+    const noCovHtml = fs.readFileSync(path.join(tmpDir, 'nocov.html'), 'utf8');
+    assert.ok(noCovHtml.includes('AGENT TURN CAP HIT (1)'), 'HTML report must display turn-cap alert even when COVERAGE is absent');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -420,9 +420,11 @@ export const register: Register = (on) => {
 
     const { Box, Text, Button } = $.ui.resolve(evt)
     const termWidth = evt.surface === 'terminal' ? evt.props.bodyColumns : undefined
+    const weightColor = (w: PromptWeight) =>
+      w === 'strict' ? 'magenta' : w === 'guided' ? 'blue' : 'cyan'
     const compose = (hudNode: NonNullable<typeof downstream>) =>
       downstream ? (
-        <Box flexDirection="column">
+        <Box flexDirection="column" marginBottom={0} paddingBottom={0}>
           {hudNode}
           {downstream}
         </Box>
@@ -432,40 +434,62 @@ export const register: Register = (on) => {
 
     if (!state.expandedDrawer) {
       return compose(
-        <Box flexDirection="row" alignItems="center" gap={2} width={termWidth}>
+        <Box flexDirection="row" alignItems="center" gap={1} width={termWidth} marginBottom={0} paddingBottom={0}>
           <Button key="cfm-badge" plain onPress={toggleDrawer}>
-            <Text color="success">●</Text> ⚡ CREW [{state.promptWeight}
-            {state.fullAuto ? '·auto' : ''}]
+            <Text color="success">●</Text>
+            <Text bold color="cyan"> CREW </Text>
+            <Text bold color={weightColor(state.promptWeight)}>
+              [{state.promptWeight}]
+            </Text>
+            {state.fullAuto && (
+              <Text bold color="warning">
+                {' '}
+                auto
+              </Text>
+            )}
           </Button>
-          {rosterCompact !== '' && <Text color="success">[{rosterCompact}]</Text>}
-          <Text>${state.taskCostUsd.toFixed(2)}</Text>
+          {rosterCompact !== '' && <Text color="cyan">[{rosterCompact}]</Text>}
+          <Text color="yellow">${state.taskCostUsd.toFixed(2)}</Text>
           <Text dimColor>{formatDurationMs(state.activeDurationMs)}</Text>
-          {cachePct !== null && <Text dimColor>{cachePct}% cache</Text>}
+          {cachePct !== null && <Text color="green">{cachePct}%c</Text>}
           {(state.linesInserted > 0 || state.linesDeleted > 0) && (
             <Text dimColor>
-              +{state.linesInserted}/-{state.linesDeleted} LOC
+              +{state.linesInserted}/-{state.linesDeleted}
             </Text>
           )}
           {(state.totalVerifiedVvu > 0 || state.verifiedWins > 0) && (
             <Text color="success">
-              {state.totalVerifiedVvu.toFixed(1)} VV ({state.verifiedWins}w)
+              {state.totalVerifiedVvu.toFixed(1)}VV({state.verifiedWins}w)
             </Text>
           )}
-          {state.guardBlockCount > 0 && <Text color="warning">🛡️ {state.guardBlockCount}</Text>}
+          {state.guardBlockCount > 0 && <Text color="warning">🛡{state.guardBlockCount}</Text>}
           {state.autoUpdateStatus === 'updated' && state.latestVersion && (
             <Text color="success">↑v{state.latestVersion}</Text>
           )}
           {state.autoUpdateStatus === 'update_available' && state.latestVersion && (
             <Button key="cfm-upd-now" plain onPress={runUpdateNow}>
-              <Text color="warning">↑v{state.latestVersion}</Text>
+              <Text bold color="warning">
+                ↑v{state.latestVersion}
+              </Text>
             </Button>
           )}
           <Box flexGrow={1} />
-          <Button key="cfm-plan" plain label="Plan" onPress={triggerPlan} />
-          <Button key="cfm-mob" plain label="Mob" onPress={triggerMob} />
-          <Button key="cfm-aud" plain label="Audit" onPress={triggerAudit} />
-          <Button key="cfm-dash" plain label="Dashboard" onPress={openDashboard} />
-          <Button key="cfm-exp" plain label="HUD" onPress={toggleDrawer} />
+          <Text dimColor>│</Text>
+          <Button key="cfm-plan" plain onPress={triggerPlan}>
+            <Text color="cyan">Plan</Text>
+          </Button>
+          <Button key="cfm-mob" plain onPress={triggerMob}>
+            <Text color="magenta">Mob</Text>
+          </Button>
+          <Button key="cfm-aud" plain onPress={triggerAudit}>
+            <Text color="yellow">Audit</Text>
+          </Button>
+          <Button key="cfm-dash" plain onPress={openDashboard}>
+            <Text color="blue">Dashboard</Text>
+          </Button>
+          <Button key="cfm-exp" plain onPress={toggleDrawer}>
+            <Text dimColor>HUD</Text>
+          </Button>
         </Box>
       )
     }
@@ -532,15 +556,17 @@ export const register: Register = (on) => {
 
     const dividerWidth = Math.max(1, Math.floor(evt.props.bodyColumns ?? 40))
     let detailsNode = (
-      <Box flexDirection="column">
+      <Box flexDirection="column" marginBottom={0} paddingBottom={0}>
         <Text dimColor wrap="truncate-end">
           {'─'.repeat(dividerWidth)}
         </Text>
-        <Box flexDirection="row" gap={2}>
+        <Box flexDirection="row" gap={2} marginBottom={0} paddingBottom={0}>
           {cards.map((c) => (
             <Box
               key={c.id}
               flexDirection="column"
+              marginBottom={0}
+              paddingBottom={0}
               {...(termWidth === undefined
                 ? { flexGrow: 1 }
                 : { width: Math.max(12, Math.floor(termWidth / cards.length) - 2) })}
@@ -569,37 +595,61 @@ export const register: Register = (on) => {
     }
 
     return compose(
-      <Box flexDirection="column" width={termWidth} gap={evt.surface === 'desktop' ? 1 : 0}>
-        <Box flexDirection="row" alignItems="center" gap={1}>
-          {SUPPORTED_PROMPT_WEIGHTS.map((w) => (
-            <Button
-              key={`cfm-w-${w}`}
-              label={w}
-              {...(w === state.promptWeight
-                ? { variant: 'primary' as const }
-                : { plain: true as const, dimColor: true })}
-              onPress={() => switchPromptWeight(w)}
-            />
-          ))}
-          <Button
-            key="cfm-auto"
-            label={state.fullAuto ? 'auto:on' : 'auto:off'}
-            {...(state.fullAuto ? { variant: 'primary' as const } : { plain: true as const, dimColor: true })}
-            onPress={toggleFullAuto}
-          />
-          <Button
-            key="cfm-upd"
-            label={state.autoUpdateEnabled ? `upd:${state.autoUpdateIntervalHours}h` : 'upd:off'}
-            {...(state.autoUpdateEnabled ? { variant: 'primary' as const } : { plain: true as const, dimColor: true })}
-            onPress={toggleAutoUpdate}
-          />
+      <Box flexDirection="column" width={termWidth} gap={0} marginBottom={0} paddingBottom={0}>
+        <Box flexDirection="row" alignItems="center" gap={1} marginBottom={0} paddingBottom={0}>
+          {SUPPORTED_PROMPT_WEIGHTS.map((w) => {
+            const active = w === state.promptWeight
+            return (
+              <Button key={`cfm-w-${w}`} plain onPress={() => switchPromptWeight(w)}>
+                {active ? (
+                  <Text bold color={weightColor(w)}>
+                    [{w}]
+                  </Text>
+                ) : (
+                  <Text dimColor>{w}</Text>
+                )}
+              </Button>
+            )
+          })}
+          <Text dimColor>│</Text>
+          <Button key="cfm-auto" plain onPress={toggleFullAuto}>
+            {state.fullAuto ? (
+              <Text bold color="warning">
+                auto:on
+              </Text>
+            ) : (
+              <Text dimColor>auto:off</Text>
+            )}
+          </Button>
+          <Button key="cfm-upd" plain onPress={toggleAutoUpdate}>
+            {state.autoUpdateEnabled ? (
+              <Text bold color="green">
+                upd:{state.autoUpdateIntervalHours}h
+              </Text>
+            ) : (
+              <Text dimColor>upd:off</Text>
+            )}
+          </Button>
           <Box flexGrow={1} />
-          <Button key="cfm-copy" plain label="Copy" onPress={copyReport} />
-          <Button key="cfm-ref" plain label="Refresh" onPress={refreshHud} />
-          <Button key="cfm-plan" plain label="Plan" onPress={triggerPlan} />
-          <Button key="cfm-mob" plain label="Mob" onPress={triggerMob} />
-          <Button key="cfm-dash" plain label="Dashboard" onPress={openDashboard} />
-          <Button key="cfm-fold" plain label="Compact" onPress={toggleDrawer} />
+          <Button key="cfm-copy" plain onPress={copyReport}>
+            <Text dimColor>Copy</Text>
+          </Button>
+          <Button key="cfm-ref" plain onPress={refreshHud}>
+            <Text dimColor>Refresh</Text>
+          </Button>
+          <Text dimColor>│</Text>
+          <Button key="cfm-plan" plain onPress={triggerPlan}>
+            <Text color="cyan">Plan</Text>
+          </Button>
+          <Button key="cfm-mob" plain onPress={triggerMob}>
+            <Text color="magenta">Mob</Text>
+          </Button>
+          <Button key="cfm-dash" plain onPress={openDashboard}>
+            <Text color="blue">Dashboard</Text>
+          </Button>
+          <Button key="cfm-fold" plain onPress={toggleDrawer}>
+            <Text dimColor>Compact</Text>
+          </Button>
         </Box>
         {detailsNode}
       </Box>

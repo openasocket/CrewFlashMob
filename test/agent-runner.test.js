@@ -482,6 +482,31 @@ test('HARNESS_ADAPTERS.claude isolates global plugins via --setting-sources "" +
     assert.deepEqual(getFlagValues(runRes.args, '--setting-sources'), ['']);
     assert.ok(runRes.args.includes('--strict-mcp-config'));
     assert.deepEqual(getFlagValues(runRes.args, '--plugin-dir'), [flashmobDir, edgelordDir]);
+    assert.equal(runRes.turnCapHit, false);
+
+    // 8. Claude invocation forwards valid maxTurns and invokeLocalHarness raises turnCapAlert when agent hits turn cap
+    const turnCapScript = path.join(tmpDir, 'claude-turncap');
+    writeExecutableScript(
+      turnCapScript,
+      `#!${process.execPath}\nconsole.error('Error: Reached max turns (60)');\nprocess.exit(1);\n`
+    );
+    const capRes = await invokeLocalHarness({
+      harnessId: 'claude',
+      binaryPath: turnCapScript,
+      prompt: 'Audit large shard',
+      cwd: sandboxDir,
+      artifactsDir: path.join(tmpDir, 'artifacts-turncap'),
+      slicePersona: 'tinfoil',
+      writes: false,
+      maxTurns: 60,
+      env,
+    });
+    assert.deepEqual(getFlagValues(capRes.args, '--max-turns'), ['60']);
+    assert.equal(capRes.turnCapHit, true);
+    assert.ok(capRes.turnCapAlert && /TURN CAP ALERT/.test(capRes.turnCapAlert.message));
+    assert.equal(capRes.turnCapAlert.maxTurns, 60);
+    const capTranscript = fs.readFileSync(capRes.transcriptPath, 'utf8');
+    assert.match(capTranscript, /\[TURN CAP ALERT\]/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

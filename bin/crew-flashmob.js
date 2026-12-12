@@ -120,6 +120,14 @@ function loadStatusBar() {
   return statusBarMod;
 }
 
+let turnCapControlMod = null;
+function loadTurnCapControl() {
+  if (!turnCapControlMod) {
+    turnCapControlMod = require('../lib/turn-cap-control');
+  }
+  return turnCapControlMod;
+}
+
 let autoUpdateMod = null;
 function loadAutoUpdate() {
   if (!autoUpdateMod) {
@@ -237,13 +245,16 @@ function formatFunnelPlanHuman(plan) {
 
 function formatAuditPlanHuman(auditPlan) {
   const lines = [
-    `Full-Crew Audit Plan: ${auditPlan.name} (host=${auditPlan.host}, agents=${auditPlan.totalAgents}, waves=${auditPlan.waveCount})`,
+    `Full-Crew Audit Plan: ${auditPlan.name} (host=${auditPlan.host}, agents=${auditPlan.totalAgents}, waves=${auditPlan.waveCount}${auditPlan.recommendedMaxTurns ? `, maxTurns=${auditPlan.recommendedMaxTurns}` : ''})`,
     `  Target: ${auditPlan.target.join(', ')}`,
     `  Buckets: ${auditPlan.buckets.map((b) => `${b.label} (${b.personas.length})`).join(' · ')}`,
     `  Finding Format: ${auditPlan.findingFormat}`,
   ];
   if (auditPlan.coverageFormat) {
     lines.push(`  Coverage Format: ${auditPlan.coverageFormat}`);
+  }
+  if (auditPlan.turnCapFormat) {
+    lines.push(`  Turn Cap Alert Format: ${auditPlan.turnCapFormat}`);
   }
   if (auditPlan.baselineCheckFormat) {
     lines.push(`  Baseline Check Format: ${auditPlan.baselineCheckFormat}`);
@@ -275,6 +286,17 @@ function formatAggregateReportHuman(report, outputs = null) {
     `${report.title}`,
     `  Readiness: ${report.readinessScore}/100 (Grade ${report.riskGrade} · ${report.overallPosture}) | Findings: ${c.total} (crit=${c.critical}, high=${c.high}, med=${c.medium}, low=${c.low}, corroborated=${c.corroborated}) | Agents: ${report.agentCount}`,
   ];
+  const reportTurnCapAlerts = Array.isArray(report.turnCapAlerts)
+    ? report.turnCapAlerts
+    : report.coverage && Array.isArray(report.coverage.turnCapAlerts)
+      ? report.coverage.turnCapAlerts
+      : [];
+  if (reportTurnCapAlerts.length > 0) {
+    lines.push(`  ⚠ ALERT [TURN CAP HIT] (${reportTurnCapAlerts.length}):`);
+    for (const alert of reportTurnCapAlerts) {
+      lines.push(`    - ${alert.message || `@${alert.handle} hit turn cap`}`);
+    }
+  }
   if (report.coverage && report.coverage.available === true) {
     const cov = report.coverage;
     const covStatus = cov.isProvisional ? 'PROVISIONAL (LOW COVERAGE)' : 'VERIFIED COVERAGE';
@@ -798,6 +820,20 @@ function formatBoardAuditHuman(report) {
   if (report.boardError) {
     lines.push(`  Board Error [${report.boardError.code}]: ${report.boardError.message}`);
   }
+  if (Array.isArray(report.turnCapAlerts) && report.turnCapAlerts.length > 0) {
+    lines.push(`  ⚠ ALERT [TURN CAP HIT] (${report.turnCapAlerts.length}):`);
+    for (const alert of report.turnCapAlerts) {
+      lines.push(`    - ${alert.message || `@${alert.handle} hit turn limit`}`);
+    }
+    if (report.turnCapPolicy) {
+      const p = report.turnCapPolicy;
+      lines.push(
+        `    Policy: default_quit=${p.default_quit} (timeout=${p.promptTimeoutSeconds}s, suggestedMaxTurns=${p.suggestedMaxTurns})`
+      );
+      if (p.promptCommand) lines.push(`    Prompt: ${p.promptCommand}`);
+      if (p.resumeCommand) lines.push(`    Resume: ${p.resumeCommand}`);
+    }
+  }
   if (Array.isArray(report.missingWorkers) && report.missingWorkers.length > 0) {
     lines.push(`  Missing Workers (${report.missingWorkers.length}): ${report.missingWorkers.map((h) => `@${h}`).join(', ')}`);
   }
@@ -841,6 +877,20 @@ function formatWaveNextHuman(report) {
   ];
   if (report.boardError) {
     lines.push(`  Board Error [${report.boardError.code}]: ${report.boardError.message}`);
+  }
+  if (Array.isArray(report.turnCapAlerts) && report.turnCapAlerts.length > 0) {
+    lines.push(`  ⚠ ALERT [TURN CAP HIT] (${report.turnCapAlerts.length}):`);
+    for (const alert of report.turnCapAlerts) {
+      lines.push(`    - ${alert.message || `@${alert.handle} hit turn limit`}`);
+    }
+    if (report.turnCapPolicy) {
+      const p = report.turnCapPolicy;
+      lines.push(
+        `    Policy: default_quit=${p.default_quit} (timeout=${p.promptTimeoutSeconds}s, suggestedMaxTurns=${p.suggestedMaxTurns})`
+      );
+      if (p.promptCommand) lines.push(`    Prompt: ${p.promptCommand}`);
+      if (p.resumeCommand) lines.push(`    Resume: ${p.resumeCommand}`);
+    }
   }
   if (Array.isArray(report.missingWorkers) && report.missingWorkers.length > 0) {
     lines.push(`  Missing Workers (${report.missingWorkers.length}): ${report.missingWorkers.map((h) => `@${h}`).join(', ')}`);
@@ -1161,13 +1211,17 @@ function formatUsage() {
     '                               Derive evidence-backed harness tuning recommendations from passing A/B runs',
     '  models profile <show|set|reset|list> [--model <m>] [--harness <h>] [--json]',
     '                               Inspect or customize per-model harness tuning overrides',
-    '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--architecture flat|funnel|auto] [--max-shard-kb <n>] [--max-subsystem-kb <n>] [--write-artifacts] [--no-cache] [--no-shard] [--cwd <d>] [--json]',
+    '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--architecture flat|funnel|auto] [--max-shard-kb <n>] [--max-subsystem-kb <n>] [--max-turns <n>] [--write-artifacts] [--no-cache] [--no-shard] [--cwd <d>] [--json]',
     '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave; auto/funnel uses 3-Stage Graph-Guided Funnel)',
+    '  audit-resume [--name <slug>] [--plan <p>] [--boards <p1,p2,...>] [--max-turns <n>] [--full-json] [--cwd <d>] [--json]',
+    '                               Resume a paused/timed-out audit from on-disk checkpoint & boards without redoing completed agents or covered files',
+    '  turn-cap <config|prompt|checkpoint|status> [options]',
+    '                               Configure default_quit/timer policy, run timed turn-cap raise/stop prompt, or manage on-disk audit checkpoints',
     '  funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json]',
     '                               Stage 0 deterministic full-repo sweep: cohesive subsystems, treeHash cache diff, and Source->Sink chains (<= 8 KiB JSON)',
-    '  funnel plan [--stage 1|2|3|all] [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
+    '  funnel plan [--stage 1|2|3|all] [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--max-turns <n>] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
     '                               Generate Stage 1 (Subsystem Readers), Stage 2 (Pull-Based Specialists), or Stage 3 (Adversarial Verifier) waves',
-    '  funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--personas <list>] [--write-artifacts] [--cwd <d>] [--json]',
+    '  funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--personas <list>] [--max-turns <n>] [--write-artifacts] [--cwd <d>] [--json]',
     '                               Incremental PR review funnel: treeHash cache hits + mutated Stage 1 + 1-hop Stage 2 blast radius (<= 8 KiB JSON)',
     '  funnel ingest --boards <p1,p2,...> [--name <slug>] [--target <paths>] [--graph <p>] [--cwd <d>] [--json]',
     '                               Ingest Stage 1 DOSSIER/EDGE_ASSUMPTION/ANOMALY/COVERAGE lines into treeHash-keyed dossier cache',
@@ -2783,9 +2837,10 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--max-shard-kb',
         '--architecture',
         '--max-subsystem-kb',
+        '--max-turns',
         '--graph',
       ],
-      numericValues: ['--max-shard-kb', '--max-subsystem-kb'],
+      numericValues: ['--max-shard-kb', '--max-subsystem-kb', '--max-turns'],
     });
     const asJson = flags.has('--json');
     const noShard = flags.has('--no-shard');
@@ -2813,6 +2868,15 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         throw new Error(`Invalid --max-subsystem-kb "${maxSubRaw}": expected number between 1 and 4096`);
       }
       maxSubsystemKb = parsedSubKb;
+    }
+    let maxTurns;
+    const maxTurnsRaw = flags.get('--max-turns');
+    if (maxTurnsRaw !== undefined) {
+      const parsedTurns = Number(String(maxTurnsRaw).trim());
+      if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > 200) {
+        throw new Error(`Invalid --max-turns "${maxTurnsRaw}": expected integer between 10 and 200`);
+      }
+      maxTurns = parsedTurns;
     }
     const baselineRaw = flags.get('--baseline');
     let baselinePaths;
@@ -2870,6 +2934,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         cacheObj,
         useCache,
         writeArtifacts,
+        maxTurns,
         skillPaths,
         pluginDirs,
         env,
@@ -2881,6 +2946,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         buckets: splitCsv(flags.get('--buckets')),
         personas: splitCsv(flags.get('--personas')),
         writeArtifacts: false,
+        maxTurns,
         skillPaths,
         pluginDirs,
         env,
@@ -2923,6 +2989,16 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         waves: cappedStage1.waves,
         boardPaths: stage1.boardPaths,
       };
+      if (writeArtifacts) {
+        const { persistAuditPlanArtifacts } = loadTurnCapControl();
+        const persisted = persistAuditPlanArtifacts(
+          resolvedCwd,
+          { ...funnelPlan, waves: stage1.waves, stage1 },
+          { env }
+        );
+        funnelPlan.planPath = persisted.planPath;
+        funnelPlan.checkpointPath = persisted.checkpointPath;
+      }
       const human = [
         `3-Stage Graph-Guided Funnel Audit Plan: ${funnelPlan.name} (${decisionReason})`,
         formatFunnelIndexHuman(stage0, stage1.cacheSummary),
@@ -2950,6 +3026,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       cwd: resolvedCwd,
       maxShardKb,
       noShard,
+      maxTurns,
       skillPaths,
       pluginDirs,
       env,
@@ -2969,6 +3046,13 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       auditPlan.architectureReason = decision.reason;
     }
 
+    if (writeArtifacts) {
+      const { persistAuditPlanArtifacts } = loadTurnCapControl();
+      const persisted = persistAuditPlanArtifacts(resolvedCwd, auditPlan, { env });
+      auditPlan.planPath = persisted.planPath;
+      auditPlan.checkpointPath = persisted.checkpointPath;
+    }
+
     return {
       ok: true,
       stdout: asJson ? `${JSON.stringify(auditPlan, null, 2)}\n` : `${formatAuditPlanHuman(auditPlan)}\n`,
@@ -2976,12 +3060,282 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     };
   }
 
+  if (cmd === 'audit-resume') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'audit-resume',
+      booleans: ['--json', '--full-json'],
+      values: ['--name', '--plan', '--boards', '--max-turns', '--cwd'],
+      numericValues: ['--max-turns'],
+    });
+    const fullJson = flags.has('--full-json');
+    const asJson = flags.has('--json') || fullJson;
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    let maxTurns;
+    const maxTurnsRaw = flags.get('--max-turns');
+    if (maxTurnsRaw !== undefined) {
+      const parsedTurns = Number(String(maxTurnsRaw).trim());
+      if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > 200) {
+        throw new Error(`Invalid --max-turns "${maxTurnsRaw}": expected integer between 10 and 200`);
+      }
+      maxTurns = parsedTurns;
+    }
+    const boardsRaw = flags.get('--boards');
+    const boardPaths = typeof boardsRaw === 'string' && boardsRaw.trim()
+      ? boardsRaw.split(',').map((s) => s.trim()).filter(Boolean)
+      : undefined;
+    const { buildAuditResumePlan, capTurnCapJsonOutput } = loadTurnCapControl();
+    const resumePlan = buildAuditResumePlan({
+      cwd: resolvedCwd,
+      name: flags.get('--name') || undefined,
+      planPath: flags.get('--plan') || undefined,
+      boardPaths,
+      maxTurns,
+      env,
+    });
+    const outPayload = fullJson ? resumePlan : capTurnCapJsonOutput(resumePlan);
+    const humanLines = [
+      `CrewFlashMob Audit Resume: ${resumePlan.name} (status=${resumePlan.status}, maxTurns=${resumePlan.recommendedMaxTurns})`,
+      `  Preserved on Disk: ${resumePlan.completedCount} completed agent(s) skipped · ${resumePlan.alreadyCoveredFileCount} covered file(s) · ${resumePlan.totalFindingsPreservedOnDisk} finding(s)`,
+      `  Remaining to Run : ${resumePlan.remainingAgentCount} agent(s) across ${resumePlan.waves.length} wave(s)`,
+      `  Checkpoint       : ${resumePlan.checkpointPath} (plan=${resumePlan.planPath})`,
+      ...resumePlan.waves.map(
+        (w) =>
+          `  Wave ${w.wave} (${w.flashmob}, ${w.sliceCount} remaining, maxTurns=${w.recommendedMaxTurns} -> ${w.boardPath}): ${w.members.map((m) => `@${m.handle}[${m.resumeState}]`).join(', ')}`
+      ),
+      `  Report Command   : ${resumePlan.reportCommand}`,
+    ];
+    return {
+      ok: true,
+      exitCode: 0,
+      stdout: asJson
+        ? `${JSON.stringify(fullJson ? resumePlan : outPayload, fullJson ? null : undefined, fullJson ? 2 : undefined)}\n`
+        : `${humanLines.join('\n')}\n`,
+      data: outPayload,
+    };
+  }
+
+  if (cmd === 'turn-cap') {
+    const turnCapHelpText = [
+      'Usage:',
+      '  crew-flashmob turn-cap config [--default-quit true|false] [--timeout <sec>] [--raise-step <n>] [--max-cap <n>] [--json]',
+      '  crew-flashmob turn-cap prompt [--name <slug>] [--plan <p>] [--boards <p1,p2>] [--handle <h>] [--turns <n>] [--limit <n>] [--remaining <text>] [--timeout <sec>] [--answer <y|n|num>] [--non-interactive] [--cwd <d>] [--json]',
+      '  crew-flashmob turn-cap checkpoint --name <slug> [--plan <p>] [--boards <p1,p2>] [--reason <text>] [--max-turns <n>] [--cwd <d>] [--json]',
+      '  crew-flashmob turn-cap status --name <slug> [--cwd <d>] [--json]',
+    ].join('\n');
+    const sub = String(args[0] || '').trim().toLowerCase();
+    if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
+      return { ok: true, exitCode: 0, stdout: `${turnCapHelpText}\n` };
+    }
+    const subArgs = args.slice(1);
+    if (subArgs.includes('--help') || subArgs.includes('-h')) {
+      return { ok: true, exitCode: 0, stdout: `${turnCapHelpText}\n` };
+    }
+    const {
+      readTurnCapConfig,
+      updateTurnCapConfig,
+      promptTurnCapDecision,
+      saveAuditCheckpoint,
+      loadAuditCheckpoint,
+    } = loadTurnCapControl();
+
+    if (sub === 'config') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'turn-cap config',
+        booleans: ['--json'],
+        values: ['--default-quit', '--timeout', '--raise-step', '--max-cap'],
+        numericValues: ['--timeout', '--raise-step', '--max-cap'],
+      });
+      const asJson = flags.has('--json');
+      const hasUpdates =
+        flags.get('--default-quit') !== undefined ||
+        flags.get('--timeout') !== undefined ||
+        flags.get('--raise-step') !== undefined ||
+        flags.get('--max-cap') !== undefined;
+      const result = hasUpdates
+        ? updateTurnCapConfig(
+            {
+              ...(flags.get('--default-quit') !== undefined ? { default_quit: flags.get('--default-quit') } : {}),
+              ...(flags.get('--timeout') !== undefined ? { promptTimeoutSeconds: flags.get('--timeout') } : {}),
+              ...(flags.get('--raise-step') !== undefined ? { raiseStepTurns: flags.get('--raise-step') } : {}),
+              ...(flags.get('--max-cap') !== undefined ? { maxCapTurns: flags.get('--max-cap') } : {}),
+            },
+            env
+          )
+        : { config: readTurnCapConfig(env), configPath: '$CREW_CONFIG_DIR/turn-cap.json' };
+      const cfg = result.config;
+      const human = [
+        `CrewFlashMob Turn-Cap Policy (${result.configPath}):`,
+        `  default_quit         : ${cfg.default_quit} (${cfg.default_quit ? 'stop & checkpoint on timer expiry' : 'auto-raise cap on timer expiry'})`,
+        `  promptTimeoutSeconds : ${cfg.promptTimeoutSeconds}s`,
+        `  raiseStepTurns       : +${cfg.raiseStepTurns} turns`,
+        `  maxCapTurns          : ${cfg.maxCapTurns} turns`,
+      ].join('\n');
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(result)}\n` : `${human}\n`,
+        data: result,
+      };
+    }
+
+    if (sub === 'checkpoint') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'turn-cap checkpoint',
+        booleans: ['--json'],
+        values: ['--name', '--plan', '--boards', '--reason', '--max-turns', '--cwd'],
+        numericValues: ['--max-turns'],
+        allowFreeTextValues: ['--reason'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const boardsRaw = flags.get('--boards');
+      const boardPaths = typeof boardsRaw === 'string' && boardsRaw.trim()
+        ? boardsRaw.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+      const nextMaxTurns = flags.get('--max-turns') !== undefined ? Number(flags.get('--max-turns')) : undefined;
+      const checkpoint = saveAuditCheckpoint({
+        cwd: resolvedCwd,
+        name: flags.get('--name') || undefined,
+        planPath: flags.get('--plan') || undefined,
+        boardPaths,
+        pauseReason: flags.get('--reason') || 'manual_checkpoint',
+        nextMaxTurns,
+        env,
+      });
+      const human = [
+        `Saved Audit Checkpoint: ${checkpoint.name} (${checkpoint.checkpointPath})`,
+        `  Status    : ${checkpoint.status} | Completed: ${checkpoint.completedHandles.length} | Partial: ${checkpoint.partialHandles.length} | Pending: ${checkpoint.pendingHandles.length}`,
+        `  Covered   : ${checkpoint.coveredFiles.length} file(s) | Findings preserved: ${checkpoint.totalFindingsOnDisk}`,
+        `  Resume    : ${checkpoint.resumeCommand}`,
+      ].join('\n');
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(checkpoint)}\n` : `${human}\n`,
+        data: checkpoint,
+      };
+    }
+
+    if (sub === 'status') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'turn-cap status',
+        booleans: ['--json'],
+        values: ['--name', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const name = flags.get('--name');
+      if (!name) throw new Error('turn-cap status requires --name <slug>');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const checkpoint = loadAuditCheckpoint(resolvedCwd, name);
+      if (!checkpoint) {
+        const missing = { exists: false, name, config: readTurnCapConfig(env) };
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: asJson
+            ? `${JSON.stringify(missing)}\n`
+            : `No saved audit checkpoint found for '${name}' under .crew/audit/${name}/checkpoint.json\n`,
+          data: missing,
+        };
+      }
+      const payload = { exists: true, checkpoint, config: readTurnCapConfig(env) };
+      const human = [
+        `Audit Checkpoint Status: ${checkpoint.name} (status=${checkpoint.status})`,
+        `  Completed: ${checkpoint.completedHandles.length} | Partial (turn-cap): ${checkpoint.partialHandles.length} | Pending: ${checkpoint.pendingHandles.length}`,
+        `  Covered Files: ${checkpoint.coveredFiles.length} | Findings on Disk: ${checkpoint.totalFindingsOnDisk}`,
+        `  Resume Command: ${checkpoint.resumeCommand}`,
+      ].join('\n');
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(payload)}\n` : `${human}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'prompt') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'turn-cap prompt',
+        booleans: ['--json', '--non-interactive'],
+        values: ['--name', '--plan', '--boards', '--handle', '--turns', '--limit', '--remaining', '--timeout', '--answer', '--cwd'],
+        numericValues: ['--turns', '--limit', '--timeout'],
+        allowFreeTextValues: ['--remaining', '--answer'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const auditName = flags.get('--name') || undefined;
+      const planPath = flags.get('--plan') || undefined;
+      const boardsRaw = flags.get('--boards');
+      const boardPaths = typeof boardsRaw === 'string' && boardsRaw.trim()
+        ? boardsRaw.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+      const timeoutSec = flags.get('--timeout') !== undefined ? Number(flags.get('--timeout')) : undefined;
+      const currentLimit = flags.get('--limit') !== undefined ? Number(flags.get('--limit')) : undefined;
+      const currentTurns = flags.get('--turns') !== undefined ? Number(flags.get('--turns')) : undefined;
+
+      const executePrompt = async () => {
+        const decision = await promptTurnCapDecision({
+          handle: flags.get('--handle') || 'audit-agent',
+          currentTurns,
+          currentLimit,
+          remaining: flags.get('--remaining') || null,
+          timeoutMs: Number.isFinite(timeoutSec) && timeoutSec > 0 ? timeoutSec * 1000 : undefined,
+          answer: flags.get('--answer'),
+          nonInteractive: flags.has('--non-interactive'),
+          env,
+        });
+        let checkpoint = null;
+        if (decision.decision === 'stop' && (auditName || planPath)) {
+          try {
+            checkpoint = saveAuditCheckpoint({
+              cwd: resolvedCwd,
+              name: auditName,
+              planPath,
+              boardPaths,
+              status: decision.timedOut ? 'paused_timeout' : 'paused_turn_cap',
+              pauseReason: decision.reason,
+              defaultQuitApplied: Boolean(decision.timedOut && decision.default_quit),
+              currentLimit: decision.currentLimit,
+              nextMaxTurns: decision.suggestedMaxTurns,
+              env,
+            });
+          } catch {
+            // Checkpoint save is best-effort when plan.json was not yet persisted
+          }
+        }
+        const payload = {
+          ...decision,
+          ...(checkpoint ? { checkpointPath: checkpoint.checkpointPath, resumeCommand: checkpoint.resumeCommand } : {}),
+        };
+        const human =
+          decision.decision === 'raise'
+            ? `Turn Cap Raised -> ${decision.newMaxTurns} turns (reason=${decision.reason})\n`
+            : `Audit Stopped & Checkpointed (reason=${decision.reason}, default_quit=${decision.default_quit})${checkpoint ? `\n  Checkpoint: ${checkpoint.checkpointPath}\n  Resume    : ${checkpoint.resumeCommand}` : ''}\n`;
+        return {
+          ok: true,
+          exitCode: decision.decision === 'stop' ? 2 : 0,
+          stdout: asJson ? `${JSON.stringify(payload)}\n` : human,
+          data: payload,
+        };
+      };
+
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: '',
+        asyncTask: executePrompt,
+      };
+    }
+
+    throw new Error(`Unknown turn-cap subcommand '${sub}'. Expected config, prompt, checkpoint, or status.`);
+  }
+
   if (cmd === 'funnel') {
     const funnelHelpText = [
       'Usage:',
       '  crew-flashmob funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json]',
-      '  crew-flashmob funnel plan [--stage 1|2|3] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--feed-mode <m>] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
-      '  crew-flashmob funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--max-subsystem-kb <n>] [--feed-mode <m>] [--write-artifacts] [--no-cache] [--include-worktree] [--cwd <d>] [--json]',
+      '  crew-flashmob funnel plan [--stage 1|2|3] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--max-turns <n>] [--feed-mode <m>] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
+      '  crew-flashmob funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--max-subsystem-kb <n>] [--max-turns <n>] [--feed-mode <m>] [--write-artifacts] [--no-cache] [--include-worktree] [--cwd <d>] [--json]',
       '  crew-flashmob funnel ingest --boards <p1,p2,...> [--name <slug>] [--target <paths>] [--graph <p>] [--cwd <d>] [--json]',
       '  crew-flashmob funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--out <md>] [--html <html>] [--cwd <d>] [--json]',
     ].join('\n');
@@ -3072,16 +3426,26 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           '--personas',
           '--stage2-boards',
           '--max-subsystem-kb',
+          '--max-turns',
           '--feed-mode',
           '--cwd',
         ],
-        numericValues: ['--max-subsystem-kb'],
+        numericValues: ['--max-subsystem-kb', '--max-turns'],
       });
       const fullJson = flags.has('--full-json');
       const asJson = flags.has('--json') || fullJson;
       const stageRaw = (flags.get('--stage') || '1').trim().toLowerCase();
       if (!['1', '2', '3'].includes(stageRaw)) {
         throw new Error(`Invalid --stage "${stageRaw}": expected 1, 2, or 3`);
+      }
+      let maxTurns;
+      const maxTurnsRaw = flags.get('--max-turns');
+      if (maxTurnsRaw !== undefined) {
+        const parsedTurns = Number(String(maxTurnsRaw).trim());
+        if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > 200) {
+          throw new Error(`Invalid --max-turns "${maxTurnsRaw}": expected integer between 10 and 200`);
+        }
+        maxTurns = parsedTurns;
       }
       const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
       const {
@@ -3115,6 +3479,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           name: auditName,
           host: flags.get('--host') || 'auto',
           cwd: resolvedCwd,
+          maxTurns,
           writeArtifacts: flags.has('--write-artifacts'),
           env,
         });
@@ -3135,6 +3500,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           cwd: resolvedCwd,
           cacheObj,
           useCache: !flags.has('--no-cache'),
+          maxTurns,
           writeArtifacts: flags.has('--write-artifacts'),
           env,
         });
@@ -3155,6 +3521,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         graphPath: flags.get('--graph'),
         buckets: splitCsv(flags.get('--buckets')),
         personas: splitCsv(flags.get('--personas')),
+        maxTurns,
         feedMode: rawStage2FeedMode ? rawStage2FeedMode.trim().toLowerCase() : undefined,
         writeArtifacts: flags.has('--no-write-artifacts')
           ? false
@@ -3187,13 +3554,23 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           '--personas',
           '--max-subsystem-kb',
           '--max-files',
+          '--max-turns',
           '--feed-mode',
           '--cwd',
         ],
-        numericValues: ['--max-subsystem-kb', '--max-files'],
+        numericValues: ['--max-subsystem-kb', '--max-files', '--max-turns'],
       });
       const fullJson = flags.has('--full-json');
       const asJson = flags.has('--json') || fullJson;
+      let prMaxTurns;
+      const prMaxTurnsRaw = flags.get('--max-turns');
+      if (prMaxTurnsRaw !== undefined) {
+        const parsedTurns = Number(String(prMaxTurnsRaw).trim());
+        if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > 200) {
+          throw new Error(`Invalid --max-turns "${prMaxTurnsRaw}": expected integer between 10 and 200`);
+        }
+        prMaxTurns = parsedTurns;
+      }
       const rawFeedMode = flags.get('--feed-mode');
       if (
         rawFeedMode !== undefined &&
@@ -3218,6 +3595,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         personas: splitCsv(flags.get('--personas')),
         maxSubsystemKb: flags.get('--max-subsystem-kb') ? Number(flags.get('--max-subsystem-kb')) : undefined,
         maxFiles: flags.get('--max-files') ? Number(flags.get('--max-files')) : undefined,
+        maxTurns: prMaxTurns,
         feedMode: rawFeedMode ? rawFeedMode.trim().toLowerCase() : undefined,
         useCache: !flags.has('--no-cache'),
         writeArtifacts: flags.has('--no-write-artifacts') ? false : flags.has('--write-artifacts'),

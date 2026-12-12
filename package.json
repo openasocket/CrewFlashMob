@@ -1,6 +1,6 @@
 {
   "name": "crew-flashmob",
-  "version": "0.8.4",
+  "version": "0.8.5",
   "description": "Standalone Crew Flashmob coordinator skill, plugin bundle (/crew, /crew-plan, /crew-flashmob, /crew-mob), and zero-dependency planner CLI for parallel multi-persona work across Antigravity (1x), Claude Code, Codex, Grok, Cursor, and Gemini CLI.",
   "license": "AGPL-3.0-only",
   "repository": {
