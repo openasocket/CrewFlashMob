@@ -1529,7 +1529,7 @@ test('planFullCrewAudit and CLI audit-plan wire sharding, .neckbeard.json trust-
     assert.ok(plan.coverageManifest, 'expected coverageManifest when target files exist on disk');
     assert.equal(plan.coverageManifest.totalFiles, 5);
     assert.ok(plan.coverageManifest.totalBytes > 340 * 1024);
-    assert.equal(plan.coverageManifest.maxShardKb, 96);
+    assert.equal(plan.coverageManifest.maxShardKb, 256);
     assert.deepEqual(plan.coverageManifest.trustBoundaryFiles, [
       'app.py',
       'shared_confirmation_production.py',
@@ -1539,8 +1539,8 @@ test('planFullCrewAudit and CLI audit-plan wire sharding, .neckbeard.json trust-
     const shards = plan.coverageManifest.shards;
     const appPyShards = shards.filter((s) => s.relPath === 'app.py');
     const appJsxShards = shards.filter((s) => s.relPath === 'App.jsx');
-    assert.ok(appPyShards.length >= 3, `expected 148 KB app.py split into >= 3 shards, got ${appPyShards.length}`);
-    assert.ok(appJsxShards.length >= 3, `expected 180 KB App.jsx split into >= 3 shards, got ${appJsxShards.length}`);
+    assert.ok(appPyShards.length >= 2, `expected 148 KB app.py split into >= 2 shards, got ${appPyShards.length}`);
+    assert.ok(appJsxShards.length >= 2, `expected 180 KB App.jsx split into >= 2 shards, got ${appJsxShards.length}`);
     assert.ok(appPyShards.every((s) => s.isSplit && s.requiredFullRead === true && s.trustBoundary === true));
     assert.ok(appJsxShards.every((s) => s.isSplit && s.requiredFullRead === false));
 

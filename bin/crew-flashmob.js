@@ -128,6 +128,14 @@ function loadTurnCapControl() {
   return turnCapControlMod;
 }
 
+let remediationPlaybookMod = null;
+function loadRemediationPlaybook() {
+  if (!remediationPlaybookMod) {
+    remediationPlaybookMod = require('../lib/remediation-playbook');
+  }
+  return remediationPlaybookMod;
+}
+
 let autoUpdateMod = null;
 function loadAutoUpdate() {
   if (!autoUpdateMod) {
@@ -408,6 +416,7 @@ function formatAggregateReportHuman(report, outputs = null) {
   if (outputs) {
     if (outputs.markdownPath) lines.push(`  Markdown Report: ${outputs.markdownPath}`);
     if (outputs.htmlPath) lines.push(`  Executive HTML Briefing: ${outputs.htmlPath}`);
+    if (outputs.remediationPath) lines.push(`  Agent Remediation Playbook: ${outputs.remediationPath}`);
     if (outputs.winsPath) lines.push(`  Verifiable Wins Ledger (${outputs.winsFormat || 'jsonl'}): ${outputs.winsPath}`);
     if (outputs.svgFiles && outputs.svgFiles.length > 0) {
       lines.push(`  SVG Visualizations (${outputs.svgFiles.length}): ${outputs.svgFiles.join(', ')}`);
@@ -1225,10 +1234,12 @@ function formatUsage() {
     '                               Incremental PR review funnel: treeHash cache hits + mutated Stage 1 + 1-hop Stage 2 blast radius (<= 8 KiB JSON)',
     '  funnel ingest --boards <p1,p2,...> [--name <slug>] [--target <paths>] [--graph <p>] [--cwd <d>] [--json]',
     '                               Ingest Stage 1 DOSSIER/EDGE_ASSUMPTION/ANOMALY/COVERAGE lines into treeHash-keyed dossier cache',
-    '  funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--out <md>] [--html <html>] [--cwd <d>] [--json]',
-    '                               Aggregate Funnel Stage 0-3 boards + cached dossier coverage + Stage 3 false-positive filtering (<= 8 KiB JSON)',
-    '  report --boards <p1,p2,...> [--baseline <p1,p2,...>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
-    '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML risk visuals + crew.verifiable-wins.v1 ledger (<= 8 KiB JSON)',
+    '  funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--out <md>] [--html <html>] [--remediation-out <md>] [--no-remediation] [--cwd <d>] [--json]',
+    '                               Aggregate Funnel Stage 0-3 boards + cached dossier coverage + Stage 3 FP filtering + companion agent remediation playbook (<= 8 KiB JSON)',
+    '  report --boards <p1,p2,...> [--baseline <p1,p2,...>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--remediation-out <md>] [--no-remediation] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
+    '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML visuals + companion agent remediation playbook + VVU ledger (<= 8 KiB JSON)',
+    '  remediate (--boards <p1,p2> | --report <json> | --sarif <sarif> | --stdin) [--out <md>] [--title <t>] [--target <t>] [--graph <p>] [--cwd <d>] [--json]',
+    '                               $0 deterministic formatter: turn boards, JSON, SARIF 2.1.0, or piped FINDING lines into a single-file Agent Remediation Playbook (.md)',
     '  dashboard [--out <html>] [--theme dark|light] [--cwd <d>] [--json]',
     '                               Build standalone Crew HQ & Command Center HTML dashboard + SQLite telemetry cache (zero LLM tokens, <= 8 KiB JSON)',
     '  statusbar [--harness claude|codex|antigravity|auto] [--format ansi|plain|json] [--cwd <d>]',
@@ -3653,7 +3664,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     // sub === 'report'
     const flags = parseCommandFlags(subArgs, {
       commandName: 'funnel report',
-      booleans: ['--json', '--no-cache'],
+      booleans: ['--json', '--no-cache', '--no-remediation'],
       values: [
         '--name',
         '--stage1-boards',
@@ -3667,6 +3678,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--graph',
         '--out',
         '--html',
+        '--remediation-out',
         '--theme',
         '--cwd',
       ],
@@ -3723,7 +3735,30 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       // Non-fatal
     }
 
-    const outputs = { markdownPath: null, htmlPath: null };
+    const outputs = { markdownPath: null, htmlPath: null, remediationPath: null };
+    const noRemediation = flags.has('--no-remediation');
+    const htmlFlag = flags.get('--html');
+    const explicitRemFlag = flags.get('--remediation-out');
+    const { deriveDefaultRemediationPath, renderAgentRemediationMarkdown } = loadRemediationPlaybook();
+    const effectiveRemFlag =
+      explicitRemFlag !== undefined
+        ? explicitRemFlag
+        : htmlFlag && !noRemediation
+          ? deriveDefaultRemediationPath(htmlFlag)
+          : undefined;
+    let absRemPath = null;
+    if (effectiveRemFlag) {
+      if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(effectiveRemFlag) || effectiveRemFlag.includes('\0')) {
+        throw new Error(`Refusing unsafe --remediation-out path: ${effectiveRemFlag}`);
+      }
+      absRemPath = path.isAbsolute(effectiveRemFlag)
+        ? path.resolve(effectiveRemFlag)
+        : path.resolve(resolvedCwd, effectiveRemFlag);
+      assertNoAncestorSymlinks(absRemPath, 'funnel agent remediation playbook');
+      assertNotSymlinkIfExists(absRemPath, 'funnel agent remediation playbook');
+      outputs.remediationPath = path.relative(resolvedCwd, absRemPath) || effectiveRemFlag;
+    }
+
     const outFlag = flags.get('--out');
     if (outFlag) {
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(outFlag) || outFlag.includes('\0')) {
@@ -3732,23 +3767,46 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       const absOut = path.isAbsolute(outFlag) ? path.resolve(outFlag) : path.resolve(resolvedCwd, outFlag);
       assertNoAncestorSymlinks(absOut, 'funnel markdown report');
       assertNotSymlinkIfExists(absOut, 'funnel markdown report');
-      writeAtomicNoFollow(absOut, renderExecutiveMarkdownReport(fullReport), 'funnel markdown report', 0o600);
+      const remRelForMd = absRemPath ? path.relative(path.dirname(absOut), absRemPath).split(path.sep).join('/') : null;
+      writeAtomicNoFollow(
+        absOut,
+        renderExecutiveMarkdownReport(fullReport, { remediationRelPath: remRelForMd }),
+        'funnel markdown report',
+        0o600
+      );
       outputs.markdownPath = path.relative(resolvedCwd, absOut) || outFlag;
     }
-    const htmlFlag = flags.get('--html');
+    let absHtmlPath = null;
     if (htmlFlag) {
       if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(htmlFlag) || htmlFlag.includes('\0')) {
         throw new Error(`Refusing unsafe --html path: ${htmlFlag}`);
       }
-      const absHtml = path.isAbsolute(htmlFlag) ? path.resolve(htmlFlag) : path.resolve(resolvedCwd, htmlFlag);
-      assertNoAncestorSymlinks(absHtml, 'funnel html report');
-      assertNotSymlinkIfExists(absHtml, 'funnel html report');
-      writeAtomicNoFollow(absHtml, renderExecutiveHtmlReport(fullReport, { theme: themeRaw }), 'funnel html report', 0o600);
-      outputs.htmlPath = path.relative(resolvedCwd, absHtml) || htmlFlag;
+      absHtmlPath = path.isAbsolute(htmlFlag) ? path.resolve(htmlFlag) : path.resolve(resolvedCwd, htmlFlag);
+      assertNoAncestorSymlinks(absHtmlPath, 'funnel html report');
+      assertNotSymlinkIfExists(absHtmlPath, 'funnel html report');
+      const remRelForHtml = absRemPath ? path.relative(path.dirname(absHtmlPath), absRemPath).split(path.sep).join('/') : null;
+      writeAtomicNoFollow(
+        absHtmlPath,
+        renderExecutiveHtmlReport(fullReport, { theme: themeRaw, remediationRelPath: remRelForHtml }),
+        'funnel html report',
+        0o600
+      );
+      outputs.htmlPath = path.relative(resolvedCwd, absHtmlPath) || htmlFlag;
+    }
+    if (absRemPath) {
+      const htmlRelForRem = absHtmlPath ? path.relative(path.dirname(absRemPath), absHtmlPath).split(path.sep).join('/') : null;
+      const remMd = renderAgentRemediationMarkdown(fullReport, {
+        cwd: resolvedCwd,
+        graphPath: flags.get('--graph'),
+        htmlRelPath: htmlRelForRem,
+        env,
+      });
+      writeAtomicNoFollow(absRemPath, remMd, 'funnel agent remediation playbook', 0o600);
     }
 
     const capped = capAggregateReport(fullReport, asJson ? MAX_REPORT_OUTPUT_BYTES - 512 : MAX_REPORT_OUTPUT_BYTES);
-    const payload = { ...capped, funnel: fullReport.funnel };
+    const hasFunnelOutputs = Boolean(outputs.markdownPath || outputs.htmlPath || outputs.remediationPath);
+    const payload = { ...capped, ...(hasFunnelOutputs ? { outputs } : {}), funnel: fullReport.funnel };
     const finalPayload =
       asJson && Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_REPORT_OUTPUT_BYTES - 1
         ? capped
@@ -3756,7 +3814,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
 
     const fMeta = fullReport.funnel;
     const humanSummary = [
-      formatAggregateReportHuman(fullReport, outputs.markdownPath || outputs.htmlPath ? outputs : null),
+      formatAggregateReportHuman(fullReport, hasFunnelOutputs ? outputs : null),
       `  Funnel Telemetry: subsystems=${fMeta.stage0.subsystemCount}, chains=${fMeta.stage0.sourceToSinkChainCount} (${fMeta.stage0.crossSubsystemChainCount} cross-subsys), cacheHits=${fMeta.dossierCache.cacheHitCount}/${fMeta.dossierCache.totalSubsystems} (${fMeta.dossierCache.cacheHitRatePct}%), verified=${fMeta.verification.confirmedCount} confirmed / ${fMeta.verification.falsePositiveCount} FP quarantined`,
     ].join('\n');
 
@@ -3770,8 +3828,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'report') {
     const flags = parseCommandFlags(args, {
       commandName: 'report',
-      booleans: ['--json', '--build-graph'],
-      values: ['--boards', '--baseline', '--title', '--target', '--summary', '--summary-file', '--graph', '--out', '--html', '--wins-out', '--assets-dir', '--theme', '--cwd'],
+      booleans: ['--json', '--build-graph', '--no-remediation'],
+      values: ['--boards', '--baseline', '--title', '--target', '--summary', '--summary-file', '--graph', '--out', '--html', '--remediation-out', '--wins-out', '--assets-dir', '--theme', '--cwd'],
       allowFreeTextValues: ['--title', '--target', '--summary'],
     });
     const asJson = flags.has('--json');
@@ -3814,7 +3872,22 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       renderExecutiveHtmlReport,
     } = loadReportVisuals();
 
-    const reportExcludePaths = [flags.get('--out'), flags.get('--html'), flags.get('--wins-out'), flags.get('--summary-file')].filter(
+    const {
+      deriveDefaultRemediationPath,
+      renderAgentRemediationMarkdown,
+    } = loadRemediationPlaybook();
+
+    const noRemediation = flags.has('--no-remediation');
+    const htmlFlag = flags.get('--html');
+    const explicitRemFlag = flags.get('--remediation-out');
+    const effectiveRemFlag =
+      explicitRemFlag !== undefined
+        ? explicitRemFlag
+        : htmlFlag !== undefined && !noRemediation
+          ? deriveDefaultRemediationPath(htmlFlag)
+          : undefined;
+
+    const reportExcludePaths = [flags.get('--out'), htmlFlag, effectiveRemFlag, flags.get('--wins-out'), flags.get('--summary-file')].filter(
       (p) => typeof p === 'string' && p.trim() && !p.includes('\0')
     );
     const reportExcludeDirs = [flags.get('--assets-dir')].filter(
@@ -3864,7 +3937,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       return absTarget;
     };
 
-    const outputs = { markdownPath: null, htmlPath: null, winsPath: null, winsFormat: null, assetsDir: null, svgFiles: [] };
+    const outputs = { markdownPath: null, htmlPath: null, remediationPath: null, winsPath: null, winsFormat: null, assetsDir: null, svgFiles: [] };
     const assetsDirFlag = flags.get('--assets-dir');
     let resolvedAssetsDir = null;
     if (assetsDirFlag !== undefined) {
@@ -3880,23 +3953,42 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       outputs.assetsDir = path.relative(resolvedCwd, resolvedAssetsDir) || assetsDirFlag;
     }
 
+    let resolvedRem = null;
+    if (effectiveRemFlag !== undefined) {
+      resolvedRem = resolveSafeOutput(effectiveRemFlag, '--remediation-out');
+      outputs.remediationPath = path.relative(resolvedCwd, resolvedRem) || effectiveRemFlag;
+    }
+
     const outFlag = flags.get('--out');
     if (outFlag !== undefined) {
       const resolvedOut = resolveSafeOutput(outFlag, '--out');
       const assetsRelDir = resolvedAssetsDir
         ? path.relative(path.dirname(resolvedOut), resolvedAssetsDir).split(path.sep).join('/') || '.'
         : null;
-      const md = renderExecutiveMarkdownReport(fullReport, { assetsRelDir });
+      const remRelForMd = resolvedRem ? path.relative(path.dirname(resolvedOut), resolvedRem).split(path.sep).join('/') : null;
+      const md = renderExecutiveMarkdownReport(fullReport, { assetsRelDir, remediationRelPath: remRelForMd });
       writeAtomicNoFollow(resolvedOut, md, 'Markdown report', 0o600);
       outputs.markdownPath = path.relative(resolvedCwd, resolvedOut) || outFlag;
     }
 
-    const htmlFlag = flags.get('--html');
+    let resolvedHtml = null;
     if (htmlFlag !== undefined) {
-      const resolvedHtml = resolveSafeOutput(htmlFlag, '--html');
-      const html = renderExecutiveHtmlReport(fullReport, { theme: themeRaw });
+      resolvedHtml = resolveSafeOutput(htmlFlag, '--html');
+      const remRelForHtml = resolvedRem ? path.relative(path.dirname(resolvedHtml), resolvedRem).split(path.sep).join('/') : null;
+      const html = renderExecutiveHtmlReport(fullReport, { theme: themeRaw, remediationRelPath: remRelForHtml });
       writeAtomicNoFollow(resolvedHtml, html, 'HTML executive briefing', 0o600);
       outputs.htmlPath = path.relative(resolvedCwd, resolvedHtml) || htmlFlag;
+    }
+
+    if (resolvedRem !== null) {
+      const htmlRelForRem = resolvedHtml ? path.relative(path.dirname(resolvedRem), resolvedHtml).split(path.sep).join('/') : null;
+      const remMd = renderAgentRemediationMarkdown(fullReport, {
+        cwd: resolvedCwd,
+        graphPath: flags.get('--graph'),
+        htmlRelPath: htmlRelForRem,
+        env,
+      });
+      writeAtomicNoFollow(resolvedRem, remMd, 'Agent remediation playbook', 0o600);
     }
 
     const winsOutFlag = flags.get('--wins-out');
@@ -3915,7 +4007,9 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       fullReport,
       asJson ? MAX_REPORT_OUTPUT_BYTES - 1 : MAX_REPORT_OUTPUT_BYTES
     );
-    const hasWrittenOutputs = Boolean(outputs.markdownPath || outputs.htmlPath || outputs.winsPath || outputs.svgFiles.length > 0);
+    const hasWrittenOutputs = Boolean(
+      outputs.markdownPath || outputs.htmlPath || outputs.remediationPath || outputs.winsPath || outputs.svgFiles.length > 0
+    );
     const payload = hasWrittenOutputs ? { ...capped, outputs } : capped;
     const finalPayload =
       asJson && Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_REPORT_OUTPUT_BYTES - 1
@@ -3928,6 +4022,132 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         ? `${JSON.stringify(finalPayload)}\n`
         : `${formatAggregateReportHuman(fullReport, hasWrittenOutputs ? outputs : null)}\n`,
       data: finalPayload,
+    };
+  }
+
+  if (cmd === 'remediate') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'remediate',
+      booleans: ['--json', '--stdin'],
+      values: ['--boards', '--report', '--sarif', '--out', '--title', '--target', '--graph', '--cwd'],
+      allowFreeTextValues: ['--title', '--target'],
+    });
+    const asJson = flags.has('--json');
+    const useStdin = flags.has('--stdin');
+    const boardsRaw = flags.get('--boards');
+    const reportRaw = flags.get('--report');
+    const sarifRaw = flags.get('--sarif');
+    const inputCount = [Boolean(boardsRaw), Boolean(reportRaw), Boolean(sarifRaw), useStdin].filter(Boolean).length;
+    if (inputCount === 0) {
+      throw new Error('remediate requires one input source: --boards <p1,p2>, --report <json>, --sarif <sarif>, or --stdin');
+    }
+    if (inputCount > 1) {
+      throw new Error('remediate accepts only one input source at a time (--boards, --report, --sarif, or --stdin)');
+    }
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    const outFlag = flags.get('--out');
+    const { aggregateCrewReport } = loadReportAggregate();
+    const {
+      MAX_REMEDIATION_INPUT_BYTES,
+      loadRemediationReportFromInput,
+      buildAgentRemediationPlan,
+      renderAgentRemediationMarkdown,
+    } = loadRemediationPlaybook();
+
+    const readSafeInputFile = (rawPath, label) => {
+      if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0') || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawPath)) {
+        throw new Error(`Refusing unsafe ${label} path: ${rawPath}`);
+      }
+      const abs = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(resolvedCwd, rawPath);
+      assertNoAncestorSymlinks(abs, label);
+      assertNotSymlinkIfExists(abs, label);
+      return readRegularFileBounded(abs, MAX_REMEDIATION_INPUT_BYTES, label);
+    };
+
+    let fullReport;
+    if (boardsRaw) {
+      const boardPaths = boardsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+      if (boardPaths.length === 0) {
+        throw new Error('Missing required --boards <path1,path2,...>');
+      }
+      fullReport = aggregateCrewReport({
+        boards: boardPaths,
+        title: flags.get('--title'),
+        target: flags.get('--target'),
+        graphPath: flags.get('--graph'),
+        cwd: resolvedCwd,
+        excludePaths: outFlag ? [outFlag] : [],
+        env,
+      });
+    } else if (reportRaw) {
+      const rawText = readSafeInputFile(reportRaw, '--report');
+      fullReport = loadRemediationReportFromInput({
+        rawText,
+        format: 'json',
+        title: flags.get('--title') || null,
+        target: flags.get('--target') || null,
+      });
+    } else if (sarifRaw) {
+      const rawText = readSafeInputFile(sarifRaw, '--sarif');
+      fullReport = loadRemediationReportFromInput({
+        rawText,
+        format: 'sarif',
+        title: flags.get('--title') || null,
+        target: flags.get('--target') || null,
+      });
+    } else {
+      const stdinText = io.stdinText !== undefined ? String(io.stdinText) : readStdinBounded(MAX_REMEDIATION_INPUT_BYTES);
+      fullReport = loadRemediationReportFromInput({
+        rawText: stdinText,
+        format: 'auto',
+        title: flags.get('--title') || null,
+        target: flags.get('--target') || null,
+      });
+    }
+
+    const plan = buildAgentRemediationPlan(fullReport, {
+      cwd: resolvedCwd,
+      graphPath: flags.get('--graph'),
+      env,
+    });
+    const md = renderAgentRemediationMarkdown(fullReport, {
+      cwd: resolvedCwd,
+      graphPath: flags.get('--graph'),
+      env,
+    });
+
+    let writtenPath = null;
+    if (outFlag !== undefined) {
+      if (typeof outFlag !== 'string' || !outFlag.trim() || outFlag.includes('\0') || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(outFlag)) {
+        throw new Error(`Refusing unsafe --out path: ${outFlag}`);
+      }
+      const resolvedOut = path.isAbsolute(outFlag) ? path.resolve(outFlag) : path.resolve(resolvedCwd, outFlag);
+      assertNoAncestorSymlinks(resolvedOut, 'agent remediation playbook');
+      assertNotSymlinkIfExists(resolvedOut, 'agent remediation playbook');
+      writeAtomicNoFollow(resolvedOut, md, 'agent remediation playbook', 0o600);
+      writtenPath = path.relative(resolvedCwd, resolvedOut) || outFlag;
+    }
+
+    const summary = {
+      schemaVersion: plan.schemaVersion,
+      title: plan.title,
+      target: plan.target,
+      graphSource: plan.graphSource,
+      totalFindings: plan.totalFindings,
+      highBlastCount: plan.highBlastCount,
+      fileSliceCount: plan.fileGroups.length,
+      ...(writtenPath ? { remediationPath: writtenPath } : {}),
+      verificationCommands: plan.verificationCommands,
+    };
+    return {
+      ok: true,
+      exitCode: 0,
+      stdout: asJson
+        ? `${JSON.stringify(summary)}\n`
+        : writtenPath
+          ? `Agent Remediation Playbook written to ${writtenPath} (${plan.totalFindings} finding(s), ${plan.highBlastCount} high blast-radius, ${plan.fileGroups.length} disjoint file slice(s), graph=${plan.graphSource})\n`
+          : md,
+      data: summary,
     };
   }
 

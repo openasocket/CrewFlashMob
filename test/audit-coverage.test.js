@@ -59,8 +59,8 @@ function buildExactSizedSource(totalBytes, lineCount, prefix = 'row') {
 
 test('1. large-file sharding splits 180 KB App.jsx and 148 KB app.py into balanced contiguous line-range shards while small files stay whole', () => {
   assert.equal(DEFAULT_MAX_AUDIT_FILES, 5000);
-  assert.equal(DEFAULT_MAX_SHARD_BYTES, 96 * 1024);
-  assert.equal(DEFAULT_LARGE_FILE_SPLIT_BYTES, 64 * 1024);
+  assert.equal(DEFAULT_MAX_SHARD_BYTES, 256 * 1024);
+  assert.equal(DEFAULT_LARGE_FILE_SPLIT_BYTES, 128 * 1024);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-audit-cov-shard-'));
   try {
@@ -129,25 +129,25 @@ test('1. large-file sharding splits 180 KB App.jsx and 148 KB app.py into balanc
     assert.equal(cappedScan.truncated, true);
 
     const shards = buildCoverageShards(scan.inventory, [], { workerCount: 4 });
-    assert.ok(Array.isArray(shards) && shards.length >= 7);
+    assert.ok(Array.isArray(shards) && shards.length >= 5);
 
-    // 148 KB app.py (1,800 lines) -> 3 contiguous balanced line-range shards: 1-600, 601-1200, 1201-1800
+    // 148 KB app.py (1,800 lines) -> 2 contiguous balanced line-range shards (<= 128 KiB): 1-900, 901-1800
     const appPyShards = shards.filter((s) => s.relPath === 'app.py');
-    assert.equal(appPyShards.length, 3);
+    assert.equal(appPyShards.length, 2);
     assert.deepEqual(
       appPyShards.map((s) => s.target),
-      ['app.py:1-600', 'app.py:601-1200', 'app.py:1201-1800']
+      ['app.py:1-900', 'app.py:901-1800']
     );
     assert.ok(appPyShards.every((s) => s.isSplit === true && s.bytes <= DEFAULT_LARGE_FILE_SPLIT_BYTES));
     assert.equal(appPyShards.reduce((sum, s) => sum + s.bytes, 0), appPyBytes);
     assert.equal(appPyShards.reduce((sum, s) => sum + s.lines, 0), 1800);
 
-    // 180 KB App.jsx (2,400 lines) -> 3 contiguous balanced line-range shards: 1-800, 801-1600, 1601-2400
+    // 180 KB App.jsx (2,400 lines) -> 2 contiguous balanced line-range shards (<= 128 KiB): 1-1200, 1201-2400
     const appJsxShards = shards.filter((s) => s.relPath === 'App.jsx');
-    assert.equal(appJsxShards.length, 3);
+    assert.equal(appJsxShards.length, 2);
     assert.deepEqual(
       appJsxShards.map((s) => s.target),
-      ['App.jsx:1-800', 'App.jsx:801-1600', 'App.jsx:1601-2400']
+      ['App.jsx:1-1200', 'App.jsx:1201-2400']
     );
     assert.ok(appJsxShards.every((s) => s.isSplit === true && s.bytes <= DEFAULT_LARGE_FILE_SPLIT_BYTES));
     assert.equal(appJsxShards.reduce((sum, s) => sum + s.bytes, 0), appJsxBytes);
@@ -167,9 +167,9 @@ test('1. large-file sharding splits 180 KB App.jsx and 148 KB app.py into balanc
       assert.equal(unit.target, unit.relPath);
     }
 
-    // Anti-same-file collision spreads split chunks across distinct workers when workerCount (4) >= chunkCount (3)
-    assert.equal(new Set(appPyShards.map((s) => s.assignedWorkerIndex)).size, 3);
-    assert.equal(new Set(appJsxShards.map((s) => s.assignedWorkerIndex)).size, 3);
+    // Anti-same-file collision spreads split chunks across distinct workers when workerCount (4) >= chunkCount (2)
+    assert.equal(new Set(appPyShards.map((s) => s.assignedWorkerIndex)).size, 2);
+    assert.equal(new Set(appJsxShards.map((s) => s.assignedWorkerIndex)).size, 2);
     assert.equal(shards.workerAssignments.length, 4);
     assert.equal(
       shards.workerAssignments.reduce((sum, w) => sum + w.totalBytes, 0),
@@ -287,9 +287,8 @@ test('2. .neckbeard.json trust boundaries mark app.py, sharepoint_pilot_producti
       }
     }
     assert.deepEqual([...assignedRequiredTargets].sort(), [
-      'app.py:1-600',
-      'app.py:1201-1800',
-      'app.py:601-1200',
+      'app.py:1-900',
+      'app.py:901-1800',
       'shared_confirmation_production.py',
       'sharepoint_pilot_production.py',
     ]);
