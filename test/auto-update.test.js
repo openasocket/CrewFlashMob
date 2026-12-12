@@ -19,6 +19,7 @@ const {
   writeAutoUpdateState,
   updateAutoUpdateConfig,
   isUpdateCheckDue,
+  detectInstalledPublicPersonas,
   applyCrewFlashmobUpdate,
   checkAndMaybeAutoUpdate,
   maybeSpawnBackgroundUpdateCheck,
@@ -534,6 +535,91 @@ test('6. Band HUD interactive status bar actions persist auto-update toggle and 
     assert.ok(registerSrc.includes('key="cfm-upd"'), 'register.tsx must render configurable auto-update button');
     assert.ok(registerSrc.includes('toggleAutoUpdate'), 'register.tsx must wire toggleAutoUpdate handler');
     assert.ok(registerSrc.includes('maybeTriggerBandAutoUpdate'), 'register.tsx must trigger 8h background auto-update');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('7. auto-update also updates ONLY already-installed outdated Crew personas (even when CrewFlashMob is up to date) and respects --personas false & enclave', async () => {
+  const tmp = makeTempDir('cfm-auto-upd-personas-');
+  const cfgDir = path.join(tmp, 'crew-cfg');
+  const fakeHome = path.join(tmp, 'home');
+  const fakeRoot = path.join(tmp, 'fake-pkg');
+  fs.mkdirSync(fakeRoot, { recursive: true });
+  fs.writeFileSync(path.join(fakeRoot, 'package.json'), JSON.stringify({ name: 'crew-flashmob', version: '0.8.8' }), 'utf8');
+
+  // Install ONLY neckbeard (0.4.3) and tinfoil (0.2.2) in fakeHome; leave the other 14 personas uninstalled
+  const nbDir = path.join(fakeHome, '.gemini', 'config', 'plugins', 'neckbeard');
+  const tfDir = path.join(fakeHome, '.claude', 'plugins', 'tinfoil');
+  fs.mkdirSync(nbDir, { recursive: true });
+  fs.mkdirSync(tfDir, { recursive: true });
+  fs.writeFileSync(path.join(nbDir, 'crew-persona.json'), JSON.stringify({ name: 'neckbeard', version: '0.4.3' }), 'utf8');
+  fs.writeFileSync(path.join(tfDir, 'package.json'), JSON.stringify({ name: 'tinfoil', version: '0.2.2' }), 'utf8');
+
+  try {
+    const cliEnv = createCleanEnv(cfgDir, { HOME: fakeHome, CLAUDECODE: '1' });
+
+    // 1. detectInstalledPublicPersonas finds ONLY neckbeard + tinfoil (never the 14 uninstalled personas)
+    const installed = detectInstalledPublicPersonas(cliEnv);
+    assert.deepEqual(
+      installed.map((p) => `${p.id}@${p.installedVersion}`),
+      ['neckbeard@0.4.3', 'tinfoil@0.2.2']
+    );
+
+    // 2. Even when CrewFlashMob itself is already up to date (0.8.8 == 0.8.8), outdated installed personas update automatically!
+    const appliedIds = [];
+    const res = await checkAndMaybeAutoUpdate({
+      env: cliEnv,
+      rootDir: fakeRoot,
+      nowMs: Date.parse('2026-12-12T08:00:00.000Z'),
+      fetchLatest: async () => ({ ok: true, version: '0.8.8', source: 'mock' }),
+      fetchLatestPersona: async ({ id }) => {
+        if (id === 'neckbeard') return { ok: true, id, version: '0.4.4' };
+        if (id === 'tinfoil') return { ok: true, id, version: '0.2.2' }; // already up to date
+        return { ok: true, id, version: '9.9.9' };
+      },
+      applyPersonas: async ({ personaIds }) => {
+        appliedIds.push(...personaIds);
+        return { ok: true, updated: personaIds };
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.updated, true);
+    assert.equal(res.status, 'personas_updated');
+    assert.deepEqual(appliedIds, ['neckbeard'], 'must update ONLY outdated already-installed personas');
+    assert.deepEqual(res.personas.updated, ['neckbeard@0.4.4']);
+    assert.equal(res.personas.checkedCount, 2);
+    assert.deepEqual(res.state.lastPersonasUpdated, ['neckbeard@0.4.4']);
+
+    // 3. CLI `update config --personas false` disables persona auto-updates cleanly
+    const cfgOff = runCli(['update', 'config', '--personas', 'false', '--json'], { env: cliEnv });
+    assert.equal(cfgOff.ok, true);
+    assert.equal(JSON.parse(cfgOff.stdout).updatePersonas, false);
+
+    let applyCallsWhenDisabled = 0;
+    const resDisabled = await checkAndMaybeAutoUpdate({
+      env: cliEnv,
+      rootDir: fakeRoot,
+      force: true,
+      nowMs: Date.parse('2026-12-12T17:00:00.000Z'),
+      fetchLatest: async () => ({ ok: true, version: '0.8.8', source: 'mock' }),
+      fetchLatestPersona: async ({ id }) => ({ ok: true, id, version: '9.9.9' }),
+      applyPersonas: async () => {
+        applyCallsWhenDisabled += 1;
+        return { ok: true, updated: ['neckbeard'] };
+      },
+    });
+    assert.equal(resDisabled.status, 'up_to_date');
+    assert.equal(resDisabled.updated, false);
+    assert.equal(applyCallsWhenDisabled, 0);
+    assert.equal(resDisabled.personas.status, 'disabled');
+
+    // 4. Re-enable via CLI `update config --personas true` and verify status output
+    const cfgOn = runCli(['update', 'config', '--personas', 'true', '--json'], { env: cliEnv });
+    assert.equal(cfgOn.ok, true);
+    assert.equal(JSON.parse(cfgOn.stdout).updatePersonas, true);
+    const statusHuman = runCli(['update', 'status'], { env: cliEnv });
+    assert.match(statusHuman.stdout, /installed personas: ENABLED/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

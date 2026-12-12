@@ -1266,10 +1266,10 @@ function formatUsage() {
     '                               Render instant zero-token CLI status bar from local status-cache.json',
     '  update status [--harness <id>] [--json]',
     '                               Show 8-hour auto-update config, installed/latest version, and next check window',
-    '  update config [--enable|--disable|--toggle] [--interval-hours <1..168>] [--json]',
-    '                               Configure CLI status bar auto-update toggle and check interval in $CREW_CONFIG_DIR/auto-update.json',
+    '  update config [--enable|--disable|--toggle] [--interval-hours <1..168>] [--personas true|false] [--json]',
+    '                               Configure CLI status bar auto-update toggle, installed-persona updates, and check interval in $CREW_CONFIG_DIR/auto-update.json',
     '  update check [--harness <id>] [--force] [--check-only] [--background] [--json]',
-    '                               Check for newer CrewFlashMob release (every 8h by default) and auto-update when running in a CLI harness',
+    '                               Check for newer CrewFlashMob & already-installed Crew persona releases (every 8h) and auto-update in CLI harnesses',
     '  wins record [--file <p>] [--cwd <d>] [--json]',
     '                               Verify & append crew.verifiable-wins.v1 JSON/JSONL records from stdin (unverified = 0.00 VV)',
     '  wins list [--file <p>] [--persona <id>] [--cwd <d>] [--json]',
@@ -4671,7 +4671,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         stdout: [
           'Usage:',
           '  crew-flashmob update status [--harness <id>] [--json]',
-          '  crew-flashmob update config [--enable|--disable|--toggle] [--interval-hours <1..168>] [--json]',
+          '  crew-flashmob update config [--enable|--disable|--toggle] [--interval-hours <1..168>] [--personas true|false] [--json]',
           '  crew-flashmob update check [--harness <id>] [--force] [--check-only] [--background] [--json]',
           '',
         ].join('\n'),
@@ -4697,7 +4697,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         harness: flags.get('--harness') || null,
       });
       const lines = [
-        `CrewFlashMob Auto-Update: ${summary.enabled ? 'ENABLED' : 'DISABLED'} (every ${summary.intervalHours}h)`,
+        `CrewFlashMob Auto-Update: ${summary.enabled ? 'ENABLED' : 'DISABLED'} (every ${summary.intervalHours}h · installed personas: ${summary.updatePersonas ? 'ENABLED' : 'DISABLED'})`,
         `  Installed Version : v${summary.installedVersion}`,
         `  Latest Known      : ${summary.latestVersion ? `v${summary.latestVersion}` : '(not checked yet)'}`,
         `  Status            : ${summary.status}${summary.enclaveBlocked ? ' (enclave/no-network)' : ''}`,
@@ -4705,6 +4705,9 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         `  Last Checked      : ${summary.lastCheckedAt || 'never'}`,
         `  Next Check        : ${summary.nextCheckAt || 'disabled'}`,
         ...(summary.lastUpdatedAt ? [`  Last Updated      : ${summary.lastUpdatedAt} (from v${summary.lastUpdatedFrom || '?'})`] : []),
+        ...(Array.isArray(summary.lastPersonasUpdated) && summary.lastPersonasUpdated.length > 0
+          ? [`  Personas Updated  : ${summary.lastPersonasUpdated.join(', ')} (${summary.lastPersonasUpdatedAt || 'recent'})`]
+          : []),
         ...(summary.lastError ? [`  Last Error        : ${summary.lastError}`] : []),
       ];
       return {
@@ -4718,7 +4721,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       const flags = parseCommandFlags(args, {
         commandName: 'update config',
         booleans: ['--enable', '--disable', '--toggle', '--json'],
-        values: ['--interval-hours'],
+        values: ['--interval-hours', '--personas'],
         numericValues: ['--interval-hours'],
       });
       const modeFlags = [flags.has('--enable'), flags.has('--disable'), flags.has('--toggle')].filter(Boolean).length;
@@ -4732,6 +4735,16 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       if (flags.get('--interval-hours') !== undefined) {
         patch.intervalHours = parseIntervalHours(flags.get('--interval-hours'));
       }
+      if (flags.get('--personas') !== undefined) {
+        const rawP = String(flags.get('--personas')).trim().toLowerCase();
+        if (rawP === 'true' || rawP === '1' || rawP === 'yes' || rawP === 'on') {
+          patch.updatePersonas = true;
+        } else if (rawP === 'false' || rawP === '0' || rawP === 'no' || rawP === 'off') {
+          patch.updatePersonas = false;
+        } else {
+          throw new Error(`Invalid --personas "${flags.get('--personas')}": expected true or false`);
+        }
+      }
       const saved = updateAutoUpdateConfig(patch, { env });
       const summary = getAutoUpdateStatusSummary({ env });
       const asJson = flags.has('--json');
@@ -4739,7 +4752,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         ok: true,
         stdout: asJson
           ? `${JSON.stringify(summary)}\n`
-          : `CrewFlashMob auto-update -> ${saved.enabled ? 'ENABLED' : 'DISABLED'} (interval: ${saved.intervalHours}h)\n`,
+          : `CrewFlashMob auto-update -> ${saved.enabled ? 'ENABLED' : 'DISABLED'} (interval: ${saved.intervalHours}h, installed personas: ${saved.updatePersonas ? 'ENABLED' : 'DISABLED'})\n`,
         data: summary,
       };
     }
@@ -4774,21 +4787,27 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
               data: res,
             };
           }
-          const msg = res.updated
-            ? `Updated CrewFlashMob v${res.previousVersion} -> v${res.installedVersion} (${res.harness})`
-            : res.status === 'up_to_date'
-              ? `CrewFlashMob v${res.installedVersion} is up to date`
-              : res.status === 'update_available'
-                ? `CrewFlashMob update available: v${res.installedVersion} -> v${res.latestVersion}${res.error ? ` (${res.error})` : ''}`
-                : res.status === 'skipped_non_cli'
-                  ? `CrewFlashMob update available: v${res.installedVersion} -> v${res.latestVersion} (skipped auto-update outside CLI harness: ${res.harness})`
-                  : res.status === 'skipped_disabled'
-                    ? 'CrewFlashMob auto-update is disabled (run `crew-flashmob update config --enable` or use `--force`)'
-                    : res.status === 'skipped_enclave'
-                      ? 'CrewFlashMob auto-update skipped (enclave/no-network mode)'
-                      : res.status === 'error'
-                        ? `CrewFlashMob update check failed: ${res.error || 'unknown error'}`
-                        : `CrewFlashMob auto-update status: ${res.status}${res.nextCheckAt ? ` (next check ${res.nextCheckAt})` : ''}`;
+          const personasUpdated =
+            res.personas && Array.isArray(res.personas.updated) && res.personas.updated.length > 0
+              ? ` · personas updated: ${res.personas.updated.join(', ')}`
+              : '';
+          const msg = res.status === 'personas_updated'
+            ? `CrewFlashMob v${res.installedVersion} is up to date${personasUpdated} (${res.harness})`
+            : res.updated
+              ? `Updated CrewFlashMob v${res.previousVersion} -> v${res.installedVersion}${personasUpdated} (${res.harness})`
+              : res.status === 'up_to_date'
+                ? `CrewFlashMob v${res.installedVersion} is up to date`
+                : res.status === 'update_available'
+                  ? `CrewFlashMob update available: v${res.installedVersion} -> v${res.latestVersion}${res.error ? ` (${res.error})` : ''}`
+                  : res.status === 'skipped_non_cli'
+                    ? `CrewFlashMob update available: v${res.installedVersion} -> v${res.latestVersion} (skipped auto-update outside CLI harness: ${res.harness})`
+                    : res.status === 'skipped_disabled'
+                      ? 'CrewFlashMob auto-update is disabled (run `crew-flashmob update config --enable` or use `--force`)'
+                      : res.status === 'skipped_enclave'
+                        ? 'CrewFlashMob auto-update skipped (enclave/no-network mode)'
+                        : res.status === 'error'
+                          ? `CrewFlashMob update check failed: ${res.error || 'unknown error'}`
+                          : `CrewFlashMob auto-update status: ${res.status}${res.nextCheckAt ? ` (next check ${res.nextCheckAt})` : ''}`;
           return {
             ok: res.ok !== false,
             stdout: `${msg}\n`,
