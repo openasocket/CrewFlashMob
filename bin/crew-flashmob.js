@@ -45,7 +45,11 @@ const {
   normalizePath,
   slugOk,
 } = require('../lib/flashmob');
-const { detectRuntimeHarness } = require('../lib/harness');
+const {
+  detectRuntimeHarness,
+  DEFAULT_AGENT_TURN_LIMITS,
+  computeWorkAnchoredTurnBudget,
+} = require('../lib/harness');
 const {
   MAX_SEMANTIC_OUTPUT_BYTES,
   checkSemanticOverlap,
@@ -134,6 +138,14 @@ function loadRemediationPlaybook() {
     remediationPlaybookMod = require('../lib/remediation-playbook');
   }
   return remediationPlaybookMod;
+}
+
+let userStyleMod = null;
+function loadUserStyle() {
+  if (!userStyleMod) {
+    userStyleMod = require('../lib/user-style');
+  }
+  return userStyleMod;
 }
 
 let autoUpdateMod = null;
@@ -260,6 +272,12 @@ function formatAuditPlanHuman(auditPlan) {
   ];
   if (auditPlan.coverageFormat) {
     lines.push(`  Coverage Format: ${auditPlan.coverageFormat}`);
+  }
+  if (auditPlan.workSizing) {
+    const ws = auditPlan.workSizing;
+    lines.push(
+      `  Work Sizing: tier=${ws.tier} | corpus=${ws.corpusKind} (${ws.complexityMultiplier}x) | ${ws.rationale}`
+    );
   }
   if (auditPlan.turnCapFormat) {
     lines.push(`  Turn Cap Alert Format: ${auditPlan.turnCapFormat}`);
@@ -1224,8 +1242,10 @@ function formatUsage() {
     '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave; auto/funnel uses 3-Stage Graph-Guided Funnel)',
     '  audit-resume [--name <slug>] [--plan <p>] [--boards <p1,p2,...>] [--max-turns <n>] [--full-json] [--cwd <d>] [--json]',
     '                               Resume a paused/timed-out audit from on-disk checkpoint & boards without redoing completed agents or covered files',
-    '  turn-cap <config|prompt|checkpoint|status> [options]',
-    '                               Configure default_quit/timer policy, run timed turn-cap raise/stop prompt, or manage on-disk audit checkpoints',
+    '  turn-cap <config|size|prompt|checkpoint|status> [options]',
+    '                               Configure default_quit/timer policy, compute work-volume turn budgets (small/medium/large/xl), run timed turn-cap prompt, or manage checkpoints',
+    '  style <train|set|show|lint|reset> [options]',
+    '                               $0 stylometric user writing/thinking style trainer, per-agent/all-agent profile manager, and $0 drift linter',
     '  funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json]',
     '                               Stage 0 deterministic full-repo sweep: cohesive subsystems, treeHash cache diff, and Source->Sink chains (<= 8 KiB JSON)',
     '  funnel plan [--stage 1|2|3|all] [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--max-turns <n>] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
@@ -1447,7 +1467,8 @@ function runCli(argv, io = {}) {
     }
     const skillPaths = resolveSkillPathsForRequest(req, env);
     const pluginDirs = resolvePluginDirsForRequest(req, env);
-    const plan = planFlashmob(req, { skillPaths, pluginDirs });
+    const { createUserStyleResolver } = loadUserStyle();
+    const plan = planFlashmob(req, { skillPaths, pluginDirs, userStyleResolver: createUserStyleResolver(env) });
     let outputPlan = shouldRunSemanticCheck
       ? {
           ...plan,
@@ -2884,8 +2905,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const maxTurnsRaw = flags.get('--max-turns');
     if (maxTurnsRaw !== undefined) {
       const parsedTurns = Number(String(maxTurnsRaw).trim());
-      if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > 200) {
-        throw new Error(`Invalid --max-turns "${maxTurnsRaw}": expected integer between 10 and 200`);
+      if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > DEFAULT_AGENT_TURN_LIMITS.hardMax) {
+        throw new Error(`Invalid --max-turns "${maxTurnsRaw}": expected integer between 10 and ${DEFAULT_AGENT_TURN_LIMITS.hardMax}`);
       }
       maxTurns = parsedTurns;
     }
@@ -3085,8 +3106,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const maxTurnsRaw = flags.get('--max-turns');
     if (maxTurnsRaw !== undefined) {
       const parsedTurns = Number(String(maxTurnsRaw).trim());
-      if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > 200) {
-        throw new Error(`Invalid --max-turns "${maxTurnsRaw}": expected integer between 10 and 200`);
+      if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > DEFAULT_AGENT_TURN_LIMITS.hardMax) {
+        throw new Error(`Invalid --max-turns "${maxTurnsRaw}": expected integer between 10 and ${DEFAULT_AGENT_TURN_LIMITS.hardMax}`);
       }
       maxTurns = parsedTurns;
     }
@@ -3129,6 +3150,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const turnCapHelpText = [
       'Usage:',
       '  crew-flashmob turn-cap config [--default-quit true|false] [--timeout <sec>] [--raise-step <n>] [--max-cap <n>] [--json]',
+      '  crew-flashmob turn-cap size [--target <paths>] [--bytes <n>] [--files <n>] [--corpus auto|code|documents|data|mixed] [--role audit|worker|verifier] [--trust-boundary] [--cwd <d>] [--json]',
       '  crew-flashmob turn-cap prompt [--name <slug>] [--plan <p>] [--boards <p1,p2>] [--handle <h>] [--turns <n>] [--limit <n>] [--remaining <text>] [--timeout <sec>] [--answer <y|n|num>] [--non-interactive] [--cwd <d>] [--json]',
       '  crew-flashmob turn-cap checkpoint --name <slug> [--plan <p>] [--boards <p1,p2>] [--reason <text>] [--max-turns <n>] [--cwd <d>] [--json]',
       '  crew-flashmob turn-cap status --name <slug> [--cwd <d>] [--json]',
@@ -3186,6 +3208,69 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         exitCode: 0,
         stdout: asJson ? `${JSON.stringify(result)}\n` : `${human}\n`,
         data: result,
+      };
+    }
+
+    if (sub === 'size') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'turn-cap size',
+        booleans: ['--json', '--trust-boundary'],
+        values: ['--target', '--bytes', '--files', '--corpus', '--role', '--cwd'],
+        numericValues: ['--bytes', '--files'],
+      });
+      const asJson = flags.has('--json');
+      const role = String(flags.get('--role') || 'audit').trim().toLowerCase();
+      if (!['audit', 'worker', 'verifier'].includes(role)) {
+        throw new Error(`Invalid --role "${role}": expected audit, worker, or verifier`);
+      }
+      const corpusArg = flags.get('--corpus') ? String(flags.get('--corpus')).trim().toLowerCase() : 'auto';
+      if (!['auto', 'code', 'documents', 'data', 'mixed'].includes(corpusArg)) {
+        throw new Error(`Invalid --corpus "${corpusArg}": expected auto, code, documents, data, or mixed`);
+      }
+      const explicitBytes = flags.get('--bytes') !== undefined ? Number(flags.get('--bytes')) : null;
+      const explicitFiles = flags.get('--files') !== undefined ? Number(flags.get('--files')) : null;
+      let scannedBytes = 0;
+      let scannedFileCount = 0;
+      let scannedFiles = [];
+      let hasTrustBoundary = flags.has('--trust-boundary');
+      if (explicitBytes === null && explicitFiles === null) {
+        const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+        const { scanAuditTargetFiles, loadTrustBoundaryFiles } = require('../lib/audit-coverage');
+        const targetRaw = flags.get('--target');
+        const targets = targetRaw
+          ? targetRaw.split(',').map((s) => s.trim()).filter(Boolean)
+          : ['.'];
+        const scan = scanAuditTargetFiles(resolvedCwd, targets);
+        scannedBytes = scan.totalBytes || 0;
+        scannedFileCount = scan.totalFiles || 0;
+        scannedFiles = scan.files || [];
+        if (!hasTrustBoundary) {
+          const tb = loadTrustBoundaryFiles(resolvedCwd);
+          hasTrustBoundary = Array.isArray(tb) && tb.length > 0;
+        }
+      }
+      const budget = computeWorkAnchoredTurnBudget({
+        role,
+        bytes: explicitBytes !== null ? explicitBytes : scannedBytes,
+        fileCount: explicitFiles !== null ? explicitFiles : scannedFileCount,
+        totalJobBytes: explicitBytes !== null ? explicitBytes : scannedBytes,
+        totalJobFiles: explicitFiles !== null ? explicitFiles : scannedFileCount,
+        files: scannedFiles,
+        corpusKind: corpusArg === 'auto' ? null : corpusArg,
+        hasTrustBoundary,
+      });
+      const human = [
+        `Work-Anchored Turn Budget (${budget.tier.toUpperCase()} · ${budget.corpusKind} corpus · role=${budget.role}):`,
+        `  Recommended : ${budget.recommendedMaxTurns} turns (hardMax=${budget.hardMax})`,
+        `  Volume      : ${budget.totalJobBytes} bytes across ${budget.totalJobFiles} file(s)/item(s)`,
+        `  Multiplier  : ${budget.complexityMultiplier}x (trustBoundaryBoost=+${budget.trustBoundaryBoost}, crossContextBoost=+${budget.crossContextBoost})`,
+        `  Rationale   : ${budget.rationale}`,
+      ].join('\n');
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(budget)}\n` : `${human}\n`,
+        data: budget,
       };
     }
 
@@ -3338,7 +3423,252 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       };
     }
 
-    throw new Error(`Unknown turn-cap subcommand '${sub}'. Expected config, prompt, checkpoint, or status.`);
+    throw new Error(`Unknown turn-cap subcommand '${sub}'. Expected config, size, prompt, checkpoint, or status.`);
+  }
+
+  if (cmd === 'style') {
+    const styleHelpText = [
+      'Usage:',
+      '  crew-flashmob style train (--from-files <p1,p2> | --from-git | --stdin) [--author <name>] [--limit <n>] [--agent <id>] [--scope-thinking all|none|<list>] [--scope-voice all|comms|none|<list>] [--thinking <csv>] [--avoid <csv>] [--cwd <d>] [--json]',
+      '  crew-flashmob style set [--agent <id>] [--scope-thinking all|none|<list>] [--scope-voice all|comms|none|<list>] [--thinking <csv>] [--depth concise|balanced|deep] [--skepticism low|medium|high] [--tone <text>] [--avoid <csv>] [--exemplar <text>] [--contractions true|false] [--bullets true|false] [--emoji true|false] [--exclamations true|false] [--max-bytes <n>] [--enable|--disable] [--json]',
+      '  crew-flashmob style show [--agent <id>] [--for <persona>] [--json]',
+      '  crew-flashmob style lint (--file <p> | --stdin) [--agent <id>] [--cwd <d>] [--json]',
+      '  crew-flashmob style reset [--agent <id>] [--all] [--json]',
+    ].join('\n');
+    const sub = String(args[0] || '').trim().toLowerCase();
+    if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
+      return { ok: true, exitCode: 0, stdout: `${styleHelpText}\n` };
+    }
+    const subArgs = args.slice(1);
+    if (subArgs.includes('--help') || subArgs.includes('-h')) {
+      return { ok: true, exitCode: 0, stdout: `${styleHelpText}\n` };
+    }
+    const {
+      readUserStyleProfile,
+      saveUserStyleProfile,
+      resetUserStyleProfile,
+      listAgentStyleOverrides,
+      extractStyleFromSamples,
+      readGitCommitSamples,
+      readSampleFilesSafe,
+      compileUserStyleDirective,
+      lintTextAgainstUserStyle,
+    } = loadUserStyle();
+
+    const parseBoolVal = (raw, flag) => {
+      const s = String(raw ?? '').trim().toLowerCase();
+      if (s === 'true' || s === '1' || s === 'yes') return true;
+      if (s === 'false' || s === '0' || s === 'no') return false;
+      throw new Error(`Invalid ${flag} "${raw}": expected true or false`);
+    };
+
+    if (sub === 'train') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'style train',
+        booleans: ['--json', '--from-git', '--stdin'],
+        values: ['--from-files', '--author', '--limit', '--agent', '--scope-thinking', '--scope-voice', '--thinking', '--tone', '--avoid', '--cwd'],
+        numericValues: ['--limit'],
+        allowFreeTextValues: ['--author', '--thinking', '--tone', '--avoid'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const fromFilesRaw = flags.get('--from-files');
+      const fromGit = flags.has('--from-git');
+      const useStdin = flags.has('--stdin');
+      if (!fromFilesRaw && !fromGit && !useStdin) {
+        throw new Error('style train requires at least one source: --from-files <p1,p2>, --from-git, or --stdin');
+      }
+      const samples = [];
+      if (fromFilesRaw) {
+        const list = fromFilesRaw.split(',').map((s) => s.trim()).filter(Boolean);
+        samples.push(...readSampleFilesSafe(resolvedCwd, list));
+      }
+      if (fromGit) {
+        const limit = flags.get('--limit') !== undefined ? Number(flags.get('--limit')) : 40;
+        samples.push(...readGitCommitSamples(resolvedCwd, { author: flags.get('--author') || null, limit }));
+      }
+      if (useStdin) {
+        const text = io.stdinText !== undefined ? String(io.stdinText) : readStdin(512 * 1024);
+        if (text.trim()) samples.push(text);
+      }
+      const agentId = flags.get('--agent') || null;
+      const extracted = extractStyleFromSamples(samples, {
+        isOverride: Boolean(agentId),
+        scopeThinking: flags.get('--scope-thinking'),
+        scopeVoice: flags.get('--scope-voice'),
+        extraThinking: flags.get('--thinking'),
+        tone: flags.get('--tone'),
+        extraAvoid: flags.get('--avoid'),
+      });
+      const saved = saveUserStyleProfile(extracted, { env, agentId });
+      const previewPersona = agentId || 'storyteller';
+      const compiled = compileUserStyleDirective(previewPersona, { env });
+      const directiveBytes = compiled ? Buffer.byteLength(compiled, 'utf8') : 0;
+      const payload = {
+        ...saved,
+        llmTokensUsedForTraining: 0,
+        previewPersona,
+        compiledDirective: compiled,
+        directiveBytes,
+        estimatedTokens: Math.ceil(directiveBytes / 4),
+      };
+      const human = [
+        `Trained User Style Profile at $0 LLM tokens -> ${saved.path}`,
+        `  Samples   : ${extracted.stats ? `${extracted.stats.sampleCount} sample(s), ${extracted.stats.totalWords} words` : 'custom'}`,
+        `  Scope     : ${agentId ? `single agent (@${agentId})` : `thinking=${JSON.stringify(extracted.scope.thinking)}, voice=${JSON.stringify(extracted.scope.voice)}`}`,
+        `  Directive : ${directiveBytes} B (~${Math.ceil(directiveBytes / 4)} tok, KV-cache stable)`,
+        ...(compiled ? [`  Preview   : ${compiled}`] : []),
+      ].join('\n');
+      return { ok: true, exitCode: 0, stdout: asJson ? `${JSON.stringify(payload)}\n` : `${human}\n`, data: payload };
+    }
+
+    if (sub === 'set') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'style set',
+        booleans: ['--json', '--enable', '--disable'],
+        values: [
+          '--agent', '--scope-thinking', '--scope-voice', '--thinking', '--depth',
+          '--skepticism', '--tone', '--avoid', '--exemplar', '--contractions',
+          '--bullets', '--emoji', '--exclamations', '--max-bytes',
+        ],
+        numericValues: ['--max-bytes'],
+        allowFreeTextValues: ['--thinking', '--tone', '--avoid', '--exemplar'],
+      });
+      const asJson = flags.has('--json');
+      const agentId = flags.get('--agent') || null;
+      const existing = readUserStyleProfile(env, agentId) || {};
+      const next = {
+        ...existing,
+        enabled: flags.has('--disable') ? false : flags.has('--enable') ? true : existing.enabled !== false,
+        scope: {
+          ...(existing.scope || {}),
+          ...(flags.get('--scope-thinking') !== undefined ? { thinking: flags.get('--scope-thinking') } : {}),
+          ...(flags.get('--scope-voice') !== undefined ? { voice: flags.get('--scope-voice') } : {}),
+        },
+        thinkingStyle: {
+          ...(existing.thinkingStyle || {}),
+          ...(flags.get('--thinking') !== undefined ? { heuristics: flags.get('--thinking') } : {}),
+          ...(flags.get('--depth') !== undefined ? { depth: flags.get('--depth') } : {}),
+          ...(flags.get('--skepticism') !== undefined ? { skepticism: flags.get('--skepticism') } : {}),
+        },
+        writingVoice: {
+          ...(existing.writingVoice || {}),
+          ...(flags.get('--tone') !== undefined ? { tone: flags.get('--tone') } : {}),
+          ...(flags.get('--avoid') !== undefined ? { avoid: flags.get('--avoid') } : {}),
+          ...(flags.get('--exemplar') !== undefined ? { exemplars: [flags.get('--exemplar')] } : {}),
+          ...(flags.get('--contractions') !== undefined ? { useContractions: parseBoolVal(flags.get('--contractions'), '--contractions') } : {}),
+          ...(flags.get('--bullets') !== undefined ? { useBullets: parseBoolVal(flags.get('--bullets'), '--bullets') } : {}),
+          ...(flags.get('--emoji') !== undefined ? { useEmoji: parseBoolVal(flags.get('--emoji'), '--emoji') } : {}),
+          ...(flags.get('--exclamations') !== undefined ? { useExclamation: parseBoolVal(flags.get('--exclamations'), '--exclamations') } : {}),
+        },
+        ...(flags.get('--max-bytes') !== undefined ? { maxDirectiveBytes: Number(flags.get('--max-bytes')) } : {}),
+      };
+      const saved = saveUserStyleProfile(next, { env, agentId });
+      const compiled = compileUserStyleDirective(agentId || 'storyteller', { env });
+      const payload = {
+        ...saved,
+        compiledDirective: compiled,
+        directiveBytes: compiled ? Buffer.byteLength(compiled, 'utf8') : 0,
+      };
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson
+          ? `${JSON.stringify(payload)}\n`
+          : `Saved User Style Profile -> ${saved.path} (${payload.directiveBytes} B compiled directive)\n${compiled ? `  Preview: ${compiled}\n` : ''}`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'show') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'style show',
+        booleans: ['--json'],
+        values: ['--agent', '--for'],
+      });
+      const asJson = flags.has('--json');
+      const agentId = flags.get('--agent') || null;
+      const targetPersona = flags.get('--for') || agentId || null;
+      const globalProfile = readUserStyleProfile(env, null);
+      const agentOverride = agentId ? readUserStyleProfile(env, agentId) : null;
+      const overrides = listAgentStyleOverrides(env);
+      const compiled = targetPersona
+        ? compileUserStyleDirective(targetPersona, { env })
+        : compileUserStyleDirective('storyteller', { env });
+      const directiveBytes = compiled ? Buffer.byteLength(compiled, 'utf8') : 0;
+      const payload = {
+        configured: Boolean(globalProfile || overrides.length > 0),
+        globalProfile,
+        ...(agentId ? { agentOverride } : {}),
+        agentOverrides: overrides,
+        previewFor: targetPersona || 'storyteller',
+        compiledDirective: compiled,
+        directiveBytes,
+        estimatedTokens: Math.ceil(directiveBytes / 4),
+      };
+      const human = !payload.configured
+        ? 'No user style profile configured (0 bytes / 0 tokens overhead). Run `crew-flashmob style train --from-files <docs> --json` or `style set ...`.\n'
+        : [
+            `CrewFlashMob User Style Profile (global=${globalProfile ? (globalProfile.enabled ? 'enabled' : 'disabled') : 'none'}, overrides=${overrides.length ? overrides.join(', ') : 'none'})`,
+            ...(globalProfile ? [`  Scope    : thinking=${JSON.stringify(globalProfile.scope.thinking)}, voice=${JSON.stringify(globalProfile.scope.voice)}`] : []),
+            `  Preview (${payload.previewFor}): ${directiveBytes} B (~${payload.estimatedTokens} tok)`,
+            ...(compiled ? [`  Directive: ${compiled}`] : ['  Directive: (0 bytes — out of scope for this persona)']),
+          ].join('\n') + '\n';
+      return { ok: true, exitCode: 0, stdout: asJson ? `${JSON.stringify(payload)}\n` : human, data: payload };
+    }
+
+    if (sub === 'lint') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'style lint',
+        booleans: ['--json', '--stdin'],
+        values: ['--file', '--agent', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const fileFlag = flags.get('--file');
+      const useStdin = flags.has('--stdin');
+      if (!fileFlag && !useStdin) {
+        throw new Error('style lint requires --file <path> or --stdin');
+      }
+      const text = fileFlag
+        ? readSampleFilesSafe(resolvedCwd, [fileFlag])[0]
+        : io.stdinText !== undefined
+          ? String(io.stdinText)
+          : readStdin(512 * 1024);
+      const report = lintTextAgainstUserStyle(text, { agentId: flags.get('--agent') || null, env });
+      const human = [
+        `User Style Drift Lint: ${report.ok ? 'PASS' : 'DRIFT DETECTED'} (score=${report.score}/100, sentences=${report.metrics.sentenceCount}, avgWords=${report.metrics.avgWordsPerSentence})`,
+        ...report.violations.map((v) => `  - [${v.rule}]${v.line ? ` L${v.line}` : ''}: ${v.detail}`),
+      ].join('\n');
+      return {
+        ok: true,
+        exitCode: report.ok ? 0 : 1,
+        stdout: asJson ? `${JSON.stringify(report)}\n` : `${human}\n`,
+        data: report,
+      };
+    }
+
+    if (sub === 'reset') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'style reset',
+        booleans: ['--json', '--all'],
+        values: ['--agent'],
+      });
+      const asJson = flags.has('--json');
+      const res = resetUserStyleProfile({ env, agentId: flags.get('--agent') || null, all: flags.has('--all') });
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson
+          ? `${JSON.stringify(res)}\n`
+          : res.removed.length > 0
+            ? `Removed user style profile(s): ${res.removed.join(', ')}\n`
+            : 'No user style profile found to remove.\n',
+        data: res,
+      };
+    }
+
+    throw new Error(`Unknown style subcommand '${sub}'. Expected train, set, show, lint, or reset.`);
   }
 
   if (cmd === 'funnel') {
@@ -3453,8 +3783,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       const maxTurnsRaw = flags.get('--max-turns');
       if (maxTurnsRaw !== undefined) {
         const parsedTurns = Number(String(maxTurnsRaw).trim());
-        if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > 200) {
-          throw new Error(`Invalid --max-turns "${maxTurnsRaw}": expected integer between 10 and 200`);
+        if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > DEFAULT_AGENT_TURN_LIMITS.hardMax) {
+          throw new Error(`Invalid --max-turns "${maxTurnsRaw}": expected integer between 10 and ${DEFAULT_AGENT_TURN_LIMITS.hardMax}`);
         }
         maxTurns = parsedTurns;
       }
@@ -3577,8 +3907,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       const prMaxTurnsRaw = flags.get('--max-turns');
       if (prMaxTurnsRaw !== undefined) {
         const parsedTurns = Number(String(prMaxTurnsRaw).trim());
-        if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > 200) {
-          throw new Error(`Invalid --max-turns "${prMaxTurnsRaw}": expected integer between 10 and 200`);
+        if (!Number.isInteger(parsedTurns) || parsedTurns < 10 || parsedTurns > DEFAULT_AGENT_TURN_LIMITS.hardMax) {
+          throw new Error(`Invalid --max-turns "${prMaxTurnsRaw}": expected integer between 10 and ${DEFAULT_AGENT_TURN_LIMITS.hardMax}`);
         }
         prMaxTurns = parsedTurns;
       }

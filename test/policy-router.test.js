@@ -529,3 +529,69 @@ test('6. adversarial security & byte cap: fail-closed symlink rejection across a
     fs.rmSync(cfgDir, { recursive: true, force: true });
   }
 });
+
+test('7. greenfield full web-app build routes to crew-rainmaker-gated with HeadHoncho/RainMaker/PropellerHead lead order and NEVER leads decomposition with EdgeLord', () => {
+  const tmp = makeTempDir('cfm-router-greenfield-');
+  const cfgDir = makeTempDir('cfm-router-cfg7-');
+  try {
+    const env = { ...process.env, CREW_CONFIG_DIR: cfgDir };
+    // Empty/tiny greenfield workspace (0 existing source subsystems)
+    writeRel(tmp, 'README.md', '# New App\n');
+
+    const promptText =
+      'Build an entire web application from scratch for multi-tenant team billing with authenticated session login, dashboard UI, and XSS/CSRF protection.';
+
+    const route = routeTaskTopology({
+      cwd: tmp,
+      taskType: 'feature',
+      promptText,
+      promptWeight: 'guided',
+      model: 'claude-sonnet-4-6',
+      harness: 'claude',
+      env,
+    });
+
+    assert.equal(route.recommendedTopology, 'crew-rainmaker-gated');
+    assert.equal(route.preCodeCutlineRequired, true);
+    assert.deepEqual(route.recommendedLead, {
+      coordinator: 'headhoncho',
+      firstDecomposer: 'rainmaker',
+      architectureDecomposer: 'propellerhead',
+      forbiddenInitialDecomposers: ['edgelord', 'tinfoil', 'redline'],
+    });
+    assert.equal(route.stageOrder[0], 'headhoncho');
+    assert.equal(route.stageOrder[1], 'rainmaker');
+    assert.equal(route.stageOrder[2], 'propellerhead');
+    const buildIdx = route.stageOrder.indexOf('neckbeard');
+    const edgelordIdx = route.stageOrder.indexOf('edgelord-redteam');
+    assert.ok(buildIdx > 2, `expected builder after decomposition stages, got ${JSON.stringify(route.stageOrder)}`);
+    assert.ok(
+      edgelordIdx > buildIdx,
+      `edgelord-redteam MUST appear only after build stages as a verifier, got ${JSON.stringify(route.stageOrder)}`
+    );
+
+    // Human CLI output surfaces Lead & Order explicitly so coordinators never grab recommendedVerifiers[0]
+    const cliHuman = runCli(
+      ['route', '--task-type', 'feature', '--prompt', promptText, '--cwd', tmp],
+      { cwd: tmp, env }
+    );
+    assert.equal(cliHuman.ok, true);
+    assert.match(cliHuman.stdout, /Lead & Order\s*:\s*coordinator=headhoncho, firstDecomposer=rainmaker, architecture=propellerhead/);
+    assert.match(cliHuman.stdout, /stageOrder=headhoncho -> rainmaker -> propellerhead/);
+
+    // Audits also never lead decomposition with EdgeLord (PropellerHead leads subsystem discovery)
+    const auditRoute = routeTaskTopology({
+      cwd: tmp,
+      taskType: 'audit',
+      model: 'claude-sonnet-4-6',
+      harness: 'claude',
+      env,
+    });
+    assert.equal(auditRoute.recommendedLead.firstDecomposer, 'propellerhead');
+    assert.notEqual(auditRoute.stageOrder[0], 'edgelord');
+    assert.notEqual(auditRoute.stageOrder[1], 'edgelord-redteam');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+  }
+});

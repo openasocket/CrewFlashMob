@@ -38,7 +38,7 @@ test('1. turn-cap config defaults to default_quit=true, persists atomically at 0
     assert.equal(def.default_quit, true);
     assert.equal(def.promptTimeoutSeconds, 60);
     assert.equal(def.raiseStepTurns, 30);
-    assert.equal(def.maxCapTurns, 200);
+    assert.equal(def.maxCapTurns, 350);
 
     const cliSet = runCli(
       ['turn-cap', 'config', '--default-quit', 'false', '--timeout', '15', '--raise-step', '25', '--max-cap', '150', '--json'],
@@ -357,6 +357,98 @@ test('4. red-team: symlinked turn-cap.json, symlinked checkpoint, and path trave
       () => buildAuditResumePlan({ cwd: dir, planPath: '../escape.json', env }),
       /traversal|outside/i
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('5. empirically calibrated work-volume turn sizing anchors Maestro-class repos as Medium and scales across Small/Medium/Large/XL for docs, data, mixed, and code corpora', () => {
+  const { computeWorkAnchoredTurnBudget } = require('../lib/harness');
+  const { dir, env } = makeTempWorkspace('cfm-tc-size-');
+  try {
+    // Non-code document corpora (1.0x): clean real-world Small / Medium / Large / XLarge tiers
+    const docSmall = computeWorkAnchoredTurnBudget({ role: 'audit', bytes: 2 * 1024 * 1024, fileCount: 120, corpusKind: 'documents' });
+    const docMedium = computeWorkAnchoredTurnBudget({ role: 'audit', bytes: 25 * 1024 * 1024, fileCount: 2500, corpusKind: 'documents' });
+    const docLarge = computeWorkAnchoredTurnBudget({ role: 'audit', bytes: 120 * 1024 * 1024, fileCount: 14000, corpusKind: 'documents' });
+    const docXL = computeWorkAnchoredTurnBudget({ role: 'audit', bytes: 320 * 1024 * 1024, fileCount: 35000, corpusKind: 'documents' });
+    assert.equal(docSmall.tier, 'small');
+    assert.equal(docMedium.tier, 'medium');
+    assert.equal(docLarge.tier, 'large');
+    assert.equal(docXL.tier, 'xlarge');
+    assert.equal(docSmall.recommendedMaxTurns, 60);
+    assert.equal(docMedium.recommendedMaxTurns, 95);
+    assert.equal(docLarge.recommendedMaxTurns, 140);
+    assert.equal(docXL.recommendedMaxTurns, 190);
+
+    // Real-world GitHub anchors:
+    // - CrewFlashMob (~5.2 MiB, 233 files) -> small
+    const crewFlashMob = computeWorkAnchoredTurnBudget({ role: 'audit', bytes: 5.2 * 1024 * 1024, fileCount: 233, corpusKind: 'code', hasTrustBoundary: true });
+    assert.equal(crewFlashMob.tier, 'small');
+    assert.equal(crewFlashMob.recommendedMaxTurns, 90); // ceil((60*1.2 + 15)/5)*5 = 90
+
+    // - RunMaestro/Maestro (57.4 MiB, 6,259 files) -> medium (with 256 KiB dense slice + trust boundary)
+    const maestroJob = computeWorkAnchoredTurnBudget({
+      role: 'audit',
+      bytes: 256 * 1024,
+      fileCount: 24,
+      totalJobBytes: 57.4 * 1024 * 1024,
+      totalJobFiles: 6259,
+      corpusKind: 'code',
+      hasTrustBoundary: true,
+    });
+    assert.equal(maestroJob.tier, 'medium');
+    assert.equal(maestroJob.shardDensityBoost, 25);
+    assert.equal(maestroJob.trustBoundaryBoost, 15);
+    assert.equal(maestroJob.recommendedMaxTurns, 155); // ceil((95*1.2 + 15 + 25)/5)*5 = 155
+
+    // - Grafana/Sentry (120 MiB, 25,925 files) -> large
+    const grafanaJob = computeWorkAnchoredTurnBudget({
+      role: 'audit',
+      bytes: 120 * 1024 * 1024,
+      fileCount: 25925,
+      corpusKind: 'code',
+      hasTrustBoundary: true,
+    });
+    assert.equal(grafanaJob.tier, 'large');
+    assert.equal(grafanaJob.recommendedMaxTurns, 185); // ceil((140*1.2 + 15)/5)*5 = 185
+
+    // - VS Code / PostHog (256-543 MiB, 22k-54k files) -> xlarge
+    const vscodeJob = computeWorkAnchoredTurnBudget({
+      role: 'audit',
+      bytes: 256 * 1024 * 1024,
+      fileCount: 22612,
+      corpusKind: 'code',
+      hasTrustBoundary: true,
+    });
+    assert.equal(vscodeJob.tier, 'xlarge');
+    assert.equal(vscodeJob.recommendedMaxTurns, 245); // ceil((190*1.2 + 15)/5)*5 = 245
+
+    // Item/file count alone promotes tier even when bytes are smaller (e.g., 12,000 small data/log records)
+    const manyDataFiles = computeWorkAnchoredTurnBudget({ role: 'audit', bytes: 20 * 1024 * 1024, fileCount: 12000, corpusKind: 'data' });
+    assert.equal(manyDataFiles.tier, 'large');
+    assert.equal(manyDataFiles.recommendedMaxTurns, 150); // ceil((140*1.05)/5)*5 = 150
+
+    // CLI `turn-cap size` scans a real non-code document folder vs explicit --bytes/--files
+    const docsDir = path.join(dir, 'policies');
+    fs.mkdirSync(docsDir, { recursive: true });
+    for (let i = 1; i <= 14; i += 1) {
+      fs.writeFileSync(path.join(docsDir, `policy-${i}.md`), `# Policy ${i}\n${'Clause text.\n'.repeat(200)}`, 'utf8');
+    }
+    const cliDocsSize = runCli(['turn-cap', 'size', '--cwd', dir, '--target', 'policies', '--json'], { cwd: dir, env });
+    assert.equal(cliDocsSize.ok, true);
+    const docsBudget = JSON.parse(cliDocsSize.stdout);
+    assert.equal(docsBudget.corpusKind, 'documents');
+    assert.equal(docsBudget.tier, 'small');
+    assert.equal(docsBudget.recommendedMaxTurns, 60);
+
+    const cliMaestroSize = runCli(
+      ['turn-cap', 'size', '--bytes', String(57 * 1024 * 1024), '--files', '6259', '--corpus', 'code', '--role', 'audit', '--trust-boundary', '--json'],
+      { cwd: dir, env }
+    );
+    assert.equal(cliMaestroSize.ok, true);
+    const maestroCliBudget = JSON.parse(cliMaestroSize.stdout);
+    assert.equal(maestroCliBudget.tier, 'medium');
+    assert.equal(maestroCliBudget.recommendedMaxTurns, 130); // ceil((95*1.2 + 15)/5)*5 = 130
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

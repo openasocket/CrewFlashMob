@@ -37,6 +37,9 @@ jobs:
       - name: Enforce Zero-Token Control Plane & crew-graph usage gate
         run: npm run test:ztcp
 
+      - name: Enforce pipeline-priority lead & agent ordering gate
+        run: npm run test:agent-ordering
+
   test:
     name: Test (Node ${{ matrix.node-version }})
     needs: lazy-plugin-gate
@@ -62,6 +65,9 @@ jobs:
 
       - name: Run Zero-Token Control Plane & crew-graph gate
         run: npm run test:ztcp
+
+      - name: Run pipeline-priority lead & agent ordering gate
+        run: npm run test:agent-ordering
 
       - name: Run full test suite
         run: npm test
