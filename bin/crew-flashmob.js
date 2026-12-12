@@ -172,6 +172,22 @@ function loadModelProfiles() {
   return modelProfilesMod;
 }
 
+let claimLedgerMod = null;
+function loadClaimLedger() {
+  if (!claimLedgerMod) {
+    claimLedgerMod = require('../lib/claim-ledger');
+  }
+  return claimLedgerMod;
+}
+
+let evidenceBundleMod = null;
+function loadEvidenceBundle() {
+  if (!evidenceBundleMod) {
+    evidenceBundleMod = require('../lib/evidence-bundle');
+  }
+  return evidenceBundleMod;
+}
+
 let funnelAuditMod = null;
 function loadFunnelAudit() {
   if (!funnelAuditMod) {
@@ -2112,13 +2128,29 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     if (sub === 'next') {
       const flags = parseCommandFlags(args, {
         commandName: 'wave next',
-        booleans: ['--json'],
-        values: ['--file', '--plan', '--max-rounds', '--cwd'],
+        booleans: ['--json', '--no-canary', '--canary-verified'],
+        values: [
+          '--file',
+          '--plan',
+          '--max-rounds',
+          '--cwd',
+          '--harness',
+          '--claims',
+          '--repair-max-turns',
+          '--repair-max-usd',
+          '--repair-max-wall-sec',
+          '--repair-targets',
+          '--failed-checks',
+        ],
         numericValues: ['--max-rounds'],
       });
       const asJson = flags.has('--json');
+      const noCanary = flags.has('--no-canary');
+      const canaryVerified = flags.has('--canary-verified');
       const fileFlag = flags.get('--file');
       const planFlag = flags.get('--plan');
+      const harnessFlag = flags.get('--harness');
+      const claimsFlag = flags.get('--claims');
       if (!fileFlag) throw new Error('Missing required --file <board.md>');
       if (!planFlag) throw new Error('Missing required --plan <plan.json>');
 
@@ -2131,12 +2163,20 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
 
       assertSafeWaveCliPath(fileFlag, '--file', resolvedCwd, enforceContainment);
       assertSafeWaveCliPath(planFlag, '--plan', resolvedCwd, enforceContainment);
+      if (claimsFlag !== undefined) {
+        assertSafeWaveCliPath(claimsFlag, '--claims', resolvedCwd, enforceContainment);
+      }
 
       const fileTarget = resolveOptionalCwdPath(fileFlag, hasExplicitCwd, rawCwd);
       const planTarget = resolveOptionalCwdPath(planFlag, hasExplicitCwd, rawCwd);
+      const claimsTarget =
+        claimsFlag !== undefined ? resolveOptionalCwdPath(claimsFlag, hasExplicitCwd, rawCwd) : undefined;
 
       assertNoAncestorSymlinks(fileTarget, 'board file');
       assertNoAncestorSymlinks(planTarget, 'plan file');
+      if (claimsTarget !== undefined) {
+        assertNoAncestorSymlinks(claimsTarget, 'claims ledger');
+      }
       const rawPlan = readRegularFileBounded(path.resolve(planTarget), MAX_PLAN_BYTES, 'plan file');
       let parsedPlan;
       try {
@@ -2158,6 +2198,47 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         }
       }
 
+      const repairTurnsRaw = flags.get('--repair-max-turns');
+      const repairUsdRaw = flags.get('--repair-max-usd');
+      const repairWallRaw = flags.get('--repair-max-wall-sec');
+      const repairTargetsRaw = flags.get('--repair-targets');
+      const failedChecksRaw = flags.get('--failed-checks');
+      let repairBudget;
+      if (
+        repairTurnsRaw !== undefined ||
+        repairUsdRaw !== undefined ||
+        repairWallRaw !== undefined ||
+        repairTargetsRaw !== undefined
+      ) {
+        const { DEFAULT_REPAIR_WAVE_BUDGET } = loadTurnCapControl();
+        const parseFiniteNumberFlag = (rawVal, defaultVal) => {
+          if (rawVal === undefined) return defaultVal;
+          const s = String(rawVal).trim();
+          if (!s) return NaN;
+          return Number(s);
+        };
+        const targetIds =
+          repairTargetsRaw !== undefined
+            ? String(repairTargetsRaw)
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : [];
+        repairBudget = {
+          maxTurns: parseFiniteNumberFlag(repairTurnsRaw, DEFAULT_REPAIR_WAVE_BUDGET.maxTurns),
+          maxUsd: parseFiniteNumberFlag(repairUsdRaw, DEFAULT_REPAIR_WAVE_BUDGET.maxUsd),
+          maxWallSec: parseFiniteNumberFlag(repairWallRaw, DEFAULT_REPAIR_WAVE_BUDGET.maxWallSec),
+          targetIds,
+        };
+      }
+      const failedChecks =
+        failedChecksRaw !== undefined
+          ? String(failedChecksRaw)
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : undefined;
+
       const {
         MAX_WAVE_NEXT_OUTPUT_BYTES,
         MAX_WAVE_CLI_OUTPUT_BYTES,
@@ -2169,6 +2250,12 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         planPath: planFlag,
         cwd: enforceContainment ? resolvedCwd : undefined,
         maxReviewRounds,
+        noCanary,
+        canaryVerified,
+        harness: harnessFlag,
+        claimsPath: claimsTarget,
+        repairBudget,
+        failedChecks,
         maxBytes: asJson ? MAX_WAVE_NEXT_OUTPUT_BYTES - 1 : MAX_WAVE_NEXT_OUTPUT_BYTES,
       });
 
@@ -2195,6 +2282,268 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     }
 
     throw new Error(`Unknown wave subcommand: ${sub || '(missing)'} (expected ingest-output or next)`);
+  }
+
+  if (cmd === 'claims') {
+    const claimsHelpText = [
+      'Usage:',
+      '  crew-flashmob claims init --file <claims.md> [--flashmob <slug>] [--cwd <d>] [--json]',
+      '  crew-flashmob claims claim --file <claims.md> --id <id> --author <h> --severity <critical|high|medium|low> --location <loc> --evidence <text> [--title <text>] [--flashmob <slug>] [--cwd <d>] [--json]',
+      '  crew-flashmob claims confirm --file <claims.md> --id <id> --by <h> [--evidence <text>] [--cwd <d>] [--json]',
+      '  crew-flashmob claims dispute --file <claims.md> --id <id> --by <h> [--reason <text>] [--cwd <d>] [--json]',
+      '  crew-flashmob claims summary --file <claims.md> [--cwd <d>] [--json]',
+    ].join('\n');
+    if (args.length === 0 || (args.length === 1 && (args[0] === '-h' || args[0] === '--help' || args[0] === 'help'))) {
+      return { ok: true, exitCode: 0, stdout: `${claimsHelpText}\n` };
+    }
+    const sub = args.shift();
+    if (args.includes('-h') || args.includes('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${claimsHelpText}\n` };
+    }
+    const {
+      MAX_CLAIMS_CLI_OUTPUT_BYTES,
+      capClaimsOutput,
+      initClaimsLedger,
+      recordClaim,
+      confirmClaim,
+      disputeClaim,
+      summarizeClaimsLedger,
+    } = loadClaimLedger();
+
+    const formatClaimsReply = (result, asJson, humanLine) => {
+      const capped = capClaimsOutput(result, MAX_CLAIMS_CLI_OUTPUT_BYTES);
+      if (asJson) {
+        const jsonStdout = `${JSON.stringify(capped)}\n`;
+        if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_CLAIMS_CLI_OUTPUT_BYTES) {
+          throw new Error(`claims ${sub} JSON exceeds ${MAX_CLAIMS_CLI_OUTPUT_BYTES} byte limit`);
+        }
+        return { ok: true, exitCode: 0, stdout: jsonStdout, data: capped };
+      }
+      return { ok: true, exitCode: 0, stdout: `${humanLine}\n`, data: capped };
+    };
+
+    if (sub === 'init') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'claims init',
+        booleans: ['--json'],
+        values: ['--file', '--flashmob', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const fileFlag = flags.get('--file');
+      if (!fileFlag) throw new Error('Missing required --file <claims.md>');
+      const explicitCwdFlag = flags.get('--cwd');
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+      const enforceContainment = explicitCwdFlag !== undefined;
+      const fileTarget = resolveOptionalCwdPath(fileFlag, hasExplicitCwd, rawCwd);
+      const res = initClaimsLedger({
+        filePath: fileTarget,
+        flashmob: flags.get('--flashmob'),
+        cwd: enforceContainment ? resolvedCwd : undefined,
+      });
+      return formatClaimsReply(
+        res,
+        asJson,
+        res.created
+          ? `Initialized claims ledger (${res.flashmob}) -> ${res.filePath}`
+          : `Claims ledger already initialized (${res.flashmob}) -> ${res.filePath}`
+      );
+    }
+
+    if (sub === 'claim') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'claims claim',
+        booleans: ['--json'],
+        values: ['--file', '--flashmob', '--id', '--author', '--by', '--severity', '--title', '--location', '--evidence', '--cwd'],
+        allowFreeTextValues: ['--title', '--location', '--evidence'],
+      });
+      const asJson = flags.has('--json');
+      const fileFlag = flags.get('--file');
+      const id = flags.get('--id');
+      const author = flags.get('--author') !== undefined ? flags.get('--author') : flags.get('--by');
+      if (!fileFlag) throw new Error('Missing required --file <claims.md>');
+      if (!id) throw new Error('Missing required --id <claim-id>');
+      if (!author) throw new Error('Missing required --author <handle>');
+      const explicitCwdFlag = flags.get('--cwd');
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+      const enforceContainment = explicitCwdFlag !== undefined;
+      const fileTarget = resolveOptionalCwdPath(fileFlag, hasExplicitCwd, rawCwd);
+      const res = recordClaim({
+        filePath: fileTarget,
+        flashmob: flags.get('--flashmob'),
+        id,
+        author,
+        severity: flags.get('--severity') || 'medium',
+        title: flags.get('--title'),
+        location: flags.get('--location'),
+        evidence: flags.get('--evidence'),
+        cwd: enforceContainment ? resolvedCwd : undefined,
+        env,
+      });
+      return formatClaimsReply(
+        res,
+        asJson,
+        res.appended
+          ? `Recorded claim ${res.claim.id} [${res.claim.severity}] by @${res.claim.author} -> ${res.filePath}`
+          : `Idempotent claim ${res.claim.id} unchanged -> ${res.filePath}`
+      );
+    }
+
+    if (sub === 'confirm') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'claims confirm',
+        booleans: ['--json'],
+        values: ['--file', '--id', '--by', '--confirmer', '--evidence', '--cwd'],
+        allowFreeTextValues: ['--evidence'],
+      });
+      const asJson = flags.has('--json');
+      const fileFlag = flags.get('--file');
+      const id = flags.get('--id');
+      const by = flags.get('--by') !== undefined ? flags.get('--by') : flags.get('--confirmer');
+      if (!fileFlag) throw new Error('Missing required --file <claims.md>');
+      if (!id) throw new Error('Missing required --id <claim-id>');
+      if (!by) throw new Error('Missing required --by <handle>');
+      const explicitCwdFlag = flags.get('--cwd');
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+      const enforceContainment = explicitCwdFlag !== undefined;
+      const fileTarget = resolveOptionalCwdPath(fileFlag, hasExplicitCwd, rawCwd);
+      const res = confirmClaim({
+        filePath: fileTarget,
+        id,
+        by,
+        evidence: flags.get('--evidence') || 'Confirmed',
+        cwd: enforceContainment ? resolvedCwd : undefined,
+        env,
+      });
+      return formatClaimsReply(
+        res,
+        asJson,
+        res.appended
+          ? `Confirmed claim ${res.claim.id} by @${by} -> ${res.filePath}`
+          : `Idempotent confirmation for ${res.claim.id} unchanged -> ${res.filePath}`
+      );
+    }
+
+    if (sub === 'dispute') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'claims dispute',
+        booleans: ['--json'],
+        values: ['--file', '--id', '--by', '--disputer', '--reason', '--evidence', '--cwd'],
+        allowFreeTextValues: ['--reason', '--evidence'],
+      });
+      const asJson = flags.has('--json');
+      const fileFlag = flags.get('--file');
+      const id = flags.get('--id');
+      const by = flags.get('--by') !== undefined ? flags.get('--by') : flags.get('--disputer');
+      if (!fileFlag) throw new Error('Missing required --file <claims.md>');
+      if (!id) throw new Error('Missing required --id <claim-id>');
+      if (!by) throw new Error('Missing required --by <handle>');
+      const explicitCwdFlag = flags.get('--cwd');
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+      const enforceContainment = explicitCwdFlag !== undefined;
+      const fileTarget = resolveOptionalCwdPath(fileFlag, hasExplicitCwd, rawCwd);
+      const res = disputeClaim({
+        filePath: fileTarget,
+        id,
+        by,
+        reason: flags.get('--reason') || flags.get('--evidence') || 'Disputed',
+        cwd: enforceContainment ? resolvedCwd : undefined,
+        env,
+      });
+      return formatClaimsReply(
+        res,
+        asJson,
+        res.appended
+          ? `Disputed claim ${res.claim.id} by @${by} -> ${res.filePath}`
+          : `Idempotent dispute for ${res.claim.id} unchanged -> ${res.filePath}`
+      );
+    }
+
+    if (sub === 'summary') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'claims summary',
+        booleans: ['--json'],
+        values: ['--file', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const fileFlag = flags.get('--file');
+      if (!fileFlag) throw new Error('Missing required --file <claims.md>');
+      const explicitCwdFlag = flags.get('--cwd');
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+      const enforceContainment = explicitCwdFlag !== undefined;
+      const fileTarget = resolveOptionalCwdPath(fileFlag, hasExplicitCwd, rawCwd);
+      const res = summarizeClaimsLedger({
+        filePath: fileTarget,
+        cwd: enforceContainment ? resolvedCwd : undefined,
+      });
+      return formatClaimsReply(
+        res,
+        asJson,
+        `Claims (${res.flashmob}): total=${res.totalClaims}, confirmed=${res.counts.confirmed}, disputed=${res.counts.disputed}, unconfirmedHighCritical=${res.unconfirmedHighCritical.length}`
+      );
+    }
+
+    throw new Error(`Unknown claims subcommand: ${sub || '(missing)'} (expected init, claim, confirm, dispute, or summary)`);
+  }
+
+  if (cmd === 'export') {
+    const exportHelpText = [
+      'Usage:',
+      '  crew-flashmob export --out <path.zip> [--board <board.md>] [--claims <claims.md>] [--report <report.md>] [--post-mortem <file.md>] [--flashmob <slug>] [--project <name>] [--cwd <d>] [--json]',
+    ].join('\n');
+    if (args.includes('-h') || args.includes('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${exportHelpText}\n` };
+    }
+    const flags = parseCommandFlags(args, {
+      commandName: 'export',
+      booleans: ['--json'],
+      values: ['--out', '--board', '--claims', '--report', '--post-mortem', '--flashmob', '--project', '--cwd'],
+      allowFreeTextValues: ['--project'],
+    });
+    const asJson = flags.has('--json');
+    const outFlag = flags.get('--out');
+    if (!outFlag) throw new Error('Missing required --out <path.zip>');
+    const explicitCwdFlag = flags.get('--cwd');
+    if (explicitCwdFlag !== undefined && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+      throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+    }
+    const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+    const enforceContainment = explicitCwdFlag !== undefined;
+    const { MAX_EXPORT_CLI_JSON_BYTES, exportEvidenceBundleToFile } = loadEvidenceBundle();
+    const res = exportEvidenceBundleToFile({
+      outPath: resolveOptionalCwdPath(outFlag, hasExplicitCwd, rawCwd),
+      boardPath: flags.get('--board'),
+      claimsPath: flags.get('--claims'),
+      reportPath: flags.get('--report'),
+      postMortemPath: flags.get('--post-mortem'),
+      flashmob: flags.get('--flashmob'),
+      project: flags.get('--project'),
+      cwd: resolvedCwd,
+      enforceContainment,
+      env,
+    });
+    if (asJson) {
+      let jsonStdout = `${JSON.stringify(res)}\n`;
+      if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_EXPORT_CLI_JSON_BYTES) {
+        const compact = {
+          ok: true,
+          schema: res.schema,
+          flashmob: res.flashmob,
+          project: res.project,
+          outPath: res.outPath,
+          bytes: res.bytes,
+          sha256: res.sha256,
+          fileCount: res.manifest.files.length,
+        };
+        jsonStdout = `${JSON.stringify(compact)}\n`;
+      }
+      return { ok: true, exitCode: 0, stdout: jsonStdout, data: res };
+    }
+    return {
+      ok: true,
+      exitCode: 0,
+      stdout: `Exported ${res.schema} (${res.bytes} bytes, ${res.manifest.files.length} files, sha256=${res.sha256.slice(0, 12)}) -> ${res.outPath}\n`,
+      data: res,
+    };
   }
 
   if (cmd === 'pack') {
@@ -4191,7 +4540,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const flags = parseCommandFlags(args, {
       commandName: 'report',
       booleans: ['--json', '--build-graph', '--no-remediation'],
-      values: ['--boards', '--baseline', '--title', '--target', '--summary', '--summary-file', '--graph', '--out', '--html', '--remediation-out', '--wins-out', '--assets-dir', '--theme', '--cwd'],
+      values: ['--boards', '--claims', '--baseline', '--title', '--target', '--summary', '--summary-file', '--graph', '--out', '--html', '--remediation-out', '--wins-out', '--assets-dir', '--theme', '--cwd'],
       allowFreeTextValues: ['--title', '--target', '--summary'],
     });
     const asJson = flags.has('--json');
@@ -4258,6 +4607,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
 
     const fullReport = aggregateCrewReport({
       boards: boardPaths,
+      claimsPath: flags.get('--claims'),
       baseline: baselinePaths,
       title: flags.get('--title'),
       target: flags.get('--target'),
