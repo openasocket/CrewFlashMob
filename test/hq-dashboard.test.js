@@ -639,3 +639,232 @@ test('Band HUD wires actions.mjs and POSIX CLI shim executes under restricted PA
     }
   }
 });
+
+test('report-visuals, hq-reports, and hq-dashboard surface Application Profile, Grade Ceilings, and WCAG-AA Context Pills across all 4 buckets within <= 8 KiB CLI caps', () => {
+  const { aggregateCrewReport } = require('../lib/report-aggregate');
+  const {
+    THEMES,
+    buildFindingContextPills,
+    renderExecutiveHtmlReport,
+    renderExecutiveMarkdownReport,
+  } = require('../lib/report-visuals');
+  const {
+    archiveCrewReport,
+    loadArchivedReport,
+    readReportsIndex,
+    runProjectReanalysis,
+  } = require('../lib/hq-reports');
+
+  const relLuminance = (hex) => {
+    const clean = String(hex).replace('#', '');
+    const num = parseInt(clean, 16);
+    const chans = [(num >> 16) & 255, (num >> 8) & 255, num & 255].map((c) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * chans[0] + 0.7152 * chans[1] + 0.0722 * chans[2];
+  };
+  const contrastRatio = (fg, bg) => {
+    const l1 = relLuminance(fg);
+    const l2 = relLuminance(bg);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+
+  const mediumRegulatedProfile = {
+    repoContextAvailable: true,
+    scaleTier: 'medium',
+    scaleFactor: 1.63,
+    totalFiles: 142,
+    totalBytes: Math.round(1.8 * 1024 * 1024),
+    totalLines: 28400,
+    subsystemCount: 6,
+    scannedFiles: 142,
+    dataSensitivity: {
+      level: 'regulated',
+      signals: ['pii:ssn', 'payment:stripe'],
+      hasSensitiveData: true,
+      trustBoundaryCount: 5,
+      chainCount: 2,
+    },
+    deploymentExposure: 'public_network',
+    exposureSignals: ['server:express'],
+  };
+
+  let board = '';
+  board = appendBoardPost(board, 'ctx-visuals', 1, 'coordinator', 'all', 'Roster: @tinfoil-audit @neckbeard-audit @hipster-audit @rainmaker-audit');
+  board = appendBoardPost(
+    board,
+    'ctx-visuals',
+    2,
+    'tinfoil-audit',
+    'coordinator',
+    [
+      'FINDING | severity=critical | bucket=security | likelihood=high | impact=critical | risk=breach | activation=default | sensitivity=regulated | title=Unauthenticated Customer SSN Export | location=src/api/export.js:24 | evidence=Direct GET dumps raw SSN CSV | recommendation=Require session & RBAC middleware',
+      'COVERAGE | full=src/api/export.js:1-120 | grep=none | skipped=none',
+    ].join('\n')
+  );
+  board = appendBoardPost(
+    board,
+    'ctx-visuals',
+    3,
+    'neckbeard-audit',
+    'coordinator',
+    'FINDING | severity=medium | bucket=scalability | likelihood=medium | impact=medium | risk=outage | activation=opt_in | sensitivity=internal | title=Experimental Telemetry Batch Buffer Uncapped | location=src/telemetry/experimental.js:40 | evidence=Guarded behind CREW_ENABLE_EXP_TELEMETRY===1 | recommendation=Cap queue length at 1000'
+  );
+  board = appendBoardPost(
+    board,
+    'ctx-visuals',
+    4,
+    'hipster-audit',
+    'coordinator',
+    'FINDING | severity=medium | bucket=usability | likelihood=low | impact=medium | risk=churn | activation=conditional | sensitivity=internal | title=Admin Contrast Override Clipping at 200% Zoom | location=src/ui/AdminTheme.tsx:88 | evidence=Only reproducible under non-default custom admin theme | recommendation=Use flex-wrap container'
+  );
+  board = appendBoardPost(
+    board,
+    'ctx-visuals',
+    5,
+    'rainmaker-audit',
+    'coordinator',
+    'FINDING | severity=low | bucket=product | likelihood=low | impact=low | risk=revenue | activation=non_runtime | sensitivity=none | title=Outdated Pricing Mock Copy in Demo Fixture | location=examples/pricing-demo.js:12 | evidence=Demo fixture references legacy tier name | recommendation=Refresh example copy'
+  );
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-cri03-visuals-'));
+  try {
+    const repoDir = path.join(tmpRoot, 'regulated-app');
+    const crewCfg = path.join(tmpRoot, 'crew-cfg');
+    const telDir = path.join(crewCfg, 'telemetry');
+    fs.mkdirSync(path.join(repoDir, 'src', 'api'), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, 'src', 'api', 'export.js'), 'module.exports = {};\n'.repeat(120), 'utf8');
+
+    const report = aggregateCrewReport({
+      boards: [board],
+      cwd: repoDir,
+      target: 'regulated-app',
+      applicationProfile: mediumRegulatedProfile,
+    });
+    // Attach one disputed finding across the 4th check to verify Disputed · 0.45× pill rendering
+    report.findings.push({
+      id: 'F-05',
+      severity: 'high',
+      bucket: 'security',
+      likelihood: 'medium',
+      impact: 'high',
+      orgRisk: 'compliance',
+      activation: 'default',
+      sensitivity: 'internal',
+      title: 'Disputed Internal Audit Log Retention Window',
+      location: 'src/audit/retention.js:19',
+      evidence: 'Verifier noted archival bucket enforces 365d retention upstream',
+      recommendation: 'Document retention invariant in config',
+      sources: [{ personaId: 'redline', displayName: 'RedLine', handle: 'redline-audit' }],
+      adversarialVerification: { verdict: 'disputed' },
+    });
+
+    for (const theme of ['light', 'dark']) {
+      const t = THEMES[theme];
+      const html = renderExecutiveHtmlReport(report, { theme });
+
+      // Hero & Methodology: Scale Tier, Data Sensitivity + signals, Exposure, and Grade Ceiling reason
+      assert.ok(html.includes('Medium App · 142 files · 1.8 MiB · 1.63× scale budget'));
+      assert.ok(html.includes('Data Sensitivity: <strong>Regulated</strong>'));
+      assert.ok(html.includes('pii:ssn') && html.includes('payment:stripe'));
+      assert.ok(html.includes('Deployment Exposure: <strong>Public Network</strong>'));
+      assert.ok(html.includes('Real-Risk Grade Ceiling:'));
+      assert.ok(html.includes('Capped at 49/100 (Grade D)'));
+
+      // Context pills across all 4 buckets + tooltips
+      assert.ok(html.includes('Sensitive Data · 1.45×'));
+      assert.ok(html.includes('Opt-In · 0.25×'));
+      assert.ok(html.includes('Conditional · 0.55×'));
+      assert.ok(html.includes('Non-Runtime · 0.10×'));
+      assert.ok(html.includes('Disputed · 0.45×'));
+      assert.ok(html.includes('title="scoringContext:'));
+
+      // WCAG AA (>= 4.5:1) contrast check across every pill variant + ceiling callout in both light & dark themes
+      assert.ok(contrastRatio(t.sevCritical, t.sevCriticalBg) >= 4.5);
+      for (const f of report.findings) {
+        for (const p of buildFindingContextPills(f, theme)) {
+          const ratio = contrastRatio(p.fg, p.bg);
+          assert.ok(
+            ratio >= 4.5,
+            `expected WCAG AA >= 4.5:1 for '${p.label}' in ${theme} theme, got ${ratio.toFixed(2)}:1`
+          );
+        }
+      }
+
+      // Table containment & v0.8.3 bottom-coverage section-order invariant
+      const colMatch = html.match(/<table class="findings-table"><colgroup>(.*?)<\/colgroup>/);
+      assert.ok(colMatch);
+      const widths = [...colMatch[1].matchAll(/width:(\d+)%/g)].map((m) => Number(m[1]));
+      assert.equal(widths.length, 7);
+      assert.equal(widths.reduce((a, b) => a + b, 0), 100);
+      assert.ok(html.lastIndexOf('bucket-card') < html.indexOf('audit-coverage'), 'Audit Coverage & Confidence must stay at the bottom after all 4 bucket cards');
+    }
+
+    const md = renderExecutiveMarkdownReport(report);
+    assert.ok(md.includes('`Medium App · 142 files · 1.8 MiB · 1.63× scale budget`'));
+    assert.ok(md.includes('`Regulated` (`pii:ssn`, `payment:stripe`)'));
+    assert.ok(md.includes('`Public Network`'));
+    assert.ok(md.includes('**Real-Risk Grade Ceiling:** Capped at 49/100 (Grade D)'));
+    assert.ok(md.includes('`Sensitive Data · 1.45×`'));
+    assert.ok(md.includes('`Opt-In · 0.25×`'));
+    assert.ok(md.includes('`Conditional · 0.55×`'));
+    assert.ok(md.includes('`Non-Runtime · 0.10×`'));
+    assert.ok(md.includes('`Disputed · 0.45×`'));
+    assert.ok(md.indexOf('## Findings by Bucket') < md.indexOf('## Audit Coverage & Confidence'));
+
+    // HQ report archive & dashboard preservation + <= 8192 UTF-8 byte CLI JSON cap
+    const env = { HOME: tmpRoot, CREW_CONFIG_DIR: crewCfg };
+    const arch = archiveCrewReport(report, { telemetryDir: telDir, env, cwd: repoDir, project: 'regulated-app', forceNew: true });
+    const loaded = loadArchivedReport(telDir, arch.report.reportId);
+    const idxDoc = readReportsIndex(telDir);
+    assert.equal(loaded.scoringModel, 'contextual-risk-v2');
+    assert.equal(loaded.readinessScore, 49);
+    assert.equal(loaded.applicationProfile.scaleTier, 'medium');
+    assert.equal(loaded.applicationProfile.scaleFactor, 1.63);
+    assert.equal(loaded.applicationProfile.dataSensitivity.level, 'regulated');
+    assert.equal(loaded.gradeCeiling.applied, true);
+    assert.equal(loaded.gradeCeiling.maxGrade, 'D');
+    assert.equal(idxDoc.reports[0].readinessScore, 49);
+    assert.equal(idxDoc.reports[0].scoringModel, 'contextual-risk-v2');
+    assert.equal(idxDoc.reports[0].applicationProfile.scaleTier, 'medium');
+    assert.equal(idxDoc.reports[0].gradeCeiling.maxScore, 49);
+    assert.ok(!JSON.stringify(loaded).includes(tmpRoot), 'Archived report snapshot must never leak host paths');
+
+    const snap = collectCrewHqSnapshot({ env, home: tmpRoot, cwd: repoDir, telemetryDir: telDir });
+    const dashHtml = renderCrewHqDashboardHtml(snap, { theme: 'dark' });
+    assert.ok(dashHtml.includes('id="report-profile-box"'));
+    assert.ok(dashHtml.includes('contextual-risk-v2'));
+    assert.ok(dashHtml.includes('pii:ssn'));
+    assert.ok(!dashHtml.includes(tmpRoot));
+
+    // Stress check: 120-finding board re-analysis via CLI `reanalyze --json` & `dashboard --json` stays <= 8192 UTF-8 bytes
+    const boardDir = path.join(repoDir, '.crew', 'flashmob', 'stress-120');
+    fs.mkdirSync(boardDir, { recursive: true });
+    const stressLines = Array.from(
+      { length: 120 },
+      (_, i) =>
+        `FINDING | severity=medium | bucket=scalability | activation=${i % 2 === 0 ? 'opt_in' : 'default'} | title=Pool Saturation Bottleneck Variant ${i + 1} | location=src/pool/worker_${i + 1}.js:${i + 10} | evidence=Queue depth unbounded on shard ${i + 1} | recommendation=Bound worker queue`
+    );
+    const stressBoard = appendBoardPost('', 'stress-120', 1, 'neckbeard-audit', 'coordinator', stressLines.join('\n'));
+    fs.writeFileSync(path.join(boardDir, 'board.md'), stressBoard, 'utf8');
+
+    const reCli = runCli(['reanalyze', '--project', 'regulated-app', '--json'], { cwd: repoDir, env });
+    assert.equal(reCli.ok, true);
+    assert.ok(
+      Buffer.byteLength(reCli.stdout, 'utf8') <= MAX_HQ_OUTPUT_BYTES,
+      `expected reanalyze --json <= ${MAX_HQ_OUTPUT_BYTES} B, got ${Buffer.byteLength(reCli.stdout, 'utf8')} B`
+    );
+    const reParsed = JSON.parse(reCli.stdout);
+    assert.equal(reParsed.report.scoringModel, 'contextual-risk-v2');
+    assert.ok(reParsed.report.applicationProfile);
+    assert.equal(typeof reParsed.report.readinessScore, 'number');
+
+    const dashCli = runCli(['dashboard', '--cwd', repoDir, '--json'], { cwd: repoDir, env });
+    assert.equal(dashCli.ok, true);
+    assert.ok(Buffer.byteLength(dashCli.stdout, 'utf8') <= MAX_HQ_OUTPUT_BYTES);
+    assert.equal(typeof runProjectReanalysis, 'function');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
