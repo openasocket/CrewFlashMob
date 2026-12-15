@@ -55,6 +55,7 @@ const {
 } = require('../lib/harness');
 const { claimGraphOwnership } = require('../lib/graph-owner');
 const { syncClaudeStandbyDiscoveryBridge } = require('../lib/crew-infra');
+const { inspectHostModelHealth } = require('../lib/host-capabilities');
 const {
   normalizePersonaMode,
   resolvePersonaMode,
@@ -1580,7 +1581,34 @@ function syncCodex(binPath, home, version, opts) {
     if (pruned > 0) note = `plugin-only (+ openai.yaml, pruned ${pruned} duplicate skills)`;
   }
 
-  return { id: 'codex', harness: 'OpenAI Codex', detected: true, action: `synced ${note} -> v${version}` };
+  let modelHealth = null;
+  try {
+    modelHealth = inspectHostModelHealth({
+      host: 'codex',
+      env: opts.env || process.env,
+      home,
+      cwd: opts.cwd || null,
+    });
+  } catch {
+    modelHealth = null;
+  }
+  const staleModelWarnings =
+    modelHealth && Array.isArray(modelHealth.warnings) && modelHealth.warnings.length > 0
+      ? modelHealth.warnings.map((w) => w.message)
+      : [];
+  const staleModels =
+    modelHealth && Array.isArray(modelHealth.staleModels) ? modelHealth.staleModels : [];
+  if (staleModels.length > 0) {
+    note += ` (WARNING: ${staleModels.length} stale model setting(s) detected: ${staleModels.map((s) => `${s.keyPath}=${s.model}`).join(', ')})`;
+  }
+
+  return {
+    id: 'codex',
+    harness: 'OpenAI Codex',
+    detected: true,
+    action: `synced ${note} -> v${version}`,
+    ...(staleModels.length > 0 ? { staleModels, warnings: staleModelWarnings } : {}),
+  };
 }
 
 function syncAntigravity(binPath, home, version, opts) {

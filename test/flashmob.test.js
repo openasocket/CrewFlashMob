@@ -123,7 +123,9 @@ test('multiple disjoint writers set separateWorkingCopies=true and populate must
   });
   assert.equal(plan.separateWorkingCopies, true);
   assert.match(plan.hostRule, /built-in worker helper/);
-  assert.match(plan.hostRule, /built-in explorer helper \(lighter subagent model, low reasoning effort\)/);
+  assert.match(plan.hostRule, /built-in explorer helper/);
+  assert.match(plan.hostRule, /fork_turns="none"/);
+  assert.doesNotMatch(plan.hostRule, /lighter subagent model, low reasoning effort/);
   const api = plan.members.find((m) => m.handle === 'api-fix');
   const ui = plan.members.find((m) => m.handle === 'ui-polish');
   assert.equal(api.spawn, 'worker');
@@ -289,7 +291,8 @@ test('S2 parity: each lane keeps its checker handle vs real installed skill and 
   assert.ok(verifiers.every((m) => m.spawn === 'explorer'));
   assert.match(plan.hostRule, /built-in worker helper/);
   assert.match(plan.hostRule, /built-in explorer helper/);
-  assert.match(plan.hostRule, /lighter subagent model, low reasoning effort/);
+  assert.match(plan.hostRule, /fork_turns="none"/);
+  assert.doesNotMatch(plan.hostRule, /lighter subagent model, low reasoning effort/);
   for (const v of verifiers) {
     assert.ok(v.brief.includes(`Read the ${v.skill} skill and follow it.`));
   }

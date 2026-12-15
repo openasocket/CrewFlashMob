@@ -374,9 +374,18 @@ function formatAuditPlanHuman(auditPlan) {
 
 function formatAggregateReportHuman(report, outputs = null) {
   const c = report.severityCounts || { critical: 0, high: 0, medium: 0, low: 0, total: 0, corroborated: 0 };
+  const scoreText =
+    report.headlineScoreSuppressed === true || report.readinessScore === null
+      ? `UNSCORED (${report.overallPosture || 'suppressed'})`
+      : `${report.readinessScore}/100 (Grade ${report.riskGrade} · ${report.overallPosture})`;
+  const ea = report.executionAccounting;
+  const execLine = ea
+    ? `  Execution: plannedRoles=${ea.plannedRoles} | launchedWorkers=${ea.launchedWorkers} | completedWorkers=${ea.completedWorkers} | independentVerdicts=${ea.independentVerdicts}${ea.soloNotes > 0 ? ` | soloNotes=${ea.soloNotes}` : ''}${ea.failedLaunches > 0 ? ` | failedLaunches=${ea.failedLaunches}` : ''}`
+    : null;
   const lines = [
     `${report.title}`,
-    `  Readiness: ${report.readinessScore}/100 (Grade ${report.riskGrade} · ${report.overallPosture}) | Findings: ${c.total} (crit=${c.critical}, high=${c.high}, med=${c.medium}, low=${c.low}, corroborated=${c.corroborated}) | Agents: ${report.agentCount}`,
+    `  Readiness: ${scoreText} | Findings: ${c.total} (crit=${c.critical}, high=${c.high}, med=${c.medium}, low=${c.low}, corroborated=${c.corroborated}) | Agents: ${report.agentCount}`,
+    ...(execLine ? [execLine] : []),
   ];
   const reportTurnCapAlerts = Array.isArray(report.turnCapAlerts)
     ? report.turnCapAlerts
@@ -491,7 +500,11 @@ function formatAggregateReportHuman(report, outputs = null) {
     const gSrc = rs.graph ? rs.graph.source : 'none';
     const gMeta = rs.graph && rs.graph.matchedFindings > 0 ? ` (${rs.graph.matchedFindings} matched, maxFanIn=${rs.graph.maxFanIn})` : '';
     lines.push(`  Risk Surface: V=${Number(rs.totalVolume || 0).toFixed(2)}, peakZ=${Number(rs.maxZ || 0).toFixed(2)}, graph=${gSrc}${gMeta}`);
-    lines.push(`  Remediation ROI: fixing top ${roi.topK} (${(roi.topFixes || []).map((f) => f.id).join(', ') || 'none'}) collapses ${Number(roi.deltaPercent || 0).toFixed(1)}% of risk surface (Grade ${report.riskGrade} -> ${roi.projectedRiskGrade}, ${report.readinessScore} -> ${roi.projectedReadinessScore}/100)`);
+    const roiSuffix =
+      report.headlineScoreSuppressed === true || report.readinessScore === null
+        ? '(headline score suppressed)'
+        : `(Grade ${report.riskGrade} -> ${roi.projectedRiskGrade}, ${report.readinessScore} -> ${roi.projectedReadinessScore}/100)`;
+    lines.push(`  Remediation ROI: fixing top ${roi.topK} (${(roi.topFixes || []).map((f) => f.id).join(', ') || 'none'}) collapses ${Number(roi.deltaPercent || 0).toFixed(1)}% of risk surface ${roiSuffix}`);
   }
   if (report.verifiableWins) {
     const vw = report.verifiableWins;
@@ -3090,7 +3103,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'gate') {
     const gateHelpText = [
       'Usage:',
-      '  crew-flashmob gate [--handle <h>] [--plan <plan.json>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--timeout-ms <ms>] [--allowlist <rules>] [--graph-pattern <expr>] [--graph-sinks] [--jobs <n>] [--max-bytes <n>] [--fail-fast] [--cwd <d>] [--json]',
+      '  crew-flashmob gate [--handle <h>] [--plan <plan.json>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>|--max-changed-files <n>] [--test-cmd <cmd>] [--timeout-ms <ms>] [--allowlist <rules>] [--wcag-html <path>|--wcag-url <loopback-url>] [--wcag-always] [--no-advisories] [--graph-pattern <expr>] [--graph-sinks] [--jobs <n>] [--max-bytes <n>] [--fail-fast] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.includes('-h') || args.includes('--help')) {
       return { ok: true, exitCode: 0, stdout: `${gateHelpText}\n` };
@@ -3098,7 +3111,16 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
 
     const flags = parseCommandFlags(args, {
       commandName: 'gate',
-      booleans: ['--json', '--fail-fast', '--graph-sinks'],
+      booleans: [
+        '--json',
+        '--fail-fast',
+        '--graph-sinks',
+        '--wcag-always',
+        '--no-advisories',
+        '--no-sql-check',
+        '--no-lockfile-check',
+        '--no-polyglot-check',
+      ],
       values: [
         '--handle',
         '--slice',
@@ -3106,31 +3128,42 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--base',
         '--max-added-lines',
         '--max-files',
+        '--max-changed-files',
         '--test-cmd',
         '--timeout-ms',
         '--allowlist',
+        '--wcag-html',
+        '--wcag-url',
         '--graph-pattern',
         '--jobs',
         '--max-bytes',
         '--cwd',
       ],
       allowFreeTextValues: ['--test-cmd', '--graph-pattern'],
-      numericValues: ['--max-added-lines', '--max-files', '--timeout-ms', '--max-bytes', '--jobs'],
+      numericValues: ['--max-added-lines', '--max-files', '--max-changed-files', '--timeout-ms', '--max-bytes', '--jobs'],
     });
 
     const asJson = flags.has('--json');
     const failFast = flags.has('--fail-fast');
     const includeGraphSinks = flags.has('--graph-sinks');
+    const wcagAlways = flags.has('--wcag-always');
+    const advisoriesEnabled = !flags.has('--no-advisories');
+    const checkSqlInterpolation = !flags.has('--no-sql-check');
+    const checkLockfileBloat = !flags.has('--no-lockfile-check');
+    const checkPolyglotHygiene = !flags.has('--no-polyglot-check');
     const graphPatternFlag = flags.get('--graph-pattern');
     const jobsFlag = parseOptionalPositiveIntFlag(flags, '--jobs');
     const handleFlag = flags.get('--handle') !== undefined ? flags.get('--handle') : flags.get('--slice');
     const planFlag = flags.get('--plan');
     const baseRef = flags.get('--base');
     const maxAddedLinesRaw = flags.get('--max-added-lines');
-    const maxFilesRaw = flags.get('--max-files');
+    const maxFilesRaw =
+      flags.get('--max-files') !== undefined ? flags.get('--max-files') : flags.get('--max-changed-files');
     const testCmd = flags.get('--test-cmd');
     const timeoutMsRaw = flags.get('--timeout-ms');
     const allowlistFlag = flags.get('--allowlist');
+    const wcagHtmlFlag = flags.get('--wcag-html');
+    const wcagUrlFlag = flags.get('--wcag-url');
     const maxBytesRaw = flags.get('--max-bytes');
     const explicitCwdFlag = flags.get('--cwd');
 
@@ -3231,6 +3264,13 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       testCmd,
       testTimeoutMs,
       allowlist: allowlistFlag,
+      wcagHtml: wcagHtmlFlag,
+      wcagUrl: wcagUrlFlag,
+      wcagAlways,
+      advisories: advisoriesEnabled,
+      checkSqlInterpolation,
+      checkLockfileBloat,
+      checkPolyglotHygiene,
       graphPattern: graphPatternFlag,
       includeGraphSinks,
       jobs: jobsFlag,

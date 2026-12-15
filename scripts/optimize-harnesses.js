@@ -32,6 +32,7 @@ const {
 } = require('../lib/fs-safe');
 const { KNOWN_PERSONAS } = require('../hooks/crew-hook-dispatcher');
 const { parseSliceOwns } = require('../hooks/pi-crew-guard');
+const { inspectHostModelHealth } = require('../lib/host-capabilities');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANAGED_BY = 'crew-flashmob';
@@ -657,6 +658,21 @@ function inspectCodex(ctx) {
     missing.push('memories_v2');
   }
 
+  let modelHealth = null;
+  try {
+    modelHealth = inspectHostModelHealth({
+      host: 'codex',
+      env: ctx.env,
+      home: ctx.home,
+      cwd: ctx.cwd || null,
+    });
+  } catch {
+    modelHealth = null;
+  }
+  const staleModels = modelHealth && Array.isArray(modelHealth.staleModels) ? modelHealth.staleModels : [];
+  const invalidEfforts = modelHealth && Array.isArray(modelHealth.invalidEfforts) ? modelHealth.invalidEfforts : [];
+  const warnings = modelHealth && Array.isArray(modelHealth.warnings) ? modelHealth.warnings : [];
+
   return {
     id: 'codex',
     harness: HARNESS_LABELS.codex,
@@ -668,6 +684,10 @@ function inspectCodex(ctx) {
     stopDir,
     configFile,
     raw,
+    staleModels,
+    invalidEfforts,
+    warnings,
+    hostLimits: modelHealth ? modelHealth.hostLimits : null,
   };
 }
 
@@ -681,15 +701,24 @@ function optimizeCodex(ctx) {
   const changed = !info.raw.exists || nextToml !== info.raw.text;
   const disp = toDisplayPath(info.configFile, ctx.home);
 
+  const staleExtras =
+    Array.isArray(info.staleModels) && info.staleModels.length > 0
+      ? { staleModels: info.staleModels, warnings: info.warnings || [] }
+      : {};
+  const staleSuffix =
+    Array.isArray(info.staleModels) && info.staleModels.length > 0
+      ? ` [WARNING: stale model(s): ${info.staleModels.map((s) => `${s.keyPath}=${s.model}`).join(', ')}]`
+      : '';
+
   if (!changed) {
-    return { id: 'codex', harness: info.harness, detected: true, optimized: true, changed: false, status: 'unchanged', files: [disp], action: `already optimized (${disp})` };
+    return { id: 'codex', harness: info.harness, detected: true, optimized: true, changed: false, status: 'unchanged', files: [disp], action: `already optimized (${disp})${staleSuffix}`, ...staleExtras };
   }
   if (ctx.dryRun) {
-    return { id: 'codex', harness: info.harness, detected: true, optimized: false, changed: true, status: 'would-optimize', files: [disp], action: `would upsert crew profiles + memories_v2 in ${disp}` };
+    return { id: 'codex', harness: info.harness, detected: true, optimized: false, changed: true, status: 'would-optimize', files: [disp], action: `would upsert crew profiles + memories_v2 in ${disp}${staleSuffix}`, ...staleExtras };
   }
 
   writeAtomicNoFollow(info.configFile, nextToml, 'Codex config.toml', 0o600, info.stopDir);
-  return { id: 'codex', harness: info.harness, detected: true, optimized: true, changed: true, status: 'optimized', files: [disp], action: `upserted crew-worker/crew-verifier/crew-research + memories_v2 in ${disp}` };
+  return { id: 'codex', harness: info.harness, detected: true, optimized: true, changed: true, status: 'optimized', files: [disp], action: `upserted crew-worker/crew-verifier/crew-research + memories_v2 in ${disp}${staleSuffix}`, ...staleExtras };
 }
 
 function resetCodex(ctx) {
@@ -2656,6 +2685,9 @@ function inspectHarnessOptimizations(options = {}) {
       missing: Array.isArray(raw.missing) ? raw.missing : [],
       ...(raw.mode ? { mode: raw.mode } : {}),
       ...(raw.customConfigPreserved ? { customConfigPreserved: true } : {}),
+      ...(Array.isArray(raw.staleModels) && raw.staleModels.length > 0
+        ? { staleModels: raw.staleModels, warnings: raw.warnings || [] }
+        : {}),
     };
     harnesses[id] = entry;
     if (entry.detected) {
