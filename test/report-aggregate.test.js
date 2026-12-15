@@ -3173,16 +3173,23 @@ test('Executive report puts dashboard at top, adds 4-vector Executive Summary & 
     assert.equal(cliRes.ok, true);
     const data = cliRes.data;
 
-    // 1. Verify Readiness Index mathematically matches findings (2 crit + 3 high + 3 med => penalty 50+42+18=110 => round(100*exp(-110/95))=31)
-    const expectedScore = Math.round(100 * Math.exp(-(2 * 25 + 3 * 14 + 3 * 6) / 95));
+    // 1. Verify Readiness Index mathematically matches contextual-risk-v2 metrics (1 default-active sensitive Critical caps at 49 / Grade D)
+    const report = aggregateCrewReport({ boards: [b1, b2], executiveSummary: agentSummary });
+    const expectedMetrics = computeReadinessMetrics(
+      report.findings.map((f) => ({ ...f, ...(f.scoringContext ? { scoringContext: { ...f.scoringContext } } : {}) })),
+      report.coverage,
+      { applicationProfile: report.applicationProfile }
+    );
+    const expectedScore = expectedMetrics.readinessScore;
+    assert.equal(data.scoringModel, 'contextual-risk-v2');
     assert.equal(data.readinessScore, expectedScore);
-    assert.equal(data.riskGrade, 'F');
+    assert.equal(data.riskGrade, expectedMetrics.riskGrade);
+    assert.equal(data.riskGrade, 'D');
     assert.equal(data.waveSummary.totalWaves, 2);
     assert.equal(data.waveSummary.totalFindings, 8);
     assert.equal(data.executiveSummary.providedByAgent, true);
 
     // 2. Verify HQ archived report snapshot preserves real readinessScore and bucket counts (no longer stuck at 0)
-    const report = aggregateCrewReport({ boards: [b1, b2], executiveSummary: agentSummary });
     const archived = archiveCrewReport(report, { env, cwd: tmpDir, project: 'acme', forceNew: true });
     const loaded = loadArchivedReport(path.join(cfgDir, 'telemetry'), archived.report.reportId);
     assert.equal(loaded.readinessScore, expectedScore);
@@ -3696,4 +3703,94 @@ test('computeReadinessMetrics implements contextual-risk-v2 calculus, pattern cl
   const secArea = optInAreaOnly.buckets.find((b) => b.id === 'security');
   assert.notEqual(secArea.posture, 'Critical');
   assert.ok(secArea.readinessScore >= 85);
+
+  // 6. remediationRoi.projectedReadinessScore matches computeReadinessMetrics(remainingFindings) and lifts ceiling;
+  //    ensureVisualReportConsistent preserves applicationProfile.scaleFactor without clobbering scaled scores
+  const largeAppProfile = {
+    repoContextAvailable: true,
+    scaleTier: 'large',
+    scaleFactor: 2.0,
+    totalFiles: 400,
+    totalBytes: 2400000,
+    totalLines: 60000,
+    subsystemCount: 8,
+    scannedFiles: 100,
+    dataSensitivity: { level: 'regulated', signals: ['pii:ssn'], hasSensitiveData: true, trustBoundaryCount: 3, chainCount: 1 },
+    deploymentExposure: 'public_network',
+    exposureSignals: ['server:express'],
+  };
+  let roiBoard = '';
+  roiBoard = appendBoardPost(roiBoard, 'roi-sync', 1, 'coordinator', 'all', 'Roster: @tinfoil-audit @neckbeard-audit');
+  roiBoard = appendBoardPost(
+    roiBoard,
+    'roi-sync',
+    2,
+    'tinfoil-audit',
+    'coordinator',
+    'FINDING | severity=critical | bucket=security | likelihood=high | impact=critical | risk=breach | sensitivity=regulated | title=Unauthenticated SSN Export | location=src/api/ssn.js:12 | evidence=Streams raw SSN rows without auth | recommendation=Enforce auth guard'
+  );
+  roiBoard = appendBoardPost(
+    roiBoard,
+    'roi-sync',
+    3,
+    'neckbeard-audit',
+    'coordinator',
+    Array.from(
+      { length: 6 },
+      (_, idx) =>
+        `FINDING | severity=medium | bucket=scalability | likelihood=medium | impact=medium | risk=outage | title=Cache TTL Jitter Missing on Pool ${idx + 1} | location=src/cache/pool_${idx + 1}.js:20 | evidence=Fixed 60s TTL causes synchronized stampede | recommendation=Add 15% random TTL jitter`
+    ).join('\n')
+  );
+
+  const scaledReport = aggregateCrewReport({
+    boards: [roiBoard],
+    applicationProfile: largeAppProfile,
+  });
+  // Capped at 49 (Grade D) due to 1 regulated PII Critical even on a large 2.0x scaleFactor app
+  assert.equal(scaledReport.readinessScore, 49);
+  assert.equal(scaledReport.riskGrade, 'D');
+  assert.equal(scaledReport.gradeCeiling.applied, true);
+
+  // Fixing top-3 items (led by F-01 SSN Critical) immediately lifts the D ceiling and matches computeReadinessMetrics(remaining)
+  const topIds = new Set(scaledReport.riskSurface.remediationRoi.topFixes.map((tf) => tf.id));
+  assert.ok(topIds.has('F-01'), 'topFixes must include ceiling-triggering PII Critical');
+  const remaining = scaledReport.findings
+    .filter((f) => !topIds.has(f.id))
+    .map((f) => ({ ...f, scoringContext: { ...f.scoringContext } }));
+  const expectedProjected = computeReadinessMetrics(remaining, scaledReport.coverage, {
+    applicationProfile: largeAppProfile,
+  });
+  assert.equal(scaledReport.riskSurface.remediationRoi.projectedReadinessScore, expectedProjected.readinessScore);
+  assert.equal(scaledReport.riskSurface.remediationRoi.projectedRiskGrade, expectedProjected.riskGrade);
+  assert.ok(scaledReport.riskSurface.remediationRoi.projectedReadinessScore >= 85);
+
+  // Visual consistency helper preserves 2.0x scaleFactor on remaining medium findings without clobbering to 1.0x
+  const afterCritRemoved = aggregateCrewReport({
+    boards: [
+      appendBoardPost(
+        appendBoardPost('', 'roi-rem', 1, 'coordinator', 'all', 'Roster: @neckbeard-audit'),
+        'roi-rem',
+        2,
+        'neckbeard-audit',
+        'coordinator',
+        Array.from(
+          { length: 8 },
+          (_, idx) =>
+            `FINDING | severity=medium | bucket=scalability | likelihood=medium | impact=medium | risk=outage | title=Cache TTL Jitter Missing on Pool ${idx + 1} | location=src/cache/pool_${idx + 1}.js:20 | evidence=Fixed 60s TTL | recommendation=Add jitter`
+        ).join('\n')
+      ),
+    ],
+    applicationProfile: largeAppProfile,
+  });
+  const unscaledComparison = computeReadinessMetrics(
+    afterCritRemoved.findings.map((f) => ({ ...f, scoringContext: { ...f.scoringContext } })),
+    null,
+    { applicationProfile: { ...largeAppProfile, scaleFactor: 1.0 } }
+  );
+  assert.ok(
+    afterCritRemoved.readinessScore > unscaledComparison.readinessScore,
+    `expected 2.0x scaled score (${afterCritRemoved.readinessScore}) > 1.0x unscaled (${unscaledComparison.readinessScore})`
+  );
+  const visualValidated = ensureVisualReportConsistent(afterCritRemoved);
+  assert.equal(visualValidated.readinessScore, afterCritRemoved.readinessScore);
 });

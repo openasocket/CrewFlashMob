@@ -1249,16 +1249,46 @@ test('aggregateFunnelReport recomputes Readiness Index, severityCounts, buckets,
       stage3Boards: [s3PartialPath],
       cwd: tmp,
     });
-    const oneCritScore = Math.round(100 * Math.exp(-25 / 95));
+    // Under contextual-risk-v2: 2 criticals pre-quarantine would cap at <= 34 (Grade F);
+    // quarantining 1 false_positive leaves 1 confirmed default-active auth-bypass Critical -> capped at 49 (Grade D)
+    assert.equal(partial.scoringModel, 'contextual-risk-v2');
     assert.equal(partial.findings.length, 1);
     assert.equal(partial.severityCounts.total, 1);
     assert.equal(partial.severityCounts.critical, 1);
-    assert.equal(partial.readinessScore, oneCritScore);
-    assert.equal(partial.riskGrade, 'B');
+    assert.equal(partial.readinessScore, 49);
+    assert.equal(partial.riskGrade, 'D');
+    assert.equal(partial.gradeCeiling.applied, true);
     assert.equal(partial.buckets.find((b) => b.id === 'security').counts.total, 1);
     assert.equal(partial.waveSummary.totalWaves, 1);
     assert.equal(partial.waveSummary.waves[0].findingCount, 1);
     assert.equal(partial.executiveSummary.vectors.find((v) => v.id === 'security').findingCount, 1);
+
+    // Case 1b: Stage 3 marks the remaining Critical as `disputed` -> 0.45x attenuation & no hard grade ceiling!
+    const s3DisputedPath = path.join(tmp, 's3-disputed.md');
+    let s3Disputed = appendBoardPost('', 'sync-s3-disp', 1, 'coordinator', 'all', 'Roster: @adv-check-1');
+    s3Disputed = appendBoardPost(
+      s3Disputed,
+      'sync-s3-disp',
+      2,
+      'adv-check-1',
+      'coordinator',
+      [
+        'VERIFY_FINDING | id=V-1 | verdict=disputed | location=src/auth.js:1 | evidence=Upstream gateway enforces mTLS before handler',
+        'VERIFY_FINDING | id=V-2 | verdict=false_positive | location=src/query.js:1 | evidence=Parameterized placeholder ?',
+      ].join('\n')
+    );
+    fs.writeFileSync(s3DisputedPath, s3Disputed, 'utf8');
+
+    const disputedReport = aggregateFunnelReport({
+      name: 'sync',
+      stage2Boards: [s2Path],
+      stage3Boards: [s3DisputedPath],
+      cwd: tmp,
+    });
+    assert.equal(disputedReport.findings.length, 1);
+    assert.equal(disputedReport.findings[0].scoringContext.evidenceMultiplier, 0.45);
+    assert.equal(disputedReport.gradeCeiling.triggered, false);
+    assert.ok(disputedReport.readinessScore > partial.readinessScore, `expected disputed (${disputedReport.readinessScore}) > confirmed (${partial.readinessScore})`);
 
     // Case 2: ALL findings quarantined -> Readiness must rebound to 100/100 (Grade A) and 0 risk surface
     const s3AllFpPath = path.join(tmp, 's3-all-fp.md');
