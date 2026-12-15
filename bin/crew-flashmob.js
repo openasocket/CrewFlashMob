@@ -316,13 +316,14 @@ function formatFunnelPlanHuman(plan) {
     const cov = plan.coveragePlan || {};
     const s1 = plan.stage1 || {};
     const s2 = plan.stage2 || {};
+    const strategyTag = plan.routingStrategy ? `, strategy=${plan.routingStrategy}` : '';
     const lines = [
-      `CrewFlashMob Funnel Incremental PR Plan: ${plan.name} (base=${plan.baseRef}, host=${plan.host}, changedFiles=${scope.changedFileCount || 0})`,
-      `  Subsystems: mutated=${(scope.mutatedSubsystems || []).length} [${(scope.mutatedSubsystems || []).join(', ') || 'none'}], 1-hop neighbors=${(scope.neighborSubsystems || []).length} [${(scope.neighborSubsystems || []).join(', ') || 'none'}], skipped=${cs.skippedSubsystemCount || 0}/${cs.totalSubsystems || 0} (${cs.skippedSubsystemRatePct ?? 0}%)`,
-      `  Dossier Cache: ${cs.cacheHitCount || 0}/${cs.totalSubsystems || 0} treeHash hits (${cs.cacheHitRatePct || 0}%), ${cs.cacheMissCount || 0} mutated miss(es) (${Math.round((cs.missBytes || 0) / 1024)} KiB) | Affected Chains: ${scope.affectedChainCount || 0}`,
+      `CrewFlashMob Funnel Incremental PR Plan: ${plan.name} (base=${plan.baseRef}, host=${plan.host}, changedFiles=${scope.changedFileCount || 0}${strategyTag})`,
+      `  Subsystems: mutated=${(scope.mutatedSubsystems || []).length} [${(scope.mutatedSubsystems || []).join(', ') || 'none'}], 1-hop neighbors=${(scope.neighborSubsystems || []).length} [${(scope.neighborSubsystems || []).join(', ') || 'none'}], baselineSweep=${cs.baselineSweepShardCount || 0}, skipped=${cs.skippedSubsystemCount || 0}/${cs.totalSubsystems || 0} (${cs.skippedSubsystemRatePct ?? 0}%)`,
+      `  Dossier Cache: ${cs.cacheHitCount || 0}/${cs.totalSubsystems || 0} treeHash hits (${cs.cacheHitRatePct || 0}%), ${cs.cacheMissCount || 0} miss(es) (${Math.round((cs.missBytes || 0) / 1024)} KiB) | Affected Chains: ${scope.affectedChainCount || 0}`,
       `  Coverage Projection: ${cov.projectedByteCoveragePct ?? 100}% (${cov.cachedCoveredFiles || 0} cached + ${cov.freshReadFiles || 0} fresh / ${cov.totalRepoFiles || 0} files, fullRepoPreserved=${Boolean(cov.preservesFullRepoCoverage)})`,
-      `  Stage 1 (Mutated Readers): ${s1.totalSlices || 0} slice(s) across ${s1.waveCount || 0} wave(s)`,
-      `  Stage 2 (Scoped Specialists): ${s2.totalAgents || 0} specialist(s) across ${s2.waveCount || 0} wave(s) (impacted=${(scope.impactedSubsystems || []).length} subsystem(s))`,
+      `  Stage 1 (Diff-Neighborhood First + Cold Sweep): ${s1.totalSlices || 0} slice(s) across ${s1.waveCount || 0} wave(s)`,
+      `  Stage 2 (Specialists): ${s2.totalAgents || 0} specialist(s) across ${s2.waveCount || 0} wave(s) (impacted=${(scope.impactedSubsystems || []).length} subsystem(s))`,
     ];
     return lines.join('\n');
   }
