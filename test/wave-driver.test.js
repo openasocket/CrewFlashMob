@@ -824,6 +824,6 @@ test('5. operational polish: unseeded wave next returns dispatch_workers, wave -
     assert.equal(verifierCli.ok, true);
     const updatedBoardText = fs.readFileSync(path.join(tmpDir, scrubBoardRel), 'utf8');
     assert.equal(updatedBoardText.includes(dummySecretVal), false);
-    assert.ok(updatedBoardText.includes(`${tokKey}='dev-bypass-<redacted>'`));
+    assert.ok(updatedBoardText.includes(`${tokKey}='[REDACTED_SECRET]'`));
   });
 });

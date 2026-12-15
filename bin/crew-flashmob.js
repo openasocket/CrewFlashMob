@@ -550,6 +550,14 @@ function loadBoardFeed() {
   return boardFeedMod;
 }
 
+let boardRedactionMod = null;
+function loadBoardRedaction() {
+  if (!boardRedactionMod) {
+    boardRedactionMod = require('../lib/board-redaction');
+  }
+  return boardRedactionMod;
+}
+
 let contextPackMod = null;
 function loadContextPack() {
   if (!contextPackMod) {
@@ -1612,10 +1620,16 @@ function runCli(argv, io = {}) {
       assertNoAncestorSymlinks(planAbs, 'flashmob plan.json', resolvedCwd);
       assertNoAncestorSymlinks(boardAbs, 'flashmob board.md', resolvedCwd);
       fs.mkdirSync(fmAbsDir, { recursive: true, mode: 0o700 });
+      const { redactGovernancePlanPaths, redactBoardText } = loadBoardRedaction();
+      const diskPlan = redactGovernancePlanPaths(outputPlan, { cwd: resolvedCwd, env });
+      const diskBoardText =
+        typeof diskPlan.board === 'string'
+          ? redactBoardText(diskPlan.board, { cwd: resolvedCwd, env })
+          : outputPlan.board;
       withExclusiveLock(
         planAbs,
         () => {
-          writeAtomicNoFollow(planAbs, `${JSON.stringify(outputPlan, null, 2)}\n`, 'flashmob plan.json', 0o600, resolvedCwd);
+          writeAtomicNoFollow(planAbs, `${JSON.stringify(diskPlan, null, 2)}\n`, 'flashmob plan.json', 0o600, resolvedCwd);
         },
         { label: 'flashmob plan.json', stopDir: resolvedCwd }
       );
@@ -1625,7 +1639,7 @@ function runCli(argv, io = {}) {
         () => {
           const boardSt = assertNotSymlinkIfExists(boardAbs, 'flashmob board.md');
           if (!boardSt) {
-            writeAtomicNoFollow(boardAbs, outputPlan.board, 'flashmob board.md', 0o600, resolvedCwd);
+            writeAtomicNoFollow(boardAbs, diskBoardText, 'flashmob board.md', 0o600, resolvedCwd);
             boardSeeded = true;
           } else if (!boardSt.isFile()) {
             throw new FlashmobError('BadPath', `Invalid board file: must be a regular file (${boardAbs})`);
@@ -1892,6 +1906,10 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         seededText = appendBoardPost('', expectedSlug, 1, 'coordinator', 'all', 'Roster: @coordinator monitor');
       }
 
+      const { redactBoardText } = loadBoardRedaction();
+      const initWorkspaceRoot = resolveBoardWorkspaceRoot(resolvedBoard, hasExplicitCwd, resolvedCwd);
+      seededText = redactBoardText(seededText, { cwd: initWorkspaceRoot, env });
+
       const initResult = withExclusiveLock(
         resolvedBoard,
         () => {
@@ -2012,6 +2030,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           throw new Error(`Input exceeds ${MAX_STDIN_BYTES} byte limit`);
         }
       }
+      const { redactGovernanceText } = loadBoardRedaction();
+      const resolvedPostBoardPath = path.resolve(file);
+      const postWorkspaceRoot = resolveBoardWorkspaceRoot(
+        resolvedPostBoardPath,
+        false,
+        io.cwd ? path.resolve(io.cwd) : null
+      );
+      body = redactGovernanceText(body, { cwd: postWorkspaceRoot, env });
       // Validate stateless post fields before locking so invalid calls never create parent dirs or contend on .lock.
       validateBoardPostInput(flashmob, number, from, to, body);
 
@@ -2285,6 +2311,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'wave') {
     const waveHelpText = [
       'Usage:',
+      '  crew-flashmob wave init --file <board.md> (--plan <plan.json> | --flashmob <slug>) [--cwd <d>] [--json]',
       '  crew-flashmob wave ingest-output --file <board.md> --plan <plan.json> --from <handle> [--to <handle>] [--body <text> | stdin] [--cwd <d>] [--json]',
       '  crew-flashmob wave next --file <board.md> --plan <plan.json> [--max-rounds <n>] [--cwd <d>] [--json]',
     ].join('\n');
@@ -2292,11 +2319,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       return { ok: true, exitCode: 0, stdout: `${waveHelpText}\n` };
     }
     const sub = args.shift();
-    if ((sub === 'ingest-output' || sub === 'next') && args.includes('--help')) {
+    if ((sub === 'init' || sub === 'ingest-output' || sub === 'next') && args.includes('--help')) {
       return { ok: true, exitCode: 0, stdout: `${waveHelpText}\n` };
     }
-    if ((sub === 'ingest-output' || sub === 'next') && args.includes('-h')) {
+    if ((sub === 'init' || sub === 'ingest-output' || sub === 'next') && args.includes('-h')) {
       return { ok: true, exitCode: 0, stdout: `${waveHelpText}\n` };
+    }
+    if (sub === 'init') {
+      return runCli(['board', 'init', ...args], io);
     }
     const assertSafeWaveCliPath = (rawPath, label, resolvedCwd, enforceContainment) => {
       if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
