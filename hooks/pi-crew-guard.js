@@ -1,5 +1,5 @@
 'use strict';
-const path = require('node:path'), setOf = (s) => new Set(s.split(' '));
+const fs = require('node:fs'), path = require('node:path'), setOf = (s) => new Set(s.split(' '));
 const WRITE_TOOLS = setOf('write edit write_file edit_file create_file delete_file remove_file move_file rename_file patch apply_patch ast_edit multi_edit notebook_edit replace'), SHELL_TOOLS = setOf('bash shell sh exec run_command terminal command');
 const WRAPPERS = setOf('sudo env command nohup time xargs nice'), REMOTE_FETCH_BINS = setOf('curl wget irm iwr invoke-restmethod invoke-webrequest'), EXEC_SINK_BINS = setOf('sh bash zsh dash ash ksh iex invoke-expression eval source python python3 node perl ruby');
 const MUTATING_BINS = setOf('rm mv cp mkdir rmdir touch chmod chown chgrp ln unlink install truncate dd tee patch sponge'), MUTATING_GIT = setOf('commit push add rm mv reset checkout switch restore clean merge rebase cherry-pick revert stash tag apply am');
@@ -24,7 +24,9 @@ function parseSliceOwns(rawOwns) {
 function matchSeg(pat, str) {
   let pi = 0, si = 0, star = -1, mark = 0;
   while (si < str.length) {
-    if (pi < pat.length && (pat[pi] === '?' || pat[pi] === str[si])) { pi += 1; si += 1; } else if (pi < pat.length && pat[pi] === '*') { star = pi++; mark = si; } else if (star !== -1) { pi = star + 1; si = ++mark; } else return false;
+    if (pi < pat.length && (pat[pi] === '?' || pat[pi] === str[si])) { pi += 1; si += 1; }
+    else if (pi < pat.length && pat[pi] === '*') { star = pi++; mark = si; }
+    else if (star !== -1) { pi = star + 1; si = ++mark; } else return false;
   }
   while (pi < pat.length && pat[pi] === '*') pi += 1;
   return pi === pat.length;
@@ -32,17 +34,24 @@ function matchSeg(pat, str) {
 function matchPattern(pat, rel) {
   if (!pat.includes('*') && !pat.includes('?')) return rel === pat || rel.startsWith(`${pat}/`);
   const p = pat.split('/'), r = rel.split('/'), seen = new Uint8Array((p.length + 1) * (r.length + 1));
-  const walk = (i, j) => {
-    const k = i * (r.length + 1) + j;
-    if (seen[k]) return false;
-    if (i === p.length) return j === r.length;
-    return (p[i] === '**' ? (walk(i + 1, j) || (j < r.length && walk(i, j + 1))) : (j < r.length && matchSeg(p[i], r[j]) && walk(i + 1, j + 1))) || (seen[k] = 1, false);
-  };
+  const walk = (i, j) => { const k = i * (r.length + 1) + j; if (seen[k]) return false; if (i === p.length) return j === r.length; return (p[i] === '**' ? (walk(i + 1, j) || (j < r.length && walk(i, j + 1))) : (j < r.length && matchSeg(p[i], r[j]) && walk(i + 1, j + 1))) || (seen[k] = 1, false); };
   return walk(0, 0);
 }
+function checkPathEscape(targetPath, cwd) {
+  const raw = typeof targetPath === 'string' ? targetPath.trim() : '', posixRaw = raw.replace(/\\/g, '/');
+  if (!raw || raw.startsWith('~') || CTRL_RE.test(raw)) return 0;
+  const base = path.resolve(typeof cwd === 'string' && cwd ? cwd : process.cwd());
+  let baseReal = base;
+  try { if (fs.lstatSync(base).isSymbolicLink()) return 1; baseReal = fs.realpathSync(base); } catch (e) { if (!e || e.code !== 'ENOENT') return 1; }
+  const abs = path.resolve(base, posixRaw), rel = normalizeRelPath(targetPath, base);
+  if (rel) { let cur = base; for (const seg of rel.split('/')) { cur = path.join(cur, seg); try { if (fs.lstatSync(cur).isSymbolicLink()) return 1; } catch (e) { if (e && e.code === 'ENOENT') break; return 1; } } }
+  else { try { if (fs.lstatSync(abs).isSymbolicLink()) return 1; } catch (e) { if (!e || e.code !== 'ENOENT') return 1; } }
+  let anc = abs; while (!fs.existsSync(anc)) { const next = path.dirname(anc); if (next === anc) return 0; anc = next; }
+  try { const rr = path.relative(baseReal, path.join(fs.realpathSync(anc), path.relative(anc, abs))).replace(/\\/g, '/'); return rr && !rr.startsWith('../') && PROTECTED_REL_RE.test(rr) ? 2 : 0; } catch { return 1; }
+}
 function isPathAllowedByOwns(targetPath, owns, options) {
-  const rel = normalizeRelPath(targetPath, typeof options === 'string' ? options : options && options.cwd);
-  return Boolean(rel && !PROTECTED_REL_RE.test(rel) && (rel === '.crew/flashmob' || rel.startsWith('.crew/flashmob/') || parseSliceOwns(owns).some((pat) => matchPattern(pat, rel))));
+  const cwd = typeof options === 'string' ? options : options && options.cwd, rel = normalizeRelPath(targetPath, cwd);
+  return Boolean(rel && !checkPathEscape(targetPath, cwd) && !PROTECTED_REL_RE.test(rel) && (rel === '.crew/flashmob' || rel.startsWith('.crew/flashmob/') || parseSliceOwns(owns).some((pat) => matchPattern(pat, rel))));
 }
 function unwrapTokens(seg) {
   const clean = (t) => { const s = String(t || ''); let a = 0, b = s.length; while (a < b && '\'"(`'.includes(s[a])) a += 1; while (b > a && '\'");`'.includes(s[b - 1])) b -= 1; return path.posix.basename(s.slice(a, b)).toLowerCase(); }, toks = seg.trim().split(/\s+/).filter(Boolean);
@@ -113,19 +122,12 @@ function evaluatePiToolCall(toolNameOrEvent, input, options = {}) {
   if (WRITE_TOOLS.has(tool)) {
     if (readOnly) return deny(`Tool '${tool}' denied in read-only slice (CREW_SLICE_READONLY=1)`);
     const paths = extractPaths(args), rawOwns = opts.owns !== undefined ? opts.owns : env.CREW_SLICE_OWNS;
-    for (const p of paths) {
-      const rel = normalizeRelPath(p, cwd);
-      if ((rel && PROTECTED_REL_RE.test(rel)) || /(?:^|[\\/])(?:\.crew\.json|\.ai-audit)(?:$|[\\/])/i.test(p)) return deny(`Write to protected path '${p}' denied`);
-    }
+    for (const p of paths) { const rel = normalizeRelPath(p, cwd), esc = checkPathEscape(p, cwd); if (esc === 1) return deny(`Write through symlink '${p}' denied`); if (esc === 2 || (rel && PROTECTED_REL_RE.test(rel)) || /(?:^|[\\/])(?:\.crew\.json|\.ai-audit)(?:$|[\\/])/i.test(p)) return deny(`Write to protected path '${p}' denied`); }
     if (Array.isArray(rawOwns) ? rawOwns.length > 0 : (typeof rawOwns === 'string' && Boolean(rawOwns.trim()))) {
-      const owns = parseSliceOwns(rawOwns);
-      if (!paths.length) return deny(`Tool '${tool}' missing target path under CREW_SLICE_OWNS`);
+      const owns = parseSliceOwns(rawOwns); if (!paths.length) return deny(`Tool '${tool}' missing target path under CREW_SLICE_OWNS`);
       for (const p of paths) if (!isPathAllowedByOwns(p, owns, { cwd })) return deny(`Path '${p}' outside slice owns (${owns.join(', ')})`);
     }
-  } else if (SHELL_TOOLS.has(tool)) {
-    const reason = classifyShell(String(typeof args === 'string' ? args : args && (args.command ?? args.cmd ?? args.script ?? '')), readOnly);
-    if (reason) return deny(reason);
-  }
+  } else if (SHELL_TOOLS.has(tool)) { const reason = classifyShell(String(typeof args === 'string' ? args : args && (args.command ?? args.cmd ?? args.script ?? '')), readOnly); if (reason) return deny(reason); }
   return { allowed: true, block: false, reason: null };
 }
 function createCrewPiGuardExtension(defaultOptions = {}) {

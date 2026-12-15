@@ -797,7 +797,14 @@ function resolveGeminiReadonlyPolicyPath(env = process.env, options = {}) {
 
 function isGeminiDetected(geminiRoot, binPath, forceDetect) {
   if (binPath || forceDetect) return true;
-  if (!lstatExists(geminiRoot)) return false;
+  let rootSt;
+  try {
+    rootSt = fs.lstatSync(geminiRoot);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false;
+    throw err;
+  }
+  if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) return true;
   if (
     lstatExists(path.join(geminiRoot, 'extensions')) ||
     lstatExists(path.join(geminiRoot, 'settings.json')) ||
@@ -827,8 +834,15 @@ function inspectGemini(ctx) {
   const settingsFile = path.join(geminiRoot, 'settings.json');
   const stateFile = path.join(geminiRoot, OPT_STATE_SIDEFILE);
   const policiesDir = path.join(geminiRoot, 'policies');
+  const extensionsDir = path.join(geminiRoot, 'extensions');
   const baselineFile = path.join(policiesDir, 'crew-baseline.json');
   const verifierFile = path.join(policiesDir, 'crew-verifier-readonly.json');
+
+  assertNoAncestorSymlinks(extensionsDir, 'Gemini extensions dir', stopDir);
+  const extDirSt = assertNotSymlinkIfExists(extensionsDir, 'Gemini extensions dir');
+  if (extDirSt && !extDirSt.isDirectory()) {
+    throw new Error(`Invalid Gemini extensions dir: must be a directory (${extensionsDir})`);
+  }
 
   assertNoAncestorSymlinks(policiesDir, 'Gemini policies dir', stopDir);
   const polDirSt = assertNotSymlinkIfExists(policiesDir, 'Gemini policies dir');
@@ -1277,7 +1291,8 @@ function resolveCopilotHookScriptPaths(copilotRoot, home, stopDir) {
       if (dispSt && dispSt.isFile() && telemSt && telemSt.isFile()) {
         return { dispatcherPath: disp, telemetryPath: telem };
       }
-    } catch {
+    } catch (err) {
+      if (isSymlinkError(err)) throw err;
       continue;
     }
   }
@@ -1869,8 +1884,8 @@ function discoverGrokInstalledPrimaryPersonaSkills(grokRoot, home, stopDir) {
               found.set(personaId, skillDir);
               break;
             }
-          } catch {
-            // Skip invalid/symlinked plugin dir
+          } catch (err) {
+            if (isSymlinkError(err)) throw err;
           }
         }
       }
@@ -1904,8 +1919,8 @@ function discoverGrokInstalledPrimaryPersonaSkills(grokRoot, home, stopDir) {
           }
         }
       }
-    } catch {
-      // Ignore unreadable/symlinked fallback cache
+    } catch (err) {
+      if (isSymlinkError(err)) throw err;
     }
   }
 
@@ -1983,8 +1998,23 @@ function inspectGrok(ctx) {
 
   const primarySkills = discoverGrokInstalledPrimaryPersonaSkills(grokRoot, ctx.home, stopDir);
   const skillsRoot = path.join(grokRoot, 'skills');
+  assertNoAncestorSymlinks(skillsRoot, 'Grok skills dir', stopDir);
+  const skillsRootSt = assertNotSymlinkIfExists(skillsRoot, 'Grok skills dir');
+  if (skillsRootSt && !skillsRootSt.isDirectory()) {
+    throw new Error(`Invalid Grok skills dir: must be a directory (${skillsRoot})`);
+  }
+  if (skillsRootSt) {
+    readOptionalJsonObjectSafe(
+      path.join(skillsRoot, MANAGED_SKILLS_MANIFEST_FILE),
+      'Grok managed skills manifest',
+      stopDir
+    );
+  }
   for (const slug of primarySkills.keys()) {
-    if (!lstatExists(path.join(skillsRoot, slug, 'SKILL.md'))) {
+    const mirroredMd = path.join(skillsRoot, slug, 'SKILL.md');
+    assertNoAncestorSymlinks(mirroredMd, `Grok mirrored ${slug} SKILL.md`, stopDir);
+    const mdSt = assertNotSymlinkIfExists(mirroredMd, `Grok mirrored ${slug} SKILL.md`);
+    if (!mdSt || !mdSt.isFile()) {
       if (!missing.includes('persona-commands')) missing.push('persona-commands');
       break;
     }
@@ -2119,6 +2149,10 @@ function resetGrok(ctx) {
   let hasManifest = false;
   if (lstatExists(info.skillsRoot)) {
     assertNoAncestorSymlinks(info.skillsRoot, 'Grok skills dir', info.stopDir);
+    const skSt = assertNotSymlinkIfExists(info.skillsRoot, 'Grok skills dir');
+    if (skSt && !skSt.isDirectory()) {
+      throw new Error(`Invalid Grok skills dir: must be a directory (${info.skillsRoot})`);
+    }
     const prevManifest = readOptionalJsonObjectSafe(manifestFile, 'Grok managed skills manifest', info.stopDir);
     if (prevManifest.exists && prevManifest.data.managedBy === MANAGED_BY) {
       hasManifest = true;
@@ -2406,10 +2440,17 @@ function resetClaude(ctx) {
 // ---------------------------------------------------------------------------
 
 function inspectAntigravity(ctx) {
-  const agyPluginsRoot = path.join(ctx.home, '.gemini', 'config', 'plugins');
+  const agyConfigDir = path.join(ctx.home, '.gemini', 'config');
+  const agyPluginsRoot = path.join(agyConfigDir, 'plugins');
   const stopDir = resolveStopDir(agyPluginsRoot, ctx.home);
   const binPath = findBinaryOnPath('agy', ctx.env, ctx.home);
-  const hasDir = lstatExists(agyPluginsRoot);
+  let hasConfigSymlink = false;
+  try {
+    hasConfigSymlink = fs.lstatSync(agyConfigDir).isSymbolicLink();
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') throw err;
+  }
+  const hasDir = hasConfigSymlink || lstatExists(agyPluginsRoot);
   const detected = Boolean(binPath || hasDir || ctx.forceDetect);
   if (!detected) {
     return { id: 'antigravity', harness: HARNESS_LABELS.antigravity, detected: false, optimized: false, highValue: true, missing: [], agyPluginsRoot, stopDir };

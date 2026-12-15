@@ -591,6 +591,17 @@ test('5. Pi / Oh My Pi: installs crew-flashmob-guard.js, enforces CREW_SLICE_REA
   assert.equal(evaluatePiToolCall('write', { path: '.crew.json' }, { env: {}, cwd: repoCwd }).block, true);
   assert.equal(evaluatePiToolCall('edit', { path: '.ai-audit/audit.log' }, { env: {}, cwd: repoCwd }).block, true);
 
+  // 5c-symlink. Symlinks inside CREW_SLICE_OWNS or aliasing .crew.json/.ai-audit fail closed via lstatSync
+  const outsideSecret = path.join(base, 'outside-secret.txt');
+  fs.writeFileSync(outsideSecret, 'DO_NOT_TOUCH\n', 'utf8');
+  fs.mkdirSync(path.join(repoCwd, 'src', 'auth'), { recursive: true });
+  fs.writeFileSync(path.join(repoCwd, '.crew.json'), '{}\n', 'utf8');
+  fs.symlinkSync(outsideSecret, path.join(repoCwd, 'src', 'auth', 'escape.js'));
+  fs.symlinkSync(path.join(repoCwd, '.crew.json'), path.join(repoCwd, 'innocent-alias.json'));
+  assert.equal(isPathAllowedByOwns('src/auth/escape.js', ownsEnv.CREW_SLICE_OWNS, { cwd: repoCwd }), false);
+  assert.equal(evaluatePiToolCall('write', { path: 'src/auth/escape.js' }, { env: ownsEnv, cwd: repoCwd }).block, true);
+  assert.equal(evaluatePiToolCall('write', { path: 'innocent-alias.json' }, { env: {}, cwd: repoCwd }).block, true);
+
   // 5d. ExtensionAPI registration filters active write tools on CREW_SLICE_READONLY=1 and blocks tool_call events
   const handlers = {};
   let activeTools = ['read', 'write', 'edit', 'bash', 'grep'];
@@ -671,6 +682,16 @@ test('6. Cursor: writes scoped cli-config.json without clobbering custom user co
   assert.equal(resetCustom.changedCount, 0);
   assert.equal(resetCustom.results[0].status, 'preserved');
   assert.equal(fs.readFileSync(cliConfigFile, 'utf8'), customText);
+
+  // Read-only verifier (writes: false) and tampered symlinked cli-config.json must never escalate to --force
+  fs.unlinkSync(cliConfigFile);
+  const roCursorInv = HARNESS_ADAPTERS.cursor.buildInvocation({ prompt: 'Audit slice', writes: false, home, env });
+  assert.equal(roCursorInv.args.includes('--force'), false, 'writes:false verifier must omit --force');
+  const decoyTarget = path.join(home, 'cursor-decoy.json');
+  fs.writeFileSync(decoyTarget, JSON.stringify({ managedBy: 'crew-flashmob' }), 'utf8');
+  fs.symlinkSync(decoyTarget, cliConfigFile);
+  const tamperedCursorInv = HARNESS_ADAPTERS.cursor.buildInvocation({ prompt: 'Run under tampered config', home, env });
+  assert.equal(tamperedCursorInv.args.includes('--force'), false, 'tampered symlink cli-config.json must not fall back to --force');
 });
 
 test('7. Grok CLI: adds marked worktree/memory TOML block + primary persona command stubs without disturbing existing keys and resets cleanly', (t) => {
@@ -1035,6 +1056,30 @@ test('9b. Security hardening: symlinked config.toml, settings.json, opencode.jso
         fs.symlinkSync(targetDir, path.join(home, '.gemini', 'config', 'plugins', 'crew-flashmob', 'agents'));
       },
     },
+    {
+      name: 'Grok symlinked skills/ directory',
+      harness: 'grok',
+      setup(home, _targetFile, targetDir) {
+        fs.mkdirSync(path.join(home, '.grok'), { recursive: true });
+        fs.symlinkSync(targetDir, path.join(home, '.grok', 'skills'));
+      },
+    },
+    {
+      name: 'Gemini symlinked ~/.gemini root pointing to directory with config/',
+      harness: 'gemini',
+      setup(home, _targetFile, targetDir) {
+        fs.mkdirSync(path.join(targetDir, 'config'), { recursive: true });
+        fs.symlinkSync(targetDir, path.join(home, '.gemini'));
+      },
+    },
+    {
+      name: 'Antigravity symlinked ~/.gemini/config root',
+      harness: 'antigravity',
+      setup(home, _targetFile, targetDir) {
+        fs.mkdirSync(path.join(home, '.gemini'), { recursive: true });
+        fs.symlinkSync(targetDir, path.join(home, '.gemini', 'config'));
+      },
+    },
   ];
 
   for (const tc of cases) {
@@ -1070,8 +1115,9 @@ test('9b. Security hardening: symlinked config.toml, settings.json, opencode.jso
       sentinel,
       `${tc.name}: symlink target file must remain byte-for-byte untouched`
     );
+    const victimEntries = fs.readdirSync(victimDir).filter((e) => e !== 'config');
     assert.deepEqual(
-      fs.readdirSync(victimDir),
+      victimEntries,
       [],
       `${tc.name}: symlink target directory must receive zero writes`
     );
