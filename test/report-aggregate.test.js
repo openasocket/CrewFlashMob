@@ -3534,3 +3534,166 @@ test('FINDING parsing supports optional activation= and sensitivity= fields, det
   assert.equal(baseCluster.activation, 'default');
   assert.equal(baseCluster.sensitivity, 'sensitive');
 });
+
+test('computeReadinessMetrics implements contextual-risk-v2 calculus, pattern clustering, scale normalization, and real-risk grade ceilings', () => {
+  // 1. 15 low-consequence Mediums (both distinct and repeated pattern) score >= 75 in their bucket and stay Moderate posture
+  const distinct15 = Array.from({ length: 15 }, (_, i) => ({
+    id: `F-${String(i + 1).padStart(2, '0')}`,
+    title: `Minor internal hygiene issue ${i + 1}`,
+    severity: 'medium',
+    bucket: 'scalability',
+    impact: 'low',
+    likelihood: 'medium',
+    orgRisk: 'outage',
+    location: `src/module_${i + 1}.js:10`,
+  }));
+  const res15 = computeReadinessMetrics(distinct15);
+  assert.equal(res15.scoringModel, 'contextual-risk-v2');
+  const scaleBucket = res15.buckets.find((b) => b.id === 'scalability');
+  assert.ok(scaleBucket.readinessScore >= 75, `expected >= 75, got ${scaleBucket.readinessScore}`);
+  assert.equal(scaleBucket.posture, 'Moderate');
+  assert.ok(distinct15.every((f) => typeof f.contextualPenalty === 'number' && f.scoringContext && f.scoringContext.effectivePenalty === f.contextualPenalty));
+
+  const repeated15 = Array.from({ length: 15 }, (_, i) => ({
+    id: `F-${String(i + 1).padStart(2, '0')}`,
+    title: `Missing explicit aria-label on icon button in Btn${i + 1}.tsx`,
+    severity: 'medium',
+    bucket: 'usability',
+    impact: 'medium',
+    likelihood: 'medium',
+    orgRisk: 'churn',
+    location: `src/components/Btn${i + 1}.tsx:22`,
+  }));
+  const resRep = computeReadinessMetrics(repeated15);
+  const uxBucket = resRep.buckets.find((b) => b.id === 'usability');
+  assert.ok(uxBucket.readinessScore >= 75, `expected >= 75, got ${uxBucket.readinessScore}`);
+  assert.equal(repeated15[0].scoringContext.patternMultiplier, 1.0);
+  assert.equal(repeated15[1].scoringContext.patternMultiplier, 0.25);
+
+  // 2. 3/6 opt_in findings drop totalPenalty by > 35%
+  const buildSix = (halfOptIn) =>
+    Array.from({ length: 6 }, (_, i) => ({
+      id: `F-0${i + 1}`,
+      title: `Endpoint validation gap on handler_${i + 1}`,
+      severity: 'medium',
+      bucket: 'security',
+      impact: 'medium',
+      likelihood: 'medium',
+      orgRisk: 'breach',
+      activation: halfOptIn && i >= 3 ? 'opt_in' : 'default',
+      location: `src/handlers/h_${i + 1}.js:15`,
+    }));
+  const sixAllDefault = computeReadinessMetrics(buildSix(false));
+  const sixHalfOptIn = computeReadinessMetrics(buildSix(true));
+  const penaltyDropPct = ((sixAllDefault.totalPenalty - sixHalfOptIn.totalPenalty) / sixAllDefault.totalPenalty) * 100;
+  assert.ok(penaltyDropPct > 35, `expected > 35% drop, got ${penaltyDropPct.toFixed(2)}%`);
+  assert.ok(sixHalfOptIn.readinessScore > sixAllDefault.readinessScore);
+
+  // 3. Stage 3 false_positive excluded (0.00 penalty); disputed attenuated (0.45x) and never triggers ceiling
+  const fpAndDisputed = computeReadinessMetrics([
+    {
+      id: 'F-01',
+      title: 'False Positive SQLi on Parameterized Query',
+      severity: 'critical',
+      bucket: 'security',
+      impact: 'critical',
+      likelihood: 'high',
+      orgRisk: 'breach',
+      location: 'src/db.js:12',
+      adversarialVerification: { verdict: 'false_positive' },
+    },
+    {
+      id: 'F-02',
+      title: 'Disputed PII Exposure Behind Internal Proxy',
+      severity: 'critical',
+      bucket: 'security',
+      impact: 'critical',
+      likelihood: 'high',
+      orgRisk: 'breach',
+      location: 'src/proxy.js:44',
+      adversarialVerification: { verdict: 'disputed' },
+    },
+  ]);
+  assert.equal(fpAndDisputed.severityCounts.total, 1);
+  assert.equal(fpAndDisputed.gradeCeiling.triggered, false);
+  assert.ok(fpAndDisputed.readinessScore >= 80);
+
+  // 4. Real-risk ceilings: 1 default-active PII Critical -> <= 49 (D); 2 -> <= 34 (F); 1 sensitive High -> <= 74 (C)
+  const onePiiCrit = computeReadinessMetrics([
+    {
+      id: 'F-01',
+      title: 'Unauthenticated Customer SSN Export',
+      severity: 'critical',
+      bucket: 'security',
+      impact: 'critical',
+      likelihood: 'high',
+      orgRisk: 'breach',
+      location: 'src/export.js:10',
+      adversarialVerification: { verdict: 'confirmed' },
+    },
+  ]);
+  assert.equal(onePiiCrit.riskGrade, 'D');
+  assert.ok(onePiiCrit.readinessScore <= 49);
+  assert.equal(onePiiCrit.gradeCeiling.applied, true);
+  assert.match(onePiiCrit.gradeCeilingReason, /Capped at 49\/100 \(Grade D\)/);
+
+  const twoPiiCrits = computeReadinessMetrics([
+    {
+      id: 'F-01',
+      title: 'Unauthenticated Customer SSN Export',
+      severity: 'critical',
+      bucket: 'security',
+      impact: 'critical',
+      likelihood: 'high',
+      orgRisk: 'breach',
+      location: 'src/export.js:10',
+    },
+    {
+      id: 'F-02',
+      title: 'Stripe Card Number Logged Unredacted',
+      severity: 'critical',
+      bucket: 'security',
+      impact: 'critical',
+      likelihood: 'high',
+      orgRisk: 'compliance',
+      location: 'src/billing.js:33',
+    },
+  ]);
+  assert.equal(twoPiiCrits.riskGrade, 'F');
+  assert.ok(twoPiiCrits.readinessScore <= 34);
+
+  const oneSensHigh = computeReadinessMetrics([
+    {
+      id: 'F-01',
+      title: 'JWT Session Token Missing Expiration Check',
+      severity: 'high',
+      bucket: 'security',
+      impact: 'high',
+      likelihood: 'high',
+      orgRisk: 'breach',
+      location: 'src/auth/jwt.js:55',
+    },
+  ]);
+  assert.equal(oneSensHigh.riskGrade, 'C');
+  assert.ok(oneSensHigh.readinessScore <= 74);
+
+  // 5. Area with only opt_in Critical is NOT stamped Critical posture
+  const optInAreaOnly = computeReadinessMetrics([
+    {
+      id: 'F-01',
+      title: 'Experimental Opt-In Debug Dump',
+      severity: 'critical',
+      bucket: 'security',
+      impact: 'critical',
+      likelihood: 'high',
+      orgRisk: 'breach',
+      activation: 'opt_in',
+      sensitivity: 'regulated',
+      location: 'src/experimental/dump.js:4',
+    },
+  ]);
+  assert.equal(optInAreaOnly.gradeCeiling.triggered, false);
+  const secArea = optInAreaOnly.buckets.find((b) => b.id === 'security');
+  assert.notEqual(secArea.posture, 'Critical');
+  assert.ok(secArea.readinessScore >= 85);
+});
