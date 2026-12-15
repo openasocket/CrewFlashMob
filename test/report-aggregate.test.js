@@ -3927,14 +3927,35 @@ test('Baseline comparison renders diverging 2D Gaussian risk-surface-delta.svg (
     }
   }
 
-  // Verify HTML & Markdown embed the delta visual and volume summary
+  // Verify HTML & Markdown place delta visual AT THE TOP (before Executive Summary & all long item tables)
+  // and place the long Baseline Regression Delta item tables strictly AFTER all visuals and summary analysis
   const html = renderExecutiveHtmlReport(report, { theme: 'light' });
   assert.ok(html.includes('aria-label="Executive Risk Surface Delta Diverging Topographic Map"'));
   assert.ok(!html.includes('<script>XSS</script>'));
+  const htmlScorecardIdx = html.indexOf('dashboard-top');
+  const htmlDeltaChartIdx = html.indexOf('delta-top');
+  const htmlExecIdx = html.indexOf('exec-summary');
+  const htmlLastVisualIdx = html.indexOf('aria-label="Crew Persona Source Attribution');
+  const htmlDeltaTableIdx = html.indexOf('<h2>Baseline Regression Delta</h2>');
+  const htmlFindingsIdx = html.indexOf('<h2>Security &amp; Compliance');
+  assert.ok(htmlScorecardIdx > 0 && htmlDeltaChartIdx > htmlScorecardIdx, 'delta chart must appear right after top scorecard');
+  assert.ok(htmlDeltaChartIdx < htmlExecIdx, 'delta visual must appear at the top before Executive Summary');
+  assert.ok(htmlLastVisualIdx > htmlExecIdx && htmlDeltaTableIdx > htmlLastVisualIdx, 'Baseline Regression Delta item tables must appear after all visuals and summary analysis');
+  assert.ok(htmlFindingsIdx > htmlDeltaTableIdx, 'Findings by Bucket tables must follow Baseline Regression Delta tables');
 
   const md = renderExecutiveMarkdownReport(report, { assetsRelDir: './charts' });
   assert.ok(md.includes('![Executive Risk Surface Delta — Reduced vs. New Exposure](./charts/risk-surface-delta.svg)'));
   assert.ok(md.includes('Risk Surface Volume Delta (ΔV)'));
+  const mdDashIdx = md.indexOf('## Executive Risk Dashboard');
+  const mdDeltaImgIdx = md.indexOf('![Executive Risk Surface Delta — Reduced vs. New Exposure]');
+  const mdExecIdx = md.indexOf('## Executive Summary');
+  const mdVizIdx = md.indexOf('## Detailed Risk Visualizations');
+  const mdBucketSumIdx = md.indexOf('## Executive Bucket Summary');
+  const mdDeltaSecIdx = md.indexOf('## Baseline Regression Delta');
+  const mdFindingsIdx = md.indexOf('## Findings by Bucket');
+  assert.ok(mdDashIdx > 0 && mdDeltaImgIdx > mdDashIdx && mdDeltaImgIdx < mdExecIdx, 'Markdown delta visual must appear at top under Executive Risk Dashboard');
+  assert.ok(mdDeltaSecIdx > mdVizIdx && mdDeltaSecIdx > mdBucketSumIdx, 'Markdown Baseline Regression Delta long item tables must appear after all visuals and summary tables');
+  assert.ok(mdFindingsIdx > mdDeltaSecIdx, 'Markdown Findings by Bucket must appear after Baseline Regression Delta');
 
   // Verify capAggregateReport keeps CLI JSON strictly <= 8 KiB while preserving compact riskSurfaceDelta stats
   const capped = capAggregateReport(report, MAX_REPORT_OUTPUT_BYTES);

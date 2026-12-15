@@ -1167,7 +1167,14 @@ test('6. checker-review regressions: read-only queries, allowlist env, sqlite3 p
     }
 
     // 6f. Full sqlite3 CLI backend parity (fresh init, NULLs, filters, summary, recommend, export, schema_version mismatch rollback)
-    if (hasSqlite3Cli()) {
+    let hasNodeSqlite = false;
+    try {
+      require('node:sqlite');
+      hasNodeSqlite = true;
+    } catch {
+      hasNodeSqlite = false;
+    }
+    if (hasSqlite3Cli() && hasNodeSqlite) {
       const cliDb = path.join(tmpDir, 'full-cli-parity.sqlite');
       const nodeDb = path.join(tmpDir, 'full-node-parity.sqlite');
       const parityBatch = [
