@@ -4,6 +4,7 @@ node_modules/
 .crew/flashmob/
 .crew/graph.json
 .crew/graph.cache.json
+.crew/graph-cache.json
 .crew/scenario-04-rotation.json
 .local/
 rustygraphify-out/

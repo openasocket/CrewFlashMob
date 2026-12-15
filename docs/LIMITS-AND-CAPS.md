@@ -25,7 +25,8 @@ Always import or mirror these canonical constants rather than inventing new ad-h
 
 | Surface | Canonical Constant | Value | Canonical File |
 | --- | --- | ---: | --- |
-| All CLI `--json` stdout payloads | `MAX_*_OUTPUT_BYTES` / `MAX_CLI_JSON_BYTES` / `MAX_RESOURCE_LIMITS_CLI_BYTES` | **8,192 B (8 KiB)** | `lib/report-aggregate.js`, `lib/wave-driver.js`, `lib/claim-ledger.js`, `lib/evidence-bundle.js`, `lib/turn-cap-control.js`, `lib/resource-limits.js`, `lib/hq-telemetry.js`, `lib/wave-telemetry.js`, `lib/policy-router.js`, `lib/pre-review-gate.js`, `lib/semantic-overlap.js`, `lib/slice-audit.js`, `lib/board-audit.js`, `lib/board-feed.js`, `lib/context-pack.js` |
+| All CLI `--json` stdout payloads | `MAX_*_OUTPUT_BYTES` / `MAX_CLI_JSON_BYTES` / `MAX_RESOURCE_LIMITS_CLI_BYTES` / `MAX_LESSONS_OUTPUT_BYTES` | **8,192 B (8 KiB)** | `lib/report-aggregate.js`, `lib/wave-driver.js`, `lib/claim-ledger.js`, `lib/evidence-bundle.js`, `lib/turn-cap-control.js`, `lib/resource-limits.js`, `lib/hq-telemetry.js`, `lib/wave-telemetry.js`, `lib/lessons-store.js`, `lib/policy-router.js`, `lib/pre-review-gate.js`, `lib/semantic-overlap.js`, `lib/slice-audit.js`, `lib/board-audit.js`, `lib/board-feed.js`, `lib/context-pack.js` |
+| Closed-loop lessons brief directive | `MAX_LESSONS_DIRECTIVE_BYTES` | **512 B** (`0 B` when empty) | `lib/lessons-store.js` |
 | `wave next` verdict envelope | `MAX_WAVE_NEXT_OUTPUT_BYTES` | **2,048 B (2 KiB)** | `lib/wave-driver.js` |
 | `wave ingest-output` receipt | `MAX_WAVE_INGEST_OUTPUT_BYTES` | **1,024 B (1 KiB)** | `lib/wave-driver.js` |
 | `board feed` default page | `DEFAULT_FEED_MAX_BYTES` | **4,096 B (4 KiB)** | `lib/board-feed.js` |
@@ -39,8 +40,8 @@ Always import or mirror these canonical constants rather than inventing new ad-h
 | Small config / lock / pointer JSON | `MAX_CONFIG_FILE_BYTES` / `MAX_STATE_FILE_BYTES` / `MAX_RESOURCE_CONFIG_BYTES` | **16 KiB** (`MAX_LOCK_BYTES = 4 KiB`) | `lib/turn-cap-control.js`, `lib/auto-update.js`, `lib/resource-limits.js`, `lib/fs-safe.js` |
 | Tail output inspection (telemetry & canary) | `MAX_TELEMETRY_OUTPUT_TAIL_BYTES` / `MAX_CANARY_OUTPUT_INSPECT_BYTES` | **32 KiB** | `lib/agent-runner.js` (canary MUST mirror telemetry tail) |
 | Single board post body | `MAX_POST_BODY_BYTES` | **64 KiB** (ceiling `256 KiB`) | `lib/wave-driver.js` |
-| Flashmob `board.md` & `claims.md` | `MAX_BOARD_FILE_BYTES` / `MAX_BOARD_TEXT_BYTES` / `MAX_CLAIMS_FILE_BYTES` | **4 MiB** | `lib/board-audit.js`, `lib/turn-cap-control.js`, `lib/hq-telemetry.js`, `lib/claim-ledger.js` (`claims.md` MUST mirror `board.md`) |
-| Finding / Claim count ceiling | `MAX_TOTAL_FINDINGS` / `MAX_CLAIMS_COUNT` | **1,000** | `lib/report-aggregate.js`, `lib/claim-ledger.js` (`claims` count MUST mirror `MAX_TOTAL_FINDINGS`) |
+| Flashmob `board.md`, `claims.md` & `lessons.jsonl` | `MAX_BOARD_FILE_BYTES` / `MAX_BOARD_TEXT_BYTES` / `MAX_CLAIMS_FILE_BYTES` / `MAX_LESSONS_FILE_BYTES` | **4 MiB** (`MAX_LESSON_LINE_BYTES = 4 KiB`) | `lib/board-audit.js`, `lib/turn-cap-control.js`, `lib/hq-telemetry.js`, `lib/claim-ledger.js`, `lib/lessons-store.js` (`claims.md` & `lessons.jsonl` MUST mirror `board.md`) |
+| Finding / Claim / Lesson count ceiling | `MAX_TOTAL_FINDINGS` / `MAX_CLAIMS_COUNT` / `MAX_LESSONS_COUNT` | **1,000** | `lib/report-aggregate.js`, `lib/claim-ledger.js`, `lib/lessons-store.js` (`claims` & `lessons` counts MUST mirror `MAX_TOTAL_FINDINGS`) |
 | Audit `plan.json`, baselines, transcripts, single-file reads | `MAX_PLAN_FILE_BYTES` / `MAX_BASELINE_BYTES` / `MAX_TRANSCRIPT_READ_BYTES` / `DEFAULT_MAX_SINGLE_FILE_READ_BYTES` | **8 MiB** | `lib/turn-cap-control.js`, `lib/report-aggregate.js`, `lib/hq-telemetry.js`, `lib/audit-coverage.js` |
 | Git diffs, wins JSONL, model runs | `MAX_GIT_DIFF_BYTES` / `MAX_WINS_FILE_BYTES` / `MAX_RUNS_JSON_BYTES` | **16 MiB** | `lib/pre-review-gate.js`, `lib/slice-audit.js`, `lib/hq-telemetry.js`, `lib/model-profiles.js` |
 | Code graphs, single export inputs, loopback HTTP ZIP export | `MAX_GRAPH_BYTES` / `MAX_SOURCE_FILE_BYTES` / `MAX_HTTP_EXPORT_BYTES` | **64 MiB** | `lib/funnel-audit.js`, `lib/evidence-bundle.js`, `lib/hq-server.js` |
@@ -75,8 +76,8 @@ Portable config: `$CREW_CONFIG_DIR/resource-limits.json` (`schema: "crew.resourc
 - **Per-agent build/runtime budgets** (sized for `concurrentBuilds = ceil(maxConcurrentAgents / 2)` overlapping builds to avoid CPU thrashing and LLVM/rustc OOM):
   - Rust/Cargo: `CARGO_BUILD_JOBS` (`~1.5 GiB/job` balanced), `RAYON_NUM_THREADS`, `RUST_TEST_THREADS` (plus `cargoSoloBuildJobs` for single-build usage).
   - Node/JS/TS: `UV_THREADPOOL_SIZE` (4–16), `JEST_WORKERS`, `VITEST_MAX_THREADS`, `nodeMaxOldSpaceMb` (opt-in `NODE_OPTIONS` only; never injected into `agent-runner.js` child env).
-  - Go / C++ / Python / JVM / .NET / Bazel: `GOMAXPROCS`, `GOMEMLIMIT`, `CMAKE_BUILD_PARALLEL_LEVEL`, `CTEST_PARALLEL_LEVEL`, `OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS` / `MKL_NUM_THREADS` (capped `<= 4` per agent), `PYTEST_XDIST_WORKERS`, Gradle/Maven workers, .NET MSBuild CPU count, Bazel local CPU resources.
-- **Runtime overrides:** `CREW_RESOURCE_PROFILE`, `CREW_MAX_AGENTS`, `CREW_CARGO_BUILD_JOBS`, and `CREW_RESOURCE_LIMITS=0` (disable). User-supplied env vars are never overwritten.
+  - Go / C++ / Python / JVM / .NET / Bazel / `crew-graph`: `GOMAXPROCS`, `GOMEMLIMIT`, `CMAKE_BUILD_PARALLEL_LEVEL`, `CTEST_PARALLEL_LEVEL`, `OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS` / `MKL_NUM_THREADS` (capped `<= 4` per agent), `PYTEST_XDIST_WORKERS`, Gradle/Maven workers, .NET MSBuild CPU count, Bazel local CPU resources, and `CREW_GRAPH_JOBS` (`toolchains.graph.crewGraphJobs` per concurrent worker / `crewGraphSoloJobs` for solo coordinator builds, passed via `--jobs <n>`).
+- **Runtime overrides:** `CREW_RESOURCE_PROFILE`, `CREW_MAX_AGENTS`, `CREW_CARGO_BUILD_JOBS`, `CREW_GRAPH_JOBS`, and `CREW_RESOURCE_LIMITS=0` (disable). User-supplied env vars are never overwritten.
 
 ---
 

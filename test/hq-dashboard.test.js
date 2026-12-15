@@ -834,6 +834,8 @@ test('report-visuals, hq-reports, and hq-dashboard surface Application Profile, 
     const snap = collectCrewHqSnapshot({ env, home: tmpRoot, cwd: repoDir, telemetryDir: telDir });
     const dashHtml = renderCrewHqDashboardHtml(snap, { theme: 'dark' });
     assert.ok(dashHtml.includes('id="report-profile-box"'));
+    assert.ok(dashHtml.includes('renderClientRiskSurfaceDeltaSvg'));
+    assert.ok(dashHtml.includes('Risk Surface Delta — Reduced vs. New Exposure'));
     assert.ok(dashHtml.includes('contextual-risk-v2'));
     assert.ok(dashHtml.includes('pii:ssn'));
     assert.ok(!dashHtml.includes(tmpRoot));

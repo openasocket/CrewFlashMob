@@ -1129,11 +1129,20 @@ test('docs/LIMITS-AND-CAPS.md + AGENTS.md enforce two-axis cap discipline and pr
     MAX_RESOURCE_CONFIG_BYTES,
     MAX_RESOURCE_LIMITS_CLI_BYTES,
   } = require('../lib/resource-limits');
+  const {
+    MAX_LESSONS_OUTPUT_BYTES,
+    MAX_LESSONS_DIRECTIVE_BYTES,
+    MAX_LESSONS_FILE_BYTES,
+    MAX_LESSON_LINE_BYTES,
+    MAX_LESSONS_COUNT,
+  } = require('../lib/lessons-store');
 
   // Axis A: CLI JSON stdout ceilings stay strictly at 8 KiB
   assert.equal(MAX_CLAIMS_CLI_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(MAX_EXPORT_CLI_JSON_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(MAX_RESOURCE_LIMITS_CLI_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_LESSONS_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_LESSONS_DIRECTIVE_BYTES, 512);
   assert.equal(MAX_INDEX_INLINE_PREVIEW_BYTES, 256 * 1024);
 
   // Axis B: Disk/export/ledger/turn caps mirror canonical CrewFlashMob constants (no silent shrink regressions)
@@ -1142,7 +1151,13 @@ test('docs/LIMITS-AND-CAPS.md + AGENTS.md enforce two-axis cap discipline and pr
     MAX_CLAIMS_FILE_BYTES >= 4 * 1024 * 1024 && MAX_CLAIMS_FILE_BYTES >= WAVE_BOARD_BYTES,
     `MAX_CLAIMS_FILE_BYTES (${MAX_CLAIMS_FILE_BYTES}) must mirror 4 MiB canonical board ceiling`
   );
+  assert.ok(
+    MAX_LESSONS_FILE_BYTES >= 4 * 1024 * 1024 && MAX_LESSONS_FILE_BYTES >= WAVE_BOARD_BYTES,
+    `MAX_LESSONS_FILE_BYTES (${MAX_LESSONS_FILE_BYTES}) must mirror 4 MiB canonical board ceiling`
+  );
+  assert.equal(MAX_LESSON_LINE_BYTES, 4096);
   assert.ok(MAX_CLAIMS_COUNT >= 1000, 'MAX_CLAIMS_COUNT must mirror MAX_TOTAL_FINDINGS (1000)');
+  assert.ok(MAX_LESSONS_COUNT >= 1000, 'MAX_LESSONS_COUNT must mirror MAX_TOTAL_FINDINGS (1000)');
   assert.ok(MAX_SOURCE_FILE_BYTES >= 64 * 1024 * 1024, 'MAX_SOURCE_FILE_BYTES must mirror funnel-audit 64 MiB cap');
   assert.ok(DEFAULT_MAX_EXPORT_BYTES >= 256 * 1024 * 1024, 'DEFAULT_MAX_EXPORT_BYTES must stay >= 256 MiB');
   assert.ok(CEILING_MAX_EXPORT_BYTES >= 512 * 1024 * 1024, 'CEILING_MAX_EXPORT_BYTES must stay >= 512 MiB');

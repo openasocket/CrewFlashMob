@@ -116,20 +116,6 @@ test('full multi-wave CLI lifecycle chains plan --semantic-check -> verify-diff 
     assert.equal(diffPayload.ok, true);
     assert.equal(diffPayload.violations.length, 0);
 
-    // 4. Workers & verifier post to board, then audit all 3 landing gates
-    const initialPosts = (planPayload.board.match(/<!-- post \d+ /g) || []).length;
-    let nextNum = initialPosts + 1;
-    const post = (from, to, body) => {
-      const r = runCli([
-        'board', 'post', '--file', boardFile, '--flashmob', 'wave-lifecycle',
-        '--number', String(nextNum++), '--from', from, '--to', to, '--body', body,
-      ], { cwd: tmpDir });
-      assert.equal(r.status, 0, `board post from ${from} failed: ${r.stderr}`);
-    };
-    post('auth-slice', 'coordinator', 'Updated src/auth/token.js; tests pass.');
-    post('billing-slice', 'coordinator', 'Updated src/billing/invoice.js; tests pass.');
-    post('neckbeard-reviewer', 'coordinator', 'Verified auth-slice and billing-slice: PASS.');
-
     const fakeHome = path.join(tmpDir, '.isolated-home');
     fs.mkdirSync(fakeHome, { recursive: true });
     const isolatedEnv = {
@@ -139,6 +125,21 @@ test('full multi-wave CLI lifecycle chains plan --semantic-check -> verify-diff 
       XDG_CONFIG_HOME: path.join(fakeHome, '.config'),
       CREW_CONFIG_DIR: path.join(fakeHome, '.config', 'crew'),
     };
+
+    // 4. Workers & verifier post to board, then audit all 3 landing gates
+    const initialPosts = (planPayload.board.match(/<!-- post \d+ /g) || []).length;
+    let nextNum = initialPosts + 1;
+    const post = (from, to, body) => {
+      const r = runCli([
+        'board', 'post', '--file', boardFile, '--flashmob', 'wave-lifecycle',
+        '--number', String(nextNum++), '--from', from, '--to', to, '--body', body,
+      ], { cwd: tmpDir, env: isolatedEnv });
+      assert.equal(r.status, 0, `board post from ${from} failed: ${r.stderr}`);
+    };
+    post('auth-slice', 'coordinator', 'Updated src/auth/token.js; tests pass.');
+    post('billing-slice', 'coordinator', 'Updated src/billing/invoice.js; tests pass.');
+    post('neckbeard-reviewer', 'coordinator', 'Verified auth-slice and billing-slice: PASS.');
+
     const auditRes = runCli(['board', 'audit', '--file', boardFile, '--plan', planFile, '--cwd', tmpDir, '--no-record', '--json'], { cwd: tmpDir, env: isolatedEnv });
     assert.equal(auditRes.status, 0, `board audit failed: ${auditRes.stderr}`);
     const auditPayload = JSON.parse(auditRes.stdout);
@@ -147,8 +148,12 @@ test('full multi-wave CLI lifecycle chains plan --semantic-check -> verify-diff 
     assert.equal(auditPayload.gates.verified1to4, true);
     assert.equal(auditPayload.gates.idempotentBoard, true);
 
-    // 5. Record wave telemetry -> summary -> recommend
+    // 5. Verify board post auto-recorded both verifier PASS events, then test manual telemetry record -> summary -> recommend
     const dbPath = path.join(tmpDir, '.local', 'wave-telemetry.sqlite');
+    const autoSumRes = runCli(['telemetry', 'summary', '--db', dbPath, '--flashmob', 'wave-lifecycle', '--cwd', tmpDir, '--json'], { cwd: tmpDir, env: isolatedEnv });
+    assert.equal(autoSumRes.status, 0, `auto telemetry summary failed: ${autoSumRes.stderr}`);
+    assert.equal(JSON.parse(autoSumRes.stdout).global.eventCount, 2, 'board post PASS must auto-record both slice verdicts');
+
     const events = [
       {
         flashmobSlug: 'wave-lifecycle',
@@ -185,14 +190,15 @@ test('full multi-wave CLI lifecycle chains plan --semantic-check -> verify-diff 
     ];
     const recRes = runCli(['telemetry', 'record', '--db', dbPath, '--cwd', tmpDir, '--json'], {
       cwd: tmpDir,
+      env: isolatedEnv,
       input: JSON.stringify(events),
     });
     assert.equal(recRes.status, 0, `telemetry record failed: ${recRes.stderr}`);
 
-    const sumRes = runCli(['telemetry', 'summary', '--db', dbPath, '--flashmob', 'wave-lifecycle', '--cwd', tmpDir, '--json'], { cwd: tmpDir });
+    const sumRes = runCli(['telemetry', 'summary', '--db', dbPath, '--flashmob', 'wave-lifecycle', '--cwd', tmpDir, '--json'], { cwd: tmpDir, env: isolatedEnv });
     assert.equal(sumRes.status, 0, `telemetry summary failed: ${sumRes.stderr}`);
     const sumPayload = JSON.parse(sumRes.stdout);
-    assert.equal(sumPayload.global.eventCount, 2);
+    assert.equal(sumPayload.global.eventCount, 4);
 
     const recoRes = runCli(['telemetry', 'recommend', '--db', dbPath, '--flashmob', 'wave-lifecycle', '--cwd', tmpDir, '--json'], { cwd: tmpDir });
     assert.equal(recoRes.status, 0, `telemetry recommend failed: ${recoRes.stderr}`);

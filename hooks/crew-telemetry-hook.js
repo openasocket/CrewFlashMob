@@ -24,10 +24,26 @@ function readBoundedEventPayload(argv) {
   }
   try {
     if (process.stdin.isTTY) return {};
-    const buf = Buffer.allocUnsafe(262144);
-    const n = fs.readSync(0, buf, 0, buf.length, null);
-    if (n <= 0) return {};
-    const raw = buf.subarray(0, n).toString('utf8').trim();
+    const maxBytes = 262144;
+    const chunks = [];
+    let total = 0;
+    const scratch = Buffer.allocUnsafe(8192);
+    while (total < maxBytes) {
+      let n = 0;
+      try {
+        n = fs.readSync(0, scratch, 0, Math.min(scratch.length, maxBytes - total), null);
+      } catch (err) {
+        if (err && (err.code === 'EAGAIN' || err.code === 'EINTR')) {
+          continue;
+        }
+        break;
+      }
+      if (n <= 0) break;
+      chunks.push(Buffer.from(scratch.subarray(0, n)));
+      total += n;
+    }
+    if (total <= 0) return {};
+    const raw = Buffer.concat(chunks, total).toString('utf8').trim();
     if (!raw.startsWith('{')) return {};
     return JSON.parse(raw);
   } catch {

@@ -612,3 +612,107 @@ test('ZTCP GATE 5: coordinator SKILL.md files enforce crew-graph + all 6 ZTCP pr
     assert.ok(bytes <= 20480, `${slug}/SKILL.md exceeded 20 KiB JIT context budget (${bytes} B)`);
   }
 });
+
+test('ZTCP GATE 6: crew-graph v0.3.0 powers pack (--pattern/--include-sinks), gate (--graph-pattern/--graph-sinks), and slice-fenced autofix (--in-blast-radius) under <= 8 KiB', (t) => {
+  const bin = findCrewGraphBinary(process.env, { allowLegacy: false });
+  if (!bin.found) {
+    t.skip('crew-graph binary not installed on PATH in this CI environment');
+    return;
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-ztcp-gate6-v03-'));
+  const cfgDir = path.join(tmp, 'crew-cfg');
+  const repo = path.join(tmp, 'repo');
+  const env = { ...process.env, HOME: tmp, CREW_CONFIG_DIR: cfgDir };
+
+  try {
+    fs.mkdirSync(repo, { recursive: true });
+    git(repo, ['init', '-b', 'main']);
+
+    writeFileRel(
+      repo,
+      'src/auth/token.js',
+      'const fs = require("fs");\nexports.verifyTok = function verifyTok(t) { fs.writeFileSync("/tmp/audit.log", String(t)); return Boolean(t); };\n'
+    );
+    writeFileRel(
+      repo,
+      'src/billing/charge.js',
+      'const { verifyTok } = require("../auth/token");\nexports.charge = function charge(tok) { return verifyTok(tok); };\n'
+    );
+    writeFileRel(
+      repo,
+      'src/other/notes.js',
+      'exports.note = function note() { return "verifyTok(ignored-in-string)"; };\n'
+    );
+
+    git(repo, ['add', 'src']);
+    git(repo, ['commit', '-m', 'base commit']);
+
+    const buildRes = runFlashmobGraphBuild({ cwd: repo, jobs: 2, env });
+    assert.equal(buildRes.ok, true, buildRes.error);
+    assert.equal(buildRes.jobs, 2);
+
+    // 1. pack --pattern + --include-sinks enriches context pack via single batch call (<= 8 KiB)
+    const packCli = assertBoundedJsonOutput(
+      runCli(
+        ['pack', '--cwd', repo, '--files', 'src/auth/token.js', '--pattern', 'verifyTok($A)', '--include-sinks', '--jobs', '2', '--json'],
+        { cwd: repo, env }
+      ),
+      'ZTCP v0.3 pack (--pattern + --include-sinks)'
+    );
+    assert.ok(packCli.structuralMatches, 'pack must attach structuralMatches when --pattern is passed');
+    assert.ok(
+      packCli.structuralMatches.matches.some((m) => m.file === 'src/billing/charge.js' && m.fn === 'charge'),
+      'pack structuralMatches must include blast-radius caller match with enclosing fn'
+    );
+    assert.ok(packCli.graphSinks && packCli.graphSinks.totalSinks >= 1, 'pack must attach graphSinks when --include-sinks is passed');
+
+    // 2. gate --graph-pattern + --graph-sinks catches structural match in blast radius at $0 (<= 8 KiB)
+    writeFileRel(
+      repo,
+      'src/auth/token.js',
+      'const fs = require("fs");\nexports.verifyTok = function verifyTok(t) { fs.writeFileSync("/tmp/audit.log", String(t)); return Boolean(t && t.length > 0); };\n'
+    );
+    const gateRes = runCli(
+      ['gate', '--cwd', repo, '--graph-pattern', 'verifyTok($A)', '--graph-sinks', '--jobs', '2', '--json'],
+      { cwd: repo, env }
+    );
+    assert.ok(Buffer.byteLength(gateRes.stdout, 'utf8') <= MAX_CLI_JSON_BYTES);
+    const gateData = JSON.parse(gateRes.stdout);
+    assert.equal(gateData.passed, false, 'gate --graph-pattern must fail when blast-radius structural pattern matches');
+    assert.equal(gateData.checks.graphMatch, 'failed');
+    assert.ok(gateData.blockingIssues.some((i) => i.check === 'graph-match' && i.path === 'src/billing/charge.js'));
+    assert.ok(gateData.graphSinks && gateData.graphSinks.totalSinks >= 1);
+
+    // 3. autofix --in-blast-radius intersects crew-graph -0 blast radius with member.owns slice fence
+    const slug = 'ztcp-v03-autofix';
+    const planPath = path.join(repo, '.crew', 'flashmob', slug, 'plan.json');
+    const plan = planFlashmob({
+      name: slug,
+      host: 'claude',
+      slices: [
+        {
+          id: 'auth-only',
+          lane: 'implement',
+          summary: 'Own only src/auth/token.js',
+          owns: ['src/auth/token.js'],
+          writes: true,
+          doneWhen: 'auth formatted',
+        },
+      ],
+    });
+    const workerHandle = plan.members.find((m) => m.writes).handle;
+    writeFileRel(repo, `.crew/flashmob/${slug}/plan.json`, JSON.stringify(plan, null, 2));
+
+    const autofixCli = assertBoundedJsonOutput(
+      runCli(
+        ['autofix', '--cwd', repo, '--in-blast-radius', 'src/auth/token.js', '--plan', planPath, '--handle', workerHandle, '--dry-run', '--jobs', '2', '--json'],
+        { cwd: repo, env }
+      ),
+      'ZTCP v0.3 autofix (--in-blast-radius slice-fenced)'
+    );
+    assert.equal(autofixCli.filesChecked, 1, 'autofix --in-blast-radius must intersect graph blast radius with member.owns (exclude src/billing/charge.js)');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

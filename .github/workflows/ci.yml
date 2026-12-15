@@ -40,6 +40,9 @@ jobs:
       - name: Enforce pipeline-priority lead & agent ordering gate
         run: npm run test:agent-ordering
 
+      - name: Enforce continuous learning loop, auto-telemetry & lessons gate
+        run: npm run test:learning-loop
+
   test:
     name: Test (Node ${{ matrix.node-version }})
     needs: lazy-plugin-gate
@@ -68,6 +71,9 @@ jobs:
 
       - name: Run pipeline-priority lead & agent ordering gate
         run: npm run test:agent-ordering
+
+      - name: Run continuous learning loop, auto-telemetry & lessons gate
+        run: npm run test:learning-loop
 
       - name: Run full test suite
         run: npm test

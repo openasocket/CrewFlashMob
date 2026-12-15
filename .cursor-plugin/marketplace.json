@@ -1,10 +1,10 @@
 {
   "name": "crew-flashmob",
-  "version": "0.8.12",
+  "version": "0.8.13",
   "plugins": [
     {
       "name": "crew-flashmob",
-      "version": "0.8.12",
+      "version": "0.8.13",
       "source": "./",
       "description": "Standalone Crew Flashmob coordinator skills and deterministic planner CLI."
     }

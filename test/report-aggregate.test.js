@@ -22,6 +22,8 @@ const {
   AUDIT_COVERAGE_FLOOR_INSTRUCTION,
   PROVISIONAL_POSTURE_TAG,
   evaluateRiskSurfaceGrid,
+  evaluateRiskSurfaceDeltaGrid,
+  buildBaselineRiskSurfaceDelta,
   extractVerifiableAgentWins,
   formatWinsJsonl,
   loadGraphBlastIndex,
@@ -43,6 +45,7 @@ const {
 } = require('../lib/report-aggregate');
 const {
   ensureVisualReportConsistent,
+  renderRiskSurfaceDeltaSvg,
   renderExecutiveSvgBundle,
   renderExecutiveMarkdownReport,
   renderExecutiveHtmlReport,
@@ -3793,4 +3796,161 @@ test('computeReadinessMetrics implements contextual-risk-v2 calculus, pattern cl
   );
   const visualValidated = ensureVisualReportConsistent(afterCritRemoved);
   assert.equal(visualValidated.readinessScore, afterCritRemoved.readinessScore);
+});
+
+test('Baseline comparison renders diverging 2D Gaussian risk-surface-delta.svg (reduced basins vs new peaks, XML/XSS safe, <= 8 KiB JSON cap)', () => {
+  const baselineFindings = [
+    {
+      baselineId: 'BASE-001',
+      title: 'SQL Injection in Login Query',
+      severity: 'critical',
+      bucket: 'security',
+      orgRisk: 'breach',
+      likelihood: 'high',
+      impact: 'critical',
+      location: 'src/auth/login.js:42',
+    },
+    {
+      baselineId: 'BASE-002',
+      title: 'Unbounded Connection Pool Exhaustion',
+      severity: 'high',
+      bucket: 'scalability',
+      orgRisk: 'outage',
+      likelihood: 'high',
+      impact: 'high',
+      location: 'src/db/pool.js:18',
+    },
+    {
+      baselineId: 'BASE-003',
+      title: 'Missing GDPR Audit Log Retention',
+      severity: 'medium',
+      bucket: 'security',
+      orgRisk: 'compliance',
+      likelihood: 'medium',
+      impact: 'medium',
+      location: 'src/audit/log.js:90',
+    },
+    {
+      baselineId: 'BASE-004',
+      title: 'Legacy Unverified Cache Race',
+      severity: 'high',
+      bucket: 'scalability',
+      orgRisk: 'outage',
+      likelihood: 'medium',
+      impact: 'high',
+      location: 'src/cache/race.js:12',
+    },
+  ];
+
+  // Run 2: BASE-001 & BASE-002 verified FIXED; BASE-003 PERSISTING; BASE-004 NOT RECHECKED (must NOT count as reduced!);
+  // PLUS a NEW high-severity trust/XSS finding introduced in Run 2!
+  let run2Board = appendBoardPost('', 'delta-visual-run2', 1, 'coordinator', 'all', 'Roster: @tinfoil-audit @hipster-audit @baseline-verifier');
+  run2Board = appendBoardPost(
+    run2Board,
+    'delta-visual-run2',
+    2,
+    'baseline-verifier',
+    'coordinator',
+    [
+      'BASELINE_CHECK | id=BASE-001 | status=fixed | location=src/auth/login.js:42 | evidence=Parameterized query verified in src/auth/login.js:42-55',
+      'BASELINE_CHECK | id=BASE-002 | status=fixed | location=src/db/pool.js:18 | evidence=Bounded max=20 pool cap verified in src/db/pool.js:18-30',
+      'BASELINE_CHECK | id=BASE-003 | status=persisting | location=src/audit/log.js:90 | evidence=Retention policy still missing',
+    ].join('\n')
+  );
+  run2Board = appendBoardPost(
+    run2Board,
+    'delta-visual-run2',
+    3,
+    'tinfoil-audit',
+    'coordinator',
+    'FINDING | severity=medium | bucket=security | risk=compliance | title=Missing GDPR Audit Log Retention | location=src/audit/log.js:90 | evidence=Retention config absent | recommendation=Add 90d policy'
+  );
+  run2Board = appendBoardPost(
+    run2Board,
+    'delta-visual-run2',
+    4,
+    'hipster-audit',
+    'coordinator',
+    'FINDING | severity=high | bucket=usability | likelihood=high | impact=high | risk=trust | title=Stored <script>XSS</script> in Profile Bio | location=src/ui/bio.tsx:24 | evidence=Unescaped innerHTML render | recommendation=Use textContent'
+  );
+
+  const report = aggregateCrewReport({
+    boards: [run2Board],
+    baseline: baselineFindings,
+    title: 'Run-2 Delta Comparison <script>x</script>',
+  });
+
+  assert.ok(report.baselineDelta && report.baselineDelta.available === true);
+  const rsd = report.baselineDelta.riskSurfaceDelta;
+  assert.ok(rsd, 'baselineDelta must include riskSurfaceDelta calculus');
+  assert.equal(report.baselineDelta.counts.fixed, 2);
+  assert.equal(report.baselineDelta.counts.newFindings, 1);
+  assert.equal(report.baselineDelta.counts.persisting, 1);
+  assert.equal(report.baselineDelta.counts.notRechecked, 1);
+  assert.ok(rsd.reducedVolume > 0, 'fixed findings must produce positive reducedVolume');
+  assert.ok(rsd.newVolume > 0, 'new findings must produce positive newVolume');
+  assert.ok(rsd.unverifiedVolume > 0, 'notRechecked finding must be accounted in unverifiedVolume, never reducedVolume');
+  assert.ok(rsd.netVolumeDelta < 0, 'fixing Critical+High while adding 1 High should yield net negative risk delta');
+  assert.ok(rsd.maxReducedZ > 0 && rsd.maxNewZ > 0, 'diverging grid must have both reduced basin and new peak elevations');
+
+  // Verify grid separation: negGrid > 0 near fixed breach/outage; posGrid > 0 near new trust peak; notRechecked deltaMass === 0
+  const nrPt = rsd.points.find((p) => p.status === 'notRechecked');
+  assert.ok(nrPt && nrPt.deltaMass === 0, 'notRechecked point must have strictly 0 deltaMass');
+  const grid = evaluateRiskSurfaceDeltaGrid(rsd.points);
+  assert.ok(grid.maxNegZ > 0 && grid.maxPosZ > 0);
+
+  // Verify 8-SVG bundle (light + dark), zero inline style="", zero external URLs, XSS-escaped, valid XML
+  for (const theme of ['light', 'dark']) {
+    const svgs = renderExecutiveSvgBundle(report, theme);
+    assert.ok(Object.prototype.hasOwnProperty.call(svgs, 'risk-surface-delta.svg'));
+    assert.equal(Object.keys(svgs).length, 8);
+    const deltaSvg = svgs['risk-surface-delta.svg'];
+    assert.ok(deltaSvg.startsWith('<svg '));
+    assert.ok(deltaSvg.endsWith('</svg>'));
+    assert.ok(!deltaSvg.includes('style="'), 'SVG must not use inline style=""');
+    assert.ok(!deltaSvg.includes('<script>'), 'SVG must escape XSS payloads');
+    const withoutXmlns = deltaSvg.replace('http://www.w3.org/2000/svg', '');
+    assert.ok(!withoutXmlns.includes('http://') && !withoutXmlns.includes('https://'));
+    assert.ok(deltaSvg.includes('Executive Risk Surface Delta'));
+    assert.ok(deltaSvg.includes('REDUCED (−ΔZ)'));
+    assert.ok(deltaSvg.includes('NEW PEAK (+ΔZ)'));
+    assert.ok(deltaSvg.includes('<polygon '), 'new findings must render distinct diamond silhouettes');
+    assert.ok(deltaSvg.includes('Unverified: 1 (excluded from −V)'));
+
+    // Validate strict XML well-formedness via python3 ElementTree when available
+    const pyCheck = spawnSync('python3', ['-c', 'import sys, xml.etree.ElementTree as ET; ET.fromstring(sys.stdin.read())'], {
+      input: deltaSvg,
+      encoding: 'utf8',
+    });
+    if (pyCheck.status !== null) {
+      assert.equal(pyCheck.status, 0, `risk-surface-delta.svg (${theme}) failed XML parse: ${pyCheck.stderr}`);
+    }
+  }
+
+  // Verify HTML & Markdown embed the delta visual and volume summary
+  const html = renderExecutiveHtmlReport(report, { theme: 'light' });
+  assert.ok(html.includes('aria-label="Executive Risk Surface Delta Diverging Topographic Map"'));
+  assert.ok(!html.includes('<script>XSS</script>'));
+
+  const md = renderExecutiveMarkdownReport(report, { assetsRelDir: './charts' });
+  assert.ok(md.includes('![Executive Risk Surface Delta — Reduced vs. New Exposure](./charts/risk-surface-delta.svg)'));
+  assert.ok(md.includes('Risk Surface Volume Delta (ΔV)'));
+
+  // Verify capAggregateReport keeps CLI JSON strictly <= 8 KiB while preserving compact riskSurfaceDelta stats
+  const capped = capAggregateReport(report, MAX_REPORT_OUTPUT_BYTES);
+  assert.ok(Buffer.byteLength(JSON.stringify(capped), 'utf8') <= MAX_REPORT_OUTPUT_BYTES);
+  assert.ok(capped.baselineDelta.riskSurfaceDelta);
+  assert.equal(capped.baselineDelta.riskSurfaceDelta.reducedVolume, rsd.reducedVolume);
+  assert.equal(capped.baselineDelta.riskSurfaceDelta.newVolume, rsd.newVolume);
+
+  // Zero-delta case renders clean unchanged banner without NaN
+  const zeroSvg = renderRiskSurfaceDeltaSvg({
+    baselineDelta: { available: true, counts: { persisting: 0, fixed: 0, newFindings: 0, notRechecked: 0 }, persisting: [], fixed: [], newFindings: [], notRechecked: [] },
+  });
+  assert.ok(zeroSvg.includes('Zero Surface Delta — Risk Topology Unchanged'));
+  assert.equal(zeroSvg.includes('NaN'), false);
+
+  // buildBaselineRiskSurfaceDelta standalone check
+  const standalone = buildBaselineRiskSurfaceDelta({ fixed: baselineFindings.slice(0, 1), newFindings: [], persisting: [], notRechecked: [] });
+  assert.ok(standalone.reducedVolume > 0 && standalone.newVolume === 0 && standalone.netDeltaPercent === -100);
 });

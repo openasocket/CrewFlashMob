@@ -140,6 +140,14 @@ function loadRemediationPlaybook() {
   return remediationPlaybookMod;
 }
 
+let lessonsStoreMod = null;
+function loadLessonsStore() {
+  if (!lessonsStoreMod) {
+    lessonsStoreMod = require('../lib/lessons-store');
+  }
+  return lessonsStoreMod;
+}
+
 let userStyleMod = null;
 function loadUserStyle() {
   if (!userStyleMod) {
@@ -178,6 +186,14 @@ function loadClaimLedger() {
     claimLedgerMod = require('../lib/claim-ledger');
   }
   return claimLedgerMod;
+}
+
+let masteryDebriefMod = null;
+function loadMasteryDebrief() {
+  if (!masteryDebriefMod) {
+    masteryDebriefMod = require('../lib/mastery-debrief');
+  }
+  return masteryDebriefMod;
 }
 
 let evidenceBundleMod = null;
@@ -223,6 +239,9 @@ function formatResourceLimitsHuman(res) {
     `  Go / C++      : GOMAXPROCS=${tc.go && tc.go.goMaxProcs} · GOMEMLIMIT=${tc.go && tc.go.goMemLimit} · CMAKE_BUILD_PARALLEL_LEVEL=${tc.cpp && tc.cpp.cmakeBuildParallelLevel} · make -j${tc.cpp && tc.cpp.makeJobs}`,
     `  Python / JVM  : OMP/BLAS/MKL=${tc.python && tc.python.ompNumThreads} · PYTEST_XDIST_WORKERS=${tc.python && tc.python.pytestXdistWorkers} · GRADLE=${tc.jvm && tc.jvm.gradleMaxWorkers} · MAVEN=${tc.jvm && tc.jvm.mavenThreads}`,
     `  .NET / Bazel  : DOTNET_MAX_CPU=${tc.dotnet && tc.dotnet.maxCpuCount} · BAZEL_LOCAL_CPUS=${tc.bazel && tc.bazel.localCpuResources}`,
+    ...(tc.graph
+      ? [`  Graph (cg)    : CREW_GRAPH_JOBS=${tc.graph.crewGraphJobs} (solo=${tc.graph.crewGraphSoloJobs})`]
+      : []),
   ];
   return lines.join('\n');
 }
@@ -1259,14 +1278,16 @@ function formatUsage() {
     '                               Lock-safe SHA-256 deduplicated worker/verifier output append (<= 1 KiB)',
     '  wave next --file <p> --plan <p> [--max-rounds <n>] [--cwd <d>] [--json]',
     '                               Deterministic sub-5ms wave state machine & next coordinator action (<= 2 KiB)',
-    '  pack [--files <p1,p2>] [--plan <p> --slice <h>] [--graph <p>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
-    '                               Pre-baked 1-hop graph callers/callees, exported signatures, and matching tests (<= 8 KiB stdout, <= 16 KiB --out)',
-    '  gate [--handle <h>] [--plan <p>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--cwd <d>] [--json]',
-    '                               Mechanical pre-review gate: ownership, LOC/file budget, O(N) sink scan, <=1KiB condensed test failure (<= 8 KiB)',
+    '  pack [--files <p1,p2>] [--plan <p> --slice <h>] [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
+    '                               Pre-baked 1-hop graph callers/callees, exported signatures, optional structural matches/sinks, and matching tests (<= 8 KiB stdout, <= 16 KiB --out)',
+    '  gate [--handle <h>] [--plan <p>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--graph-pattern <expr>] [--graph-sinks] [--jobs <n>] [--cwd <d>] [--json]',
+    '                               Mechanical pre-review gate: ownership, LOC/file budget, O(N) sink scan, optional graph pattern/sinks, <=1KiB condensed test failure (<= 8 KiB)',
     '  route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--cwd <d>] [--json]',
     '                               Deterministic <10ms $0 topology router: graph blast radius + trust boundaries + SQLite model_runs (<= 8 KiB)',
-    '  autofix [--files <p1,p2>] [--plan <p> --handle <h>] [--dry-run] [--check-manifests] [--enclave] [--cwd <d>] [--json]',
+    '  autofix [--files <p1,p2>] [--in-blast-radius <file>] [--plan <p> --handle <h>] [--dry-run] [--check-manifests] [--enclave] [--cwd <d>] [--json]',
     '                               Slice-bounded deterministic local formatter & Crew manifest lockstep check (<= 8 KiB)',
+    '  graph <status|build|refresh|claim|match|paths|batch> [--jobs <n>] [--paths-only|-0] [--cwd <d>] [--json]',
+    '                               Hardware-budgeted crew-graph coordinator: parallel build, structural match, composable -0 paths, and JSONL batch (<= 8 KiB)',
     '  telemetry record [--db <p>] [--cwd <d>] [--json]',
     '                               Record wave event or array (<= 256 KiB JSON on stdin) into SQLite',
     '  telemetry summary [--db <p>] [--flashmob <slug>] [--persona <id>] [--limit <n>] [--cwd <d>] [--json]',
@@ -1275,6 +1296,10 @@ function formatUsage() {
     '                               Recommend slice sizing and cross-family reviewer pairing (<= 8 KiB)',
     '  telemetry export --out <p> [--db <p>] [--flashmob <slug>] [--persona <id>] [--format json|ndjson] [--cwd <d>] [--json]',
     '                               Atomically export full telemetry dataset to --out',
+    '  telemetry backfill [--dir <d>] [--boards <p1,p2>] [--db <p>] [--harness <id>] [--model <id>] [--no-wins] [--no-lessons] [--cwd <d>] [--json]',
+    '                               $0 backfill: scan .crew/flashmob/** boards into wave-telemetry SQLite, model_runs, wins.jsonl, and .crew/lessons.jsonl (<= 8 KiB)',
+    '  lessons <record|list|backfill|inject> [--scope repo|global|both|all] [--category <c>] [--persona <id>] [--severity high|medium|low] [--title <t>] [--lesson <text>] [--cwd <d>] [--json]',
+    '                               Durable repo (.crew/lessons.jsonl) + global lessons store & closed-loop brief directive preview (<= 8 KiB)',
     '  models stats [--model <m>] [--task-type <t>] [--work-domain <d>] [--topology <t>] [--persona <p>] [--outcome <o>] [--group-by-version] [--limit <n>] [--offset <n>] [--json]',
     '                               Summarize per-model, per-work-domain, per-task-type, per-persona, and per-topology efficacy (<= 8 KiB)',
     '  models record [--model <m>] [--harness <h>] [--task-type <t>] [--work-domain <d>] [--task-label <l>] [--persona <p>] [--lane <l>] [--outcome <o>] [--timed-out] [--cost-usd <n>] [--json]',
@@ -1309,6 +1334,8 @@ function formatUsage() {
     '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML visuals + companion agent remediation playbook + VVU ledger (<= 8 KiB JSON)',
     '  remediate (--boards <p1,p2> | --report <json> | --sarif <sarif> | --stdin) [--out <md>] [--title <t>] [--target <t>] [--graph <p>] [--cwd <d>] [--json]',
     '                               $0 deterministic formatter: turn boards, JSON, SARIF 2.1.0, or piped FINDING lines into a single-file Agent Remediation Playbook (.md)',
+    '  debrief [--run <slug>] [--board <p>] [--plan <p>] [--report <p>] [--depth foundations|practitioner|principal] [--format markdown|html|json] [--theme dark|light] [--out <p>] [--no-archive] [--cwd <d>] [--json]',
+    '                               Generate $0.00 Mastery Debrief (Why/Pros/Cons/Validation Tether) & archive crew.debrief.v1',
     '  dashboard [--out <html>] [--theme dark|light] [--cwd <d>] [--json]',
     '                               Build standalone Crew HQ & Command Center HTML dashboard + SQLite telemetry cache (zero LLM tokens, <= 8 KiB JSON)',
     '  statusbar [--harness claude|codex|antigravity|auto] [--format ansi|plain|json] [--cwd <d>]',
@@ -1465,12 +1492,14 @@ function runCli(argv, io = {}) {
   if (cmd === 'plan') {
     const flags = parseCommandFlags(args, {
       commandName: 'plan',
-      booleans: ['--json', '--semantic-check', '--write-artifacts'],
+      booleans: ['--json', '--semantic-check', '--write-artifacts', '--write-templates', '--no-lessons'],
       values: ['--host', '--model', '--prompt-weight', '--max-turns', '--graph', '--cwd', '--out', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
       numericValues: ['--max-turns', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
     });
     const asJson = flags.has('--json');
     const writeArtifacts = flags.has('--write-artifacts');
+    const writeTemplates = flags.has('--write-templates');
+    const noLessons = flags.has('--no-lessons');
     const cliHost = flags.get('--host') ?? null;
     const cliModel = flags.get('--model') ?? null;
     const cliPromptWeight = flags.get('--prompt-weight') ?? null;
@@ -1527,10 +1556,14 @@ function runCli(argv, io = {}) {
     const skillPaths = resolveSkillPathsForRequest(req, env);
     const pluginDirs = resolvePluginDirsForRequest(req, env);
     const { createUserStyleResolver } = loadUserStyle();
+    const lessonsResolver = !noLessons && env.CREW_LESSONS !== '0'
+      ? loadLessonsStore().createLessonsDirectiveResolver(cwd, env)
+      : null;
     const plan = planFlashmob(req, {
       skillPaths,
       pluginDirs,
       userStyleResolver: createUserStyleResolver(env),
+      ...(lessonsResolver ? { lessonsResolver } : {}),
       ...(cliMaxTurns !== null ? { maxTurns: cliMaxTurns } : {}),
     });
     let outputPlan = shouldRunSemanticCheck
@@ -1600,11 +1633,29 @@ function runCli(argv, io = {}) {
         },
         { label: 'flashmob board.md', stopDir: resolvedCwd }
       );
+      let templatesWritten = null;
+      try {
+        const tmplRes = loadLessonsStore().writeFlashmobTemplates(resolvedCwd, { overwrite: false });
+        if (tmplRes && tmplRes.written && tmplRes.written.length > 0) {
+          templatesWritten = tmplRes.templatesDir;
+        }
+      } catch {
+        // Fail-open on durable templates persistence
+      }
       outputPlan = {
         ...outputPlan,
         planPath: path.relative(resolvedCwd, planAbs).split(path.sep).join('/'),
         boardPath: path.relative(resolvedCwd, boardAbs).split(path.sep).join('/'),
         boardSeeded,
+        ...(templatesWritten ? { templatesDir: templatesWritten } : {}),
+      };
+    } else if (writeTemplates) {
+      const explicitCwdFlag = flags.get('--cwd');
+      const { resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+      const tmplRes = loadLessonsStore().writeFlashmobTemplates(resolvedCwd, { overwrite: false });
+      outputPlan = {
+        ...outputPlan,
+        templatesDir: tmplRes.templatesDir,
       };
     }
     return {
@@ -1986,7 +2037,12 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       );
       if (
         updatedBoardText &&
-        (body.includes('FINDING') || /\b(approved|pass|passed|ship|lgtm|verified|merge)\b/i.test(body))
+        (
+          body.includes('FINDING') ||
+          body.includes('LESSON') ||
+          body.includes('TURN_CAP_HIT') ||
+          /\b(approved|approve|pass|passed|ship|lgtm|verified|merge|reject|rejected|fail|failed|pushback|changes|blocked|nack)\b/i.test(body)
+        )
       ) {
         try {
           const resolvedBoardPath = path.resolve(file);
@@ -2002,22 +2058,18 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           } catch {
             siblingPlan = undefined;
           }
-          const { extractVerifiedWinsFromBoard, syncVerifiedWinsToGlobalTelemetry } = loadHqTelemetry();
-          const harvested = extractVerifiedWinsFromBoard({
+          const { recordLiveFlashmobFromBoard } = loadHqTelemetry();
+          recordLiveFlashmobFromBoard({
             boardText: updatedBoardText,
             boardPath: resolvedBoardPath,
             plan: siblingPlan,
             flashmobSlug: flashmob,
             cwd: telemetryCwd,
             env,
+            settleMode: 'live',
+            recordWins: true,
+            recordLessons: true,
           });
-          if (harvested.wins.length > 0) {
-            syncVerifiedWinsToGlobalTelemetry(harvested.wins, {
-              env,
-              cwd: telemetryCwd,
-              lastEvent: 'board-post',
-            });
-          }
         } catch {
           // Fail-open: board post must never fail on local telemetry harvesting
         }
@@ -2333,19 +2385,26 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         cwd: enforceContainment ? resolvedCwd : undefined,
       });
 
-      // Fail-open auto-recording of deduplicated verifier wave_events on verdict posts
-      // (and full model_runs + wins.jsonl live settlement when --record-live is passed).
+      // Fail-open auto-recording of deduplicated verifier wave_events on verdict posts,
+      // durable lessons on LESSON/FINDING/TURN_CAP_HIT/rejection posts,
+      // and full model_runs + wins.jsonl live settlement when --record-live is passed.
       try {
         const {
           classifyVerdictPostBody,
           extractBoardLiveTelemetry,
           recordLiveFlashmobFromBoard,
         } = loadHqTelemetry();
-        if (classifyVerdictPostBody(body) !== null) {
+        const verdictKind = classifyVerdictPostBody(body);
+        const hasLessonSignal =
+          body.includes('LESSON') ||
+          body.includes('FINDING') ||
+          body.includes('TURN_CAP_HIT');
+        if (verdictKind !== null || hasLessonSignal) {
           const resolvedBoardPath = path.resolve(fileTarget);
           const updatedBoardText = readRegularFileBounded(resolvedBoardPath, MAX_BOARD_BYTES, 'board file');
-          const telemetryCwd = resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCwd);
-          if (recordLive) {
+          const { resolveCanonicalRepoRoot, extractLessonsFromBoard, recordLessons } = loadLessonsStore();
+          const telemetryCwd = resolveCanonicalRepoRoot(resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCwd));
+          if (recordLive && verdictKind !== null) {
             recordLiveFlashmobFromBoard({
               boardText: updatedBoardText,
               boardPath: resolvedBoardPath,
@@ -2355,22 +2414,43 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
               cwd: telemetryCwd,
               env,
               settleMode: 'live',
+              recordWins: true,
+              recordLessons: true,
             });
           } else {
-            const extracted = extractBoardLiveTelemetry({
-              boardText: updatedBoardText,
-              plan,
-              harness: harnessFlag || undefined,
-              modelId: modelFlag || undefined,
-              cwd: telemetryCwd,
-              env,
-            });
-            if (extracted.waveEvents.length > 0) {
-              const { recordWaveEventsDeduplicated } = loadWaveTelemetry();
-              recordWaveEventsDeduplicated(extracted.waveEvents, {
+            if (verdictKind !== null) {
+              const extracted = extractBoardLiveTelemetry({
+                boardText: updatedBoardText,
+                plan,
+                harness: harnessFlag || undefined,
+                modelId: modelFlag || undefined,
                 cwd: telemetryCwd,
                 env,
               });
+              if (extracted.waveEvents.length > 0) {
+                const { recordWaveEventsDeduplicated } = loadWaveTelemetry();
+                recordWaveEventsDeduplicated(extracted.waveEvents, {
+                  cwd: telemetryCwd,
+                  env,
+                });
+              }
+            }
+            if (hasLessonSignal || verdictKind === 'reject') {
+              const harvestedLessons = extractLessonsFromBoard({
+                boardText: updatedBoardText,
+                boardPath: resolvedBoardPath,
+                plan,
+                flashmobSlug: (plan && plan.name) || '',
+                cwd: telemetryCwd,
+              });
+              if (harvestedLessons.length > 0) {
+                recordLessons(harvestedLessons, {
+                  cwd: telemetryCwd,
+                  env,
+                  scope: 'both',
+                  flashmobSlug: (plan && plan.name) || '',
+                });
+              }
             }
           }
         }
@@ -2535,6 +2615,29 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         failedChecks,
         maxBytes: asJson ? MAX_WAVE_NEXT_OUTPUT_BYTES - 1 : MAX_WAVE_NEXT_OUTPUT_BYTES,
       });
+
+      // Fail-open auto-recording of live telemetry, wins, and lessons when wave completes or records verdicts
+      if (report && (report.state === 'ready_to_land' || report.state === 'repair_wave' || report.state === 'failed')) {
+        try {
+          const resolvedBoardPath = path.resolve(fileTarget);
+          const updatedBoardText = readRegularFileBounded(resolvedBoardPath, MAX_BOARD_BYTES, 'board file');
+          const telemetryCwd = resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCwd);
+          const { recordLiveFlashmobFromBoard } = loadHqTelemetry();
+          recordLiveFlashmobFromBoard({
+            boardText: updatedBoardText,
+            boardPath: resolvedBoardPath,
+            plan,
+            harness: harnessFlag || undefined,
+            cwd: telemetryCwd,
+            env,
+            settleMode: report.state === 'ready_to_land' ? 'audit' : 'live',
+            recordWins: true,
+            recordLessons: true,
+          });
+        } catch {
+          // Fail-open: never break wave next on local telemetry write errors
+        }
+      }
 
       const isHealthyState = report.state !== 'board_error';
       if (asJson) {
@@ -2826,8 +2929,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'pack') {
     const packHelpText = [
       'Usage:',
-      '  crew-flashmob pack --files <p1,p2,...> [--graph <p>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
-      '  crew-flashmob pack --plan <plan.json> --slice <handle> [--files <p1,p2>] [--graph <p>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
+      '  crew-flashmob pack --files <p1,p2,...> [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
+      '  crew-flashmob pack --plan <plan.json> --slice <handle> [--files <p1,p2>] [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.includes('-h') || args.includes('--help')) {
       return { ok: true, exitCode: 0, stdout: `${packHelpText}\n` };
@@ -2835,11 +2938,15 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
 
     const flags = parseCommandFlags(args, {
       commandName: 'pack',
-      booleans: ['--json'],
-      values: ['--files', '--plan', '--slice', '--handle', '--graph', '--max-bytes', '--out', '--cwd'],
-      numericValues: ['--max-bytes'],
+      booleans: ['--json', '--include-sinks'],
+      values: ['--files', '--plan', '--slice', '--handle', '--graph', '--pattern', '--jobs', '--max-bytes', '--out', '--cwd'],
+      allowFreeTextValues: ['--pattern'],
+      numericValues: ['--max-bytes', '--jobs'],
     });
     const asJson = flags.has('--json');
+    const includeSinks = flags.has('--include-sinks');
+    const matchPattern = flags.get('--pattern');
+    const jobsFlag = parseOptionalPositiveIntFlag(flags, '--jobs');
     const filesFlag = flags.get('--files');
     const planFlag = flags.get('--plan');
     const sliceFlag = flags.get('--slice') !== undefined ? flags.get('--slice') : flags.get('--handle');
@@ -2919,6 +3026,9 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       plan,
       slice: sliceFlag,
       graphPath: graphFlag,
+      matchPattern,
+      includeSinks,
+      jobs: jobsFlag,
       outPath: outFlag,
       maxBytes: effectiveStdoutMaxBytes,
       outMaxBytes: hasOut ? (parsedMaxBytes !== undefined ? parsedMaxBytes : MAX_PACK_OUT_FILE_BYTES) : undefined,
@@ -2950,7 +3060,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'gate') {
     const gateHelpText = [
       'Usage:',
-      '  crew-flashmob gate [--handle <h>] [--plan <plan.json>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--timeout-ms <ms>] [--allowlist <rules>] [--max-bytes <n>] [--fail-fast] [--cwd <d>] [--json]',
+      '  crew-flashmob gate [--handle <h>] [--plan <plan.json>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--timeout-ms <ms>] [--allowlist <rules>] [--graph-pattern <expr>] [--graph-sinks] [--jobs <n>] [--max-bytes <n>] [--fail-fast] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.includes('-h') || args.includes('--help')) {
       return { ok: true, exitCode: 0, stdout: `${gateHelpText}\n` };
@@ -2958,7 +3068,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
 
     const flags = parseCommandFlags(args, {
       commandName: 'gate',
-      booleans: ['--json', '--fail-fast'],
+      booleans: ['--json', '--fail-fast', '--graph-sinks'],
       values: [
         '--handle',
         '--slice',
@@ -2969,15 +3079,20 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--test-cmd',
         '--timeout-ms',
         '--allowlist',
+        '--graph-pattern',
+        '--jobs',
         '--max-bytes',
         '--cwd',
       ],
-      allowFreeTextValues: ['--test-cmd'],
-      numericValues: ['--max-added-lines', '--max-files', '--timeout-ms', '--max-bytes'],
+      allowFreeTextValues: ['--test-cmd', '--graph-pattern'],
+      numericValues: ['--max-added-lines', '--max-files', '--timeout-ms', '--max-bytes', '--jobs'],
     });
 
     const asJson = flags.has('--json');
     const failFast = flags.has('--fail-fast');
+    const includeGraphSinks = flags.has('--graph-sinks');
+    const graphPatternFlag = flags.get('--graph-pattern');
+    const jobsFlag = parseOptionalPositiveIntFlag(flags, '--jobs');
     const handleFlag = flags.get('--handle') !== undefined ? flags.get('--handle') : flags.get('--slice');
     const planFlag = flags.get('--plan');
     const baseRef = flags.get('--base');
@@ -3086,6 +3201,9 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       testCmd,
       testTimeoutMs,
       allowlist: allowlistFlag,
+      graphPattern: graphPatternFlag,
+      includeGraphSinks,
+      jobs: jobsFlag,
       failFast,
       maxBytes: effectiveMaxBytes,
       env,
@@ -3224,7 +3342,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'autofix') {
     const autofixHelpText = [
       'Usage:',
-      '  crew-flashmob autofix [--files <p1,p2>] [--plan <p> --handle <h>] [--base <ref>] [--dry-run] [--check-manifests] [--sync-manifests] [--enclave] [--timeout-ms <n>] [--max-bytes <n>] [--cwd <d>] [--json]',
+      '  crew-flashmob autofix [--files <p1,p2>] [--in-blast-radius <file>] [--depth <n>] [--direction <d>] [--jobs <n>] [--plan <p> --handle <h>] [--base <ref>] [--dry-run] [--check-manifests] [--sync-manifests] [--enclave] [--timeout-ms <n>] [--max-bytes <n>] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
       return { ok: true, exitCode: 0, stdout: `${autofixHelpText}\n` };
@@ -3242,6 +3360,10 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       ],
       values: [
         '--files',
+        '--in-blast-radius',
+        '--depth',
+        '--direction',
+        '--jobs',
         '--plan',
         '--handle',
         '--slice',
@@ -3250,7 +3372,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--max-bytes',
         '--cwd',
       ],
-      numericValues: ['--timeout-ms', '--max-bytes'],
+      numericValues: ['--timeout-ms', '--max-bytes', '--depth', '--jobs'],
     });
     if (flags.has('-h') || flags.has('--help')) {
       return { ok: true, exitCode: 0, stdout: `${autofixHelpText}\n` };
@@ -3311,6 +3433,10 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const autofixReport = runSliceAutofix({
       cwd: rawCwd,
       files: flags.get('--files'),
+      inBlastRadius: flags.get('--in-blast-radius'),
+      depth: parseOptionalPositiveIntFlag(flags, '--depth'),
+      direction: flags.get('--direction'),
+      jobs: parseOptionalPositiveIntFlag(flags, '--jobs'),
       planPath: planTarget,
       handle: flags.get('--handle') || flags.get('--slice'),
       baseRef: flags.get('--base'),
@@ -3492,7 +3618,206 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       };
     }
 
+    if (sub === 'backfill') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'telemetry backfill',
+        booleans: ['--json', '--no-wins', '--no-lessons'],
+        values: ['--dir', '--boards', '--db', '--harness', '--model', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const dbPath = resolveOptionalCwdPath(flags.get('--db'), hasExplicitCwd, rawCwd);
+      const dirFlag = flags.get('--dir');
+      const boardsFlag = flags.get('--boards');
+      const boards = boardsFlag
+        ? boardsFlag.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+      const { MAX_HQ_OUTPUT_BYTES, backfillTelemetryFromBoards } = loadHqTelemetry();
+      const receipt = backfillTelemetryFromBoards({
+        cwd: resolvedCwd,
+        dir: dirFlag,
+        boards,
+        dbPath,
+        harness: flags.get('--harness'),
+        modelId: flags.get('--model'),
+        recordWins: !flags.has('--no-wins'),
+        recordLessons: !flags.has('--no-lessons'),
+        env,
+        maxBytes: asJson ? MAX_HQ_OUTPUT_BYTES - 1 : MAX_HQ_OUTPUT_BYTES,
+      });
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(receipt)}\n`
+          : `Backfilled ${receipt.boardsScanned} board(s): waveEvents=${receipt.waveEventsRecorded}, modelRuns=${receipt.modelRunsRecorded}, wins=${receipt.winsRecorded}, lessons=${receipt.lessonsRecorded}\n`,
+        data: receipt,
+      };
+    }
+
     throw new Error(`Unknown telemetry subcommand: ${sub || '(missing)'}`);
+  }
+
+  if (cmd === 'lessons') {
+    const lessonsHelpText = [
+      'Usage:',
+      '  crew-flashmob lessons record [--category <c>] [--persona <id>] [--severity high|medium|low] [--scope repo|global|both] [--title <t>] [--lesson <text>] [--tags <t1,t2>] [--flashmob <slug>] [--cwd <d>] [--json]',
+      '  crew-flashmob lessons list [--scope repo|global|all] [--category <c>] [--persona <id>] [--cwd <d>] [--json]',
+      '  crew-flashmob lessons backfill [--dir <d>] [--boards <p1,p2>] [--cwd <d>] [--json]',
+      '  crew-flashmob lessons inject [--persona <id>] [--kind worker|verifier] [--cwd <d>] [--json]',
+    ].join('\n');
+    if (args.length === 0 || (args.length === 1 && (args[0] === '-h' || args[0] === '--help'))) {
+      return { ok: true, exitCode: 0, stdout: `${lessonsHelpText}\n` };
+    }
+    const sub = args.shift();
+    if (args.includes('--help') || args.includes('-h')) {
+      return { ok: true, exitCode: 0, stdout: `${lessonsHelpText}\n` };
+    }
+    const {
+      MAX_LESSONS_OUTPUT_BYTES,
+      recordLessons,
+      listLessons,
+      buildLessonsBriefDirective,
+    } = loadLessonsStore();
+
+    if (sub === 'record') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'lessons record',
+        booleans: ['--json'],
+        values: ['--category', '--persona', '--severity', '--scope', '--title', '--lesson', '--tags', '--flashmob', '--slice', '--cwd'],
+        allowFreeTextValues: ['--title', '--lesson'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const titleFlag = flags.get('--title');
+      const lessonFlag = flags.get('--lesson');
+      let payload;
+      if (titleFlag || lessonFlag) {
+        payload = {
+          category: flags.get('--category'),
+          personaId: flags.get('--persona') || 'coordinator',
+          severity: flags.get('--severity') || 'medium',
+          title: titleFlag || lessonFlag,
+          lesson: lessonFlag || titleFlag,
+          tags: flags.get('--tags') ? flags.get('--tags').split(',').map((s) => s.trim()).filter(Boolean) : [],
+          flashmobSlug: flags.get('--flashmob') || '',
+          sliceId: flags.get('--slice') || '',
+        };
+      } else {
+        const raw = readStdin(MAX_STDIN_BYTES);
+        if (!raw || !raw.trim()) {
+          throw new Error('Provide --title / --lesson flags or JSON lesson object/array on stdin');
+        }
+        try {
+          payload = JSON.parse(raw);
+        } catch (err) {
+          throw new Error(`Invalid JSON on stdin: ${err.message}`);
+        }
+      }
+      const res = recordLessons(payload, {
+        cwd: resolvedCwd,
+        env,
+        scope: flags.get('--scope') || 'both',
+        source: 'coordinator-manual',
+        flashmobSlug: flags.get('--flashmob') || '',
+        personaId: flags.get('--persona') || 'coordinator',
+      });
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(res)}\n`
+          : `Recorded ${res.accepted} lesson(s) (repoAdded=${res.repo ? res.repo.added : 0}, globalAdded=${res.global ? res.global.added : 0})\n`,
+        data: res,
+      };
+    }
+
+    if (sub === 'list') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'lessons list',
+        booleans: ['--json'],
+        values: ['--scope', '--category', '--persona', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const report = listLessons({
+        cwd: resolvedCwd,
+        env,
+        scope: flags.get('--scope') || 'all',
+        category: flags.get('--category'),
+        persona: flags.get('--persona'),
+        maxBytes: asJson ? MAX_LESSONS_OUTPUT_BYTES - 1 : MAX_LESSONS_OUTPUT_BYTES,
+      });
+      const human = report.lessons.length === 0
+        ? `No lessons recorded yet (${report.repoLessonsPath}).\n`
+        : [
+            `Crew Lessons (${report.lessons.length}/${report.totalCount}):`,
+            ...report.lessons.map((l) => `  - [${l.category}/${l.severity}] (${l.personaId}, x${l.occurrences}) ${l.title}: ${l.lesson}`),
+          ].join('\n') + '\n';
+      return {
+        ok: true,
+        stdout: asJson ? `${JSON.stringify(report)}\n` : human,
+        data: report,
+      };
+    }
+
+    if (sub === 'backfill') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'lessons backfill',
+        booleans: ['--json'],
+        values: ['--dir', '--boards', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const boardsFlag = flags.get('--boards');
+      const boards = boardsFlag
+        ? boardsFlag.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+      const { MAX_HQ_OUTPUT_BYTES, backfillTelemetryFromBoards } = loadHqTelemetry();
+      const receipt = backfillTelemetryFromBoards({
+        cwd: resolvedCwd,
+        dir: flags.get('--dir'),
+        boards,
+        recordWins: false,
+        recordLessons: true,
+        env,
+        maxBytes: asJson ? MAX_HQ_OUTPUT_BYTES - 1 : MAX_HQ_OUTPUT_BYTES,
+      });
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(receipt)}\n`
+          : `Backfilled lessons from ${receipt.boardsScanned} board(s): lessonsAdded=${receipt.lessonsRecorded}\n`,
+        data: receipt,
+      };
+    }
+
+    if (sub === 'inject') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'lessons inject',
+        booleans: ['--json'],
+        values: ['--persona', '--kind', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const directive = buildLessonsBriefDirective({
+        cwd: resolvedCwd,
+        env,
+        personaId: flags.get('--persona') || '',
+        kind: flags.get('--kind') || 'worker',
+      });
+      const res = {
+        ok: true,
+        hasDirective: Boolean(directive),
+        bytes: directive ? Buffer.byteLength(directive, 'utf8') : 0,
+        directive: directive || '',
+      };
+      return {
+        ok: true,
+        stdout: asJson ? `${JSON.stringify(res)}\n` : (directive ? `${directive}\n` : ''),
+        data: res,
+      };
+    }
+
+    throw new Error(`Unknown lessons subcommand: ${sub || '(missing)'}`);
   }
 
   if (cmd === 'audit-plan') {
@@ -5571,6 +5896,79 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     throw new Error(`Unknown wins subcommand: ${sub || '(missing)'} (expected record or list)`);
   }
 
+  if (cmd === 'debrief') {
+    const flags = parseCommandFlags(args, {
+      commandName: 'debrief',
+      booleans: ['--json', '--no-archive'],
+      values: ['--run', '--slug', '--board', '--plan', '--report', '--depth', '--format', '--theme', '--out', '--cwd', '--project', '--kind', '--harness'],
+    });
+    const asJson = flags.has('--json');
+    const shouldArchive = !flags.has('--no-archive');
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+    const {
+      MAX_DEBRIEF_OUTPUT_BYTES,
+      normalizeDepth,
+      loadMasteryDebriefFromDisk,
+      renderDebriefMarkdown,
+      renderDebriefStandaloneHtml,
+      archiveMasteryDebrief,
+      capDebriefCliOutput,
+    } = loadMasteryDebrief();
+
+    const depth = normalizeDepth(flags.get('--depth'), 'practitioner');
+    const rawFormat = String(flags.get('--format') || (asJson ? 'json' : 'markdown')).trim().toLowerCase();
+    const format = ['text', 'markdown', 'md', 'html', 'json'].includes(rawFormat) ? rawFormat : 'markdown';
+    const theme = String(flags.get('--theme') || 'dark').trim().toLowerCase() === 'light' ? 'light' : 'dark';
+
+    const debrief = loadMasteryDebriefFromDisk({
+      cwd: resolvedCwd,
+      run: flags.get('--run') || flags.get('--slug') || undefined,
+      boardPath: flags.get('--board') || undefined,
+      planPath: flags.get('--plan') || undefined,
+      reportPath: flags.get('--report') || undefined,
+      project: flags.get('--project') || undefined,
+      kind: flags.get('--kind') || undefined,
+      harness: flags.get('--harness') || undefined,
+    });
+
+    let archiveInfo = { archived: false, jsonPath: null, indexPath: null };
+    if (shouldArchive) {
+      archiveInfo = archiveMasteryDebrief(debrief, { env });
+    }
+
+    const outArg = flags.get('--out');
+    let outPath = null;
+    if (outArg) {
+      const targetPath = path.resolve(resolvedCwd, outArg);
+      assertNoAncestorSymlinks(targetPath, 'debrief --out path', resolvedCwd);
+      let fileContent;
+      if (format === 'html' || /\.html?$/i.test(targetPath)) {
+        fileContent = renderDebriefStandaloneHtml(debrief, { theme });
+      } else if (format === 'json' || /\.json$/i.test(targetPath)) {
+        fileContent = `${JSON.stringify(debrief, null, 2)}\n`;
+      } else {
+        fileContent = renderDebriefMarkdown(debrief, { depth });
+      }
+      writeAtomicNoFollow(targetPath, fileContent, 'debrief output file', 0o600, resolvedCwd);
+      outPath = targetPath;
+    }
+
+    if (asJson || format === 'json') {
+      const capped = capDebriefCliOutput(debrief, MAX_DEBRIEF_OUTPUT_BYTES, {
+        depth,
+        ...(outPath ? { outPath } : {}),
+        archived: archiveInfo.archived,
+      });
+      return { ok: true, stdout: `${JSON.stringify(capped)}\n`, data: capped };
+    }
+    if (format === 'html' && !outPath) {
+      return { ok: true, stdout: `${renderDebriefStandaloneHtml(debrief, { theme })}\n`, data: debrief };
+    }
+    const md = renderDebriefMarkdown(debrief, { depth });
+    const suffix = outPath ? `\nSaved debrief to: ${outPath}\n` : '';
+    return { ok: true, stdout: `${md}${suffix}`, data: debrief };
+  }
+
   if (cmd === 'hook-ingest') {
     const flags = parseCommandFlags(args, {
       commandName: 'hook-ingest',
@@ -5943,22 +6341,191 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'graph') {
     const sub = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : 'status';
     const subArgs = args[0] && !args[0].startsWith('-') ? args.slice(1) : args;
-    if (!['status', 'build', 'refresh', 'claim'].includes(sub)) {
-      throw new Error(`Unknown graph subcommand: ${sub} (expected: status, build, refresh, claim)`);
+    if (!['status', 'build', 'refresh', 'claim', 'match', 'paths', 'batch'].includes(sub)) {
+      throw new Error(`Unknown graph subcommand: ${sub} (expected: status, build, refresh, claim, match, paths, batch)`);
     }
-    const flags = parseCommandFlags(subArgs, {
-      commandName: `graph ${sub}`,
-      booleans: ['--json', '--force'],
-      values: ['--cwd'],
-    });
-    const asJson = flags.has('--json');
-    const force = flags.has('--force');
-    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
     const {
       claimGraphOwnership,
       getGraphOwnershipStatus,
       runFlashmobGraphBuild,
+      runCrewGraphMatch,
+      runCrewGraphBatch,
+      runCrewGraphPaths,
     } = loadGraphOwner();
+
+    if (sub === 'match') {
+      const valueFlags = new Set(['--in-blast-radius', '--file', '--prefix', '--direction', '--depth', '--lang', '--top', '--jobs', '-j', '--cwd', '--pattern']);
+      const positionals = [];
+      const flagTokens = [];
+      for (let i = 0; i < subArgs.length; i += 1) {
+        const tok = subArgs[i];
+        if (tok.startsWith('-')) {
+          flagTokens.push(tok);
+          if (valueFlags.has(tok) && !tok.includes('=') && i + 1 < subArgs.length) {
+            i += 1;
+            flagTokens.push(subArgs[i]);
+          }
+        } else {
+          positionals.push(tok);
+        }
+      }
+      const flags = parseCommandFlags(flagTokens, {
+        commandName: 'graph match',
+        booleans: ['--json', '--paths-only', '--null', '-0', '--exclude-tests', '--tests-only', '--refresh'],
+        values: ['--in-blast-radius', '--file', '--prefix', '--direction', '--depth', '--lang', '--top', '--jobs', '-j', '--cwd', '--pattern'],
+        allowFreeTextValues: ['--pattern'],
+        numericValues: ['--depth', '--top', '--jobs', '-j'],
+      });
+      const pattern = flags.get('--pattern') !== undefined ? flags.get('--pattern') : positionals[0];
+      if (!pattern) {
+        throw new Error('Missing match pattern: usage `crew-flashmob graph match <pattern> [--in-blast-radius <file>] [--jobs <n>] [--json|--paths-only|-0]`');
+      }
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const jobsRaw = flags.get('--jobs') !== undefined ? flags.get('--jobs') : flags.get('-j');
+      const res = runCrewGraphMatch({
+        cwd: resolvedCwd,
+        pattern,
+        inBlastRadius: flags.get('--in-blast-radius'),
+        file: flags.get('--file'),
+        prefix: flags.get('--prefix'),
+        direction: flags.get('--direction'),
+        depth: flags.get('--depth') !== undefined ? Number.parseInt(flags.get('--depth'), 10) : undefined,
+        lang: flags.get('--lang'),
+        top: flags.get('--top') !== undefined ? Number.parseInt(flags.get('--top'), 10) : undefined,
+        jobs: jobsRaw !== undefined ? Number.parseInt(jobsRaw, 10) : undefined,
+        pathsOnly: flags.has('--paths-only'),
+        nullDelim: flags.has('--null') || flags.has('-0'),
+        excludeTests: flags.has('--exclude-tests'),
+        testsOnly: flags.has('--tests-only'),
+        refresh: flags.has('--refresh'),
+        env,
+      });
+      if (!res.ok) {
+        const asJsonErr = flags.has('--json');
+        return {
+          ok: false,
+          exitCode: res.exitCode || 1,
+          stdout: asJsonErr ? `${JSON.stringify({ ok: false, error: res.error, jobs: res.jobs })}\n` : `CrewFlashMob graph match failed: ${res.error}\n`,
+          data: res,
+        };
+      }
+      if (res.mode === 'null' || res.mode === 'paths-only') {
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: res.rawStdout,
+          data: res,
+        };
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `${JSON.stringify(res.data)}\n`,
+        data: res.data,
+      };
+    }
+
+    if (sub === 'paths') {
+      const valueFlags = new Set(['--pattern', '--in-blast-radius', '--file', '--prefix', '--direction', '--depth', '--sink', '--lang', '--jobs', '-j', '--cwd', '--targets']);
+      const positionals = [];
+      const flagTokens = [];
+      for (let i = 0; i < subArgs.length; i += 1) {
+        const tok = subArgs[i];
+        if (tok.startsWith('-')) {
+          flagTokens.push(tok);
+          if (valueFlags.has(tok) && !tok.includes('=') && i + 1 < subArgs.length) {
+            i += 1;
+            flagTokens.push(subArgs[i]);
+          }
+        } else {
+          positionals.push(tok);
+        }
+      }
+      const flags = parseCommandFlags(flagTokens, {
+        commandName: 'graph paths',
+        booleans: ['--null', '-0', '--direct-only', '--exclude-tests', '--tests-only', '--refresh'],
+        values: ['--pattern', '--in-blast-radius', '--file', '--prefix', '--direction', '--depth', '--sink', '--lang', '--jobs', '-j', '--cwd', '--targets'],
+        allowFreeTextValues: ['--pattern'],
+        numericValues: ['--depth', '--jobs', '-j'],
+      });
+      const graphCmd = positionals[0];
+      if (!graphCmd) {
+        throw new Error('Missing graph paths command: usage `crew-flashmob graph paths <blast-radius|deps|rdeps|stores|match|...> [targets...] [--null|-0]`');
+      }
+      const posTargets = positionals.slice(1);
+      const targets = flags.get('--targets')
+        ? [...posTargets, ...flags.get('--targets').split(',').map((s) => s.trim()).filter(Boolean)]
+        : posTargets;
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const jobsRaw = flags.get('--jobs') !== undefined ? flags.get('--jobs') : flags.get('-j');
+      const res = runCrewGraphPaths({
+        cwd: resolvedCwd,
+        command: graphCmd,
+        targets,
+        pattern: flags.get('--pattern'),
+        inBlastRadius: flags.get('--in-blast-radius'),
+        file: flags.get('--file'),
+        prefix: flags.get('--prefix'),
+        direction: flags.get('--direction'),
+        depth: flags.get('--depth') !== undefined ? Number.parseInt(flags.get('--depth'), 10) : undefined,
+        sink: flags.get('--sink'),
+        directOnly: flags.has('--direct-only'),
+        lang: flags.get('--lang'),
+        jobs: jobsRaw !== undefined ? Number.parseInt(jobsRaw, 10) : undefined,
+        nullDelim: flags.has('--null') || flags.has('-0'),
+        excludeTests: flags.has('--exclude-tests'),
+        testsOnly: flags.has('--tests-only'),
+        refresh: flags.has('--refresh'),
+        env,
+      });
+      return {
+        ok: res.ok,
+        exitCode: res.ok ? 0 : (res.exitCode || 1),
+        stdout: res.ok ? res.rawStdout : `CrewFlashMob graph paths failed: ${res.error}\n`,
+        data: res,
+      };
+    }
+
+    if (sub === 'batch') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'graph batch',
+        booleans: ['--json'],
+        values: ['--jobs', '-j', '--cwd'],
+        numericValues: ['--jobs', '-j'],
+      });
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const jobsRaw = flags.get('--jobs') !== undefined ? flags.get('--jobs') : flags.get('-j');
+      const rawInput = typeof io.stdin === 'string' ? io.stdin : readStdinBounded();
+      const res = runCrewGraphBatch({
+        cwd: resolvedCwd,
+        jsonl: rawInput,
+        jobs: jobsRaw !== undefined ? Number.parseInt(jobsRaw, 10) : undefined,
+        env,
+      });
+      return {
+        ok: res.ok,
+        exitCode: res.ok ? 0 : (res.exitCode || 1),
+        stdout: res.ok
+          ? res.rawStdout
+          : flags.has('--json')
+            ? `${JSON.stringify({ ok: false, error: res.error, jobs: res.jobs })}\n`
+            : `CrewFlashMob graph batch failed: ${res.error}\n`,
+        data: res,
+      };
+    }
+
+    const flags = parseCommandFlags(subArgs, {
+      commandName: `graph ${sub}`,
+      booleans: ['--json', '--force', '--concurrent'],
+      values: ['--cwd', '--jobs', '-j'],
+      numericValues: ['--jobs', '-j'],
+    });
+    const asJson = flags.has('--json');
+    const force = flags.has('--force');
+    const concurrent = flags.has('--concurrent');
+    const jobsRaw = flags.get('--jobs') !== undefined ? flags.get('--jobs') : flags.get('-j');
+    const jobs = jobsRaw !== undefined ? Number.parseInt(jobsRaw, 10) : undefined;
+    const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
 
     if (sub === 'claim') {
       const res = claimGraphOwnership({ env });
@@ -5970,14 +6537,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     }
 
     if (sub === 'build' || sub === 'refresh') {
-      const res = runFlashmobGraphBuild({ cwd: resolvedCwd, force, env });
+      const res = runFlashmobGraphBuild({ cwd: resolvedCwd, force, jobs, concurrent, env });
       return {
         ok: res.ok,
         exitCode: res.ok ? 0 : 1,
         stdout: asJson
           ? `${JSON.stringify(res)}\n`
           : res.ok
-            ? `CrewFlashMob graph (${res.owner}): ${res.nodeCount ?? '?'} nodes, ${res.edgeCount ?? '?'} edges -> ${res.graphPath}\n`
+            ? `CrewFlashMob graph (${res.owner}${res.jobs ? `, jobs=${res.jobs}` : ''}): ${res.nodeCount ?? '?'} nodes, ${res.edgeCount ?? '?'} edges -> ${res.graphPath}\n`
             : `CrewFlashMob graph failed: ${res.error}\n`,
         data: res,
       };

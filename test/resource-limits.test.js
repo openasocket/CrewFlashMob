@@ -42,6 +42,7 @@ function makeIsolatedEnv(tmpDir, extra = {}) {
     CREW_RESOURCE_PROFILE: undefined,
     CREW_MAX_AGENTS: undefined,
     CREW_CARGO_BUILD_JOBS: undefined,
+    CREW_GRAPH_JOBS: undefined,
     CARGO_BUILD_JOBS: undefined,
     RAYON_NUM_THREADS: undefined,
     RUST_TEST_THREADS: undefined,
@@ -98,6 +99,7 @@ test('computeOptimalResourceLimits scales cleanly across constrained, standard, 
     assert.ok(bal.toolchains.jvm.gradleMaxWorkers >= 1);
     assert.ok(bal.toolchains.dotnet.maxCpuCount >= 1);
     assert.ok(bal.toolchains.bazel.localCpuResources >= 1);
+    assert.ok(bal.toolchains.graph.crewGraphJobs >= 1 && bal.toolchains.graph.crewGraphJobs <= bal.toolchains.graph.crewGraphSoloJobs);
   }
 
   // Spot-check 32c/128GiB machine: Claude stays capped at 8, Grok at 4, Codex/Crew scale to 12
@@ -153,11 +155,13 @@ test('persistence round-trips with 0o600 permissions, respects runtime env overr
 
     // Runtime env overrides take precedence without mutating disk
     const withEnv = resolveEffectiveResourceLimits({
-      env: { ...env, CREW_MAX_AGENTS: '6', CREW_CARGO_BUILD_JOBS: '2' },
+      env: { ...env, CREW_MAX_AGENTS: '6', CREW_CARGO_BUILD_JOBS: '2', CREW_GRAPH_JOBS: '3' },
       hardware: { cpuCores: 16, totalMemBytes: 64 * 1024 ** 3 },
     });
     assert.equal(withEnv.agents.maxConcurrentAgents, 6);
     assert.equal(withEnv.toolchains.rust.cargoBuildJobs, 2);
+    assert.equal(withEnv.toolchains.graph.crewGraphJobs, 3);
+    assert.equal(withEnv.env.CREW_GRAPH_JOBS, '3');
 
     // Kill-switch env CREW_RESOURCE_LIMITS=0 disables auto-tuning
     const disabled = resolveEffectiveResourceLimits({
@@ -315,6 +319,7 @@ test('agent-runner buildChildEnv and runWaveWithCanary integrate hardware-tuned 
     const childEnv = buildChildEnv(env, null, 'claude');
     assert.equal(childEnv.CARGO_BUILD_JOBS, '3', 'must preserve user CARGO_BUILD_JOBS');
     assert.ok(/^\d+$/.test(childEnv.RAYON_NUM_THREADS), 'should inject RAYON_NUM_THREADS');
+    assert.ok(/^\d+$/.test(childEnv.CREW_GRAPH_JOBS), 'should inject CREW_GRAPH_JOBS for concurrent swarms');
     assert.ok(/^\d+$/.test(childEnv.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS), 'should inject Claude subagent cap');
     assert.equal(childEnv.NODE_OPTIONS, undefined, 'must never re-inject stripped NODE_OPTIONS');
 
