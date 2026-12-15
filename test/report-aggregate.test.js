@@ -18,6 +18,7 @@ const {
   EXECUTIVE_BUCKETS,
   ORG_RISK_CATEGORIES,
   COVERAGE_FORMAT_TEMPLATE,
+  FINDING_FORMAT_TEMPLATE,
   AUDIT_COVERAGE_FLOOR_INSTRUCTION,
   PROVISIONAL_POSTURE_TAG,
   evaluateRiskSurfaceGrid,
@@ -33,6 +34,9 @@ const {
   parseAndNormalizeLocation,
   locationsMatchForDedupe,
   findingsMatchForDedupe,
+  mergeFindingEntryInto,
+  dedupeFindings,
+  computeReadinessMetrics,
   aggregateCrewReport,
   capAggregateReport,
   renderMarkdownReport,
@@ -3415,4 +3419,118 @@ test('audit-plan exposes wave.members in both flat and funnel modes, raises audi
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('FINDING parsing supports optional activation= and sensitivity= fields, deterministic defaults, corroborated tag merging, and near-line/parent-child dedupe', () => {
+  assert.ok(FINDING_FORMAT_TEMPLATE.includes('activation=default|conditional|opt_in|non_runtime'));
+  assert.ok(FINDING_FORMAT_TEMPLATE.includes('sensitivity=regulated|sensitive|internal|none'));
+
+  let board = '';
+  board = appendBoardPost(board, 'cri-parse-test', 1, 'coordinator', 'all', 'Roster: @tinfoil-audit @edgelord-audit @neckbeard-audit');
+  board = appendBoardPost(
+    board,
+    'cri-parse-test',
+    2,
+    'tinfoil-audit',
+    'coordinator',
+    [
+      // 1. Explicit activation + sensitivity (11-field format)
+      'FINDING | severity=high | bucket=security | likelihood=medium | impact=high | risk=breach | activation=opt_in | sensitivity=regulated | title=Experimental Stripe Webhook Raw Payload Dump | location=src/webhooks/stripe-debug.js:42 | evidence=CREW_ENABLE_STRIPE_DEBUG=1 logs raw customer PII & card_number metadata | recommendation=Redact PCI/PII fields before logging',
+      // 2. Legacy 9-field format without activation/sensitivity -> deterministic defaults from readiness-context
+      'FINDING | severity=medium | bucket=usability | likelihood=low | impact=low | risk=churn | title=Hardcoded Demo Greeting in Example Script | location=examples/demo-ui.js:12 | evidence=Demo script renders static greeting banner | recommendation=Document demo-only banner',
+      // 3. Explicit agent claim `activation=default` on `test/` file -> deterministically clamped to `non_runtime`
+      'FINDING | severity=high | bucket=security | likelihood=high | impact=high | risk=breach | activation=default | sensitivity=sensitive | title=Mock JWT Secret in Test Helper | location=test/helpers/jwt.test.js:8 | evidence=Uses static test secret | recommendation=None',
+    ].join('\n')
+  );
+  board = appendBoardPost(
+    board,
+    'cri-parse-test',
+    3,
+    'edgelord-audit',
+    'coordinator',
+    [
+      '```crew-finding',
+      JSON.stringify({
+        severity: 'high',
+        bucket: 'security',
+        likelihood: 'high',
+        impact: 'high',
+        risk: 'breach',
+        activation: 'opt_in',
+        sensitivity: 'regulated',
+        title: 'Experimental Stripe Webhook Debug Payload Logger',
+        location: 'src/webhooks/stripe-debug.js:68',
+        evidence: 'CREW_ENABLE_STRIPE_DEBUG logs customer PII payload in stripe-debug.js',
+        recommendation: 'Remove raw payload logging',
+      }),
+      '```',
+    ].join('\n')
+  );
+  board = appendBoardPost(
+    board,
+    'cri-parse-test',
+    4,
+    'neckbeard-audit',
+    'coordinator',
+    // Parent directory variant (`src/webhooks`) corroborating the child file (`src/webhooks/stripe-debug.js`) with weaker inferred tags
+    'FINDING | severity=medium | bucket=scalability | likelihood=medium | impact=medium | risk=outage | title=Stripe Webhook Debug Payload Logger Unbounded Output | location=src/webhooks | evidence=CREW_ENABLE_STRIPE_DEBUG logs raw Stripe customer PII webhook payload | recommendation=Bound and redact debug logger'
+  );
+
+  const parsed = parseFindingsFromBoard(board);
+  assert.equal(parsed.findings.length, 5);
+  assert.equal(parsed.findings[0].activation, 'opt_in');
+  assert.equal(parsed.findings[0].activationSource, 'explicit');
+  assert.equal(parsed.findings[0].sensitivity, 'regulated');
+  assert.equal(parsed.findings[0].sensitivitySource, 'explicit');
+
+  // Legacy 9-field finding on `examples/` gets deterministic `non_runtime` + `none` (low impact)
+  assert.equal(parsed.findings[1].activation, 'non_runtime');
+  assert.equal(parsed.findings[1].activationSource, 'inferred');
+  assert.equal(parsed.findings[1].sensitivity, 'none');
+  assert.equal(parsed.findings[1].sensitivitySource, 'inferred');
+
+  // Agent-claimed `activation=default` on `test/` is sanity-clamped to `non_runtime`
+  assert.equal(parsed.findings[2].activation, 'non_runtime');
+
+  // Deduplication collapses near-duplicate line ranges (:42 and :68, gap=26) AND parent/child path (`src/webhooks` -> `src/webhooks/stripe-debug.js:42`),
+  // while preserving corroborated explicit `opt_in` + `regulated` tags!
+  const deduped = dedupeFindings(parsed.findings);
+  assert.equal(deduped.length, 3);
+  const stripeMerged = deduped.find((f) => f.location.startsWith('src/webhooks/stripe-debug.js'));
+  assert.ok(stripeMerged, 'expected near-line (:42, :68) and parent-dir (src/webhooks) findings to collapse');
+  assert.equal(stripeMerged.sources.length, 3);
+  assert.equal(stripeMerged.activation, 'opt_in');
+  assert.equal(stripeMerged.activationSource, 'explicit');
+  assert.equal(stripeMerged.sensitivity, 'regulated');
+  assert.equal(stripeMerged.sensitivitySource, 'explicit');
+
+  // Direct mergeFindingEntryInto tie-break & corroboration check
+  const baseCluster = {
+    title: 'Admin Endpoint Rate Limit',
+    severity: 'medium',
+    impact: 'medium',
+    likelihood: 'medium',
+    location: 'src/api',
+    activation: 'conditional',
+    activationSource: 'explicit',
+    sensitivity: 'internal',
+    sensitivitySource: 'explicit',
+    sources: [{ handle: 'a1', displayName: 'Agent1' }],
+  };
+  mergeFindingEntryInto(baseCluster, {
+    title: 'Admin Endpoint Rate Limit',
+    severity: 'high',
+    impact: 'high',
+    likelihood: 'high',
+    location: 'src/api/admin.js:24',
+    activation: 'default',
+    activationSource: 'explicit',
+    sensitivity: 'sensitive',
+    sensitivitySource: 'explicit',
+    sources: [{ handle: 'a2', displayName: 'Agent2' }],
+  });
+  assert.equal(baseCluster.severity, 'high');
+  assert.equal(baseCluster.location, 'src/api/admin.js:24');
+  assert.equal(baseCluster.activation, 'default');
+  assert.equal(baseCluster.sensitivity, 'sensitive');
 });
