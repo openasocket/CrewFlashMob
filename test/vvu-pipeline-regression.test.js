@@ -495,3 +495,123 @@ test('6. End-to-end display pipeline: Claude Band actions.mjs, register.tsx, sta
     `crew-statusline.js must display live VVUs, got: ${slProc.stdout}`
   );
 });
+
+test('7. Live banner freshness: board post, status-bar mtime reconciliation, and Claude Band HUD refresh keep Crew HQ Value up to date', async (t) => {
+  const tmpRoot = makeTempDir('cfm-vvu-live-banner-');
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+  const tmpHome = path.join(tmpRoot, 'home');
+  const repoDir = path.join(tmpRoot, 'live-repo');
+  const crewCfg = path.join(tmpRoot, 'crew-cfg');
+  fs.mkdirSync(tmpHome, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  const env = { ...process.env, HOME: tmpHome, CREW_CONFIG_DIR: crewCfg };
+
+  // 7a. `crew-flashmob board post` immediately harvests verified FINDING into wins.jsonl & status-cache.json
+  const boardPath = path.join(repoDir, '.crew', 'flashmob', 'live-sec', 'board.md');
+  fs.mkdirSync(path.dirname(boardPath), { recursive: true });
+  const postRes = runCli(
+    [
+      'board', 'post',
+      '--file', boardPath,
+      '--flashmob', 'live-sec',
+      '--number', '1',
+      '--from', 'tinfoil-audit',
+      '--to', 'coordinator',
+      '--body', 'FINDING | severity=critical | bucket=security | likelihood=high | impact=critical | risk=breach | title=SQL Injection in Report Filter | location=src/query.js:18 | evidence=Unsanitized req.query.filter interpolated directly into SQL WHERE clause | recommendation=Use bound SQL parameters',
+      '--json',
+    ],
+    { cwd: repoDir, env }
+  );
+  assert.equal(postRes.ok, true);
+  const cachePath = path.join(crewCfg, 'telemetry', 'status-cache.json');
+  assert.equal(fs.existsSync(cachePath), true, 'board post must refresh status-cache.json immediately');
+  const cacheAfterPost = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+  assert.ok(cacheAfterPost.totalVerifiedVvu > 0, 'board post must immediately accrue non-zero VVU');
+  assert.equal(cacheAfterPost.verifiedWins, 1);
+
+  // 7b. If a newer board.md is written directly (bypassing CLI/Stop hook), renderStatusBar auto-reconciles stale status-cache.json
+  const pastTime = new Date(Date.now() - 60_000);
+  fs.utimesSync(cachePath, pastTime, pastTime);
+  const directBoardPath = path.join(repoDir, '.crew', 'flashmob', 'direct-audit', 'board.md');
+  fs.mkdirSync(path.dirname(directBoardPath), { recursive: true });
+  const directBoardText = appendBoardPost(
+    '',
+    'direct-audit',
+    1,
+    'neckbeard-audit',
+    'coordinator',
+    'FINDING | severity=high | bucket=scalability | likelihood=high | impact=high | risk=outage | title=Unbounded Queue Growth in Worker Pool | location=src/pool.js:77 | evidence=Pending jobs array grows without backpressure limit causing OOM under spike load | recommendation=Cap queue length and apply backpressure'
+  );
+  fs.writeFileSync(directBoardPath, directBoardText, 'utf8');
+
+  const barAfterDirectWrite = renderStatusBar({ env, harness: 'claude', format: 'plain', cwd: repoDir });
+  assert.equal(barAfterDirectWrite.data.verifiedWins, 2, 'status-bar must harvest newer workspace board before rendering');
+  assert.ok(barAfterDirectWrite.data.totalVerifiedVvu > cacheAfterPost.totalVerifiedVvu);
+
+  // 7c. Claude Band HUD actions.mjs helpers detect Crew-value tool calls, cache diffs, and run hud-refresh harvesting
+  const {
+    DEFAULT_STATUS_CACHE_REFRESH_MS,
+    hasStatusCacheChanged,
+    isCrewValueToolCall,
+    refreshBandCrewValue,
+  } = await loadBandActions();
+  assert.ok(DEFAULT_STATUS_CACHE_REFRESH_MS > 0 && DEFAULT_STATUS_CACHE_REFRESH_MS <= 5000);
+  assert.equal(isCrewValueToolCall('Agent', {}), true);
+  assert.equal(isCrewValueToolCall('Bash', { command: 'crew-flashmob board post --file board.md' }), true);
+  assert.equal(isCrewValueToolCall('Bash', { command: 'ls -la' }), false);
+  assert.equal(isCrewValueToolCall('Write', { file_path: `${repoDir}/.crew/flashmob/live-sec/board.md` }), true);
+  assert.equal(isCrewValueToolCall('Write', { file_path: `${repoDir}/src/app.js` }), false);
+  assert.equal(
+    hasStatusCacheChanged(
+      { installedAgents: 16, totalVerifiedVvu: 10, verifiedWins: 2, readinessGrade: null, vibesActive: false },
+      { installedAgents: 16, totalVerifiedVvu: 12.5, verifiedWins: 3, readinessGrade: null, vibesActive: false }
+    ),
+    true
+  );
+
+  // Simulate clicking Refresh on a workspace with an older (>2h) unharvested board
+  const staleRepo = path.join(tmpRoot, 'stale-board-repo');
+  const staleCfg = path.join(tmpRoot, 'stale-crew-cfg');
+  fs.mkdirSync(staleRepo, { recursive: true });
+  const { boardPath: oldBoardPath } = createAuditBoardFile(staleRepo, 'older-audit');
+  const fourHoursAgo = new Date(Date.now() - 4 * 60 * 60 * 1000);
+  fs.utimesSync(oldBoardPath, fourHoursAgo, fourHoursAgo);
+
+  const staleEnv = { ...process.env, HOME: tmpHome, CREW_CONFIG_DIR: staleCfg };
+  const mockRefreshEngine = {
+    env: {
+      async get(key) {
+        return key === 'CREW_CONFIG_DIR' ? staleCfg : key === 'HOME' ? tmpHome : undefined;
+      },
+    },
+    fs: {
+      async exists(p) {
+        return fs.existsSync(p);
+      },
+      async read(p) {
+        return fs.readFileSync(p, 'utf8');
+      },
+    },
+    process: {
+      async run(argv) {
+        if (argv[0] === 'crew-flashmob') {
+          const r = runCli(argv.slice(1), { cwd: staleRepo, env: staleEnv });
+          return { exitCode: r.ok ? 0 : 1, stdout: r.stdout || '', stderr: r.stderr || '' };
+        }
+        return { exitCode: 1, stdout: '', stderr: 'not found' };
+      },
+    },
+  };
+  const refreshedCache = await refreshBandCrewValue(mockRefreshEngine, staleRepo, { harvest: true });
+  assert.ok(refreshedCache.totalVerifiedVvu > 0, 'hud-refresh must harvest older unharvested boards in cwd');
+  assert.equal(refreshedCache.verifiedWins, 2);
+
+  // 7d. Verify register.tsx wires throttled ui.render polling, tool.call/prompt.submit refresh, and hud-refresh button
+  const registerSrc = fs.readFileSync(REGISTER_TSX_PATH, 'utf8');
+  assert.match(registerSrc, /\bDEFAULT_STATUS_CACHE_REFRESH_MS\b/);
+  assert.match(registerSrc, /\bhasStatusCacheChanged\b/);
+  assert.match(registerSrc, /\bisCrewValueToolCall\b/);
+  assert.match(registerSrc, /\brefreshBandCrewValue\b/);
+  assert.match(registerSrc, /lastStatusCachePollMs\s*=\s*0/, 'turn.complete must reset poll timer to catch async Stop hook writes');
+});

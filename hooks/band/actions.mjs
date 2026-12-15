@@ -14,6 +14,7 @@
 
 export const SUPPORTED_PROMPT_WEIGHTS = Object.freeze(['lean', 'guided', 'strict']);
 export const DEFAULT_AUTO_UPDATE_INTERVAL_HOURS = 8;
+export const DEFAULT_STATUS_CACHE_REFRESH_MS = 2000;
 const MIN_AUTO_UPDATE_INTERVAL_HOURS = 1;
 const MAX_AUTO_UPDATE_INTERVAL_HOURS = 168;
 
@@ -74,6 +75,7 @@ export async function readStatusCache($) {
       readinessGrade: typeof parsed.readinessGrade === 'string' ? parsed.readinessGrade : null,
       vibesActive: Boolean(parsed.vibesActive),
       cacheHitPct: numOrZero(parsed.cacheHitPct),
+      updatedAtUtc: typeof parsed.updatedAtUtc === 'string' && parsed.updatedAtUtc.trim() ? parsed.updatedAtUtc.trim() : null,
     };
   } catch {
     return {
@@ -83,8 +85,51 @@ export async function readStatusCache($) {
       readinessGrade: null,
       vibesActive: false,
       cacheHitPct: 0,
+      updatedAtUtc: null,
     };
   }
+}
+
+export function hasStatusCacheChanged(state, cache) {
+  if (!state || !cache) return false;
+  const nextAgents = cache.installedAgents || state.installedAgents || 0;
+  return (
+    state.totalVerifiedVvu !== cache.totalVerifiedVvu ||
+    state.verifiedWins !== cache.verifiedWins ||
+    state.installedAgents !== nextAgents ||
+    state.readinessGrade !== cache.readinessGrade ||
+    state.vibesActive !== cache.vibesActive
+  );
+}
+
+export function isCrewValueToolCall(toolName, evt = {}) {
+  const tool = String(toolName || '');
+  if (tool === 'Agent' || tool === 'Task') return true;
+  if (tool === 'Bash') {
+    const cmd = typeof evt.command === 'string' ? evt.command : '';
+    return /\b(crew-flashmob|crew-mob)\b|board\.md|wins\.jsonl/i.test(cmd);
+  }
+  if (tool === 'Write' || tool === 'Edit') {
+    const fp = typeof evt.file_path === 'string' ? evt.file_path.replace(/\\/g, '/') : '';
+    return fp.includes('/.crew/flashmob/') || fp.startsWith('.crew/flashmob/') || fp.endsWith('/.crew/wins.jsonl') || fp === '.crew/wins.jsonl';
+  }
+  return false;
+}
+
+export async function refreshBandCrewValue($, rootDir = '', options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (opts.harvest === true && typeof rootDir === 'string' && rootDir.trim()) {
+    await runCrewFlashmobCli($, [
+      'hook-ingest',
+      '--harness',
+      'claude',
+      '--event',
+      'hud-refresh',
+      '--cwd',
+      rootDir.trim(),
+    ]).catch(() => ({ exitCode: 1, stdout: '', stderr: '' }));
+  }
+  return readStatusCache($);
 }
 
 export function formatCompactVvuBadge(totalVerifiedVvu, verifiedWins) {

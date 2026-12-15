@@ -3,6 +3,7 @@ import type { EngagedMember, PromptWeight } from './types'
 
 export const SUPPORTED_PROMPT_WEIGHTS: readonly PromptWeight[]
 export const DEFAULT_AUTO_UPDATE_INTERVAL_HOURS: number
+export const DEFAULT_STATUS_CACHE_REFRESH_MS: number
 
 export function isProcessOk(res: unknown): boolean
 export function normalizeProcessResult(res: unknown): {
@@ -13,14 +14,32 @@ export function normalizeProcessResult(res: unknown): {
 export function resolveHomeDir($: EngineInterface): Promise<string>
 export function resolveCrewConfigDir($: EngineInterface): Promise<string>
 export function isHudHidden($: EngineInterface): Promise<boolean>
-export function readStatusCache($: EngineInterface): Promise<{
+export type BandStatusCache = {
   installedAgents: number
   totalVerifiedVvu: number
   verifiedWins: number
   readinessGrade: string | null
   vibesActive: boolean
   cacheHitPct: number
-}>
+  updatedAtUtc: string | null
+}
+export function readStatusCache($: EngineInterface): Promise<BandStatusCache>
+export function hasStatusCacheChanged(
+  state: {
+    installedAgents: number
+    totalVerifiedVvu: number
+    verifiedWins: number
+    readinessGrade: string | null
+    vibesActive: boolean
+  },
+  cache: BandStatusCache
+): boolean
+export function isCrewValueToolCall(toolName: string, evt?: Record<string, unknown>): boolean
+export function refreshBandCrewValue(
+  $: EngineInterface,
+  rootDir?: string,
+  options?: { harvest?: boolean }
+): Promise<BandStatusCache>
 export function formatCompactVvuBadge(
   totalVerifiedVvu: number,
   verifiedWins: number

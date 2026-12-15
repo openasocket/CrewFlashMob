@@ -30,10 +30,19 @@ const {
   normalizeAntigravityMode,
   resolveAntigravityMode,
   findBinaryOnPath,
+  discoverClaudeConfigRoots,
   scrubChildEnv,
   syncAllHarnesses,
   formatSyncReport,
 } = require('./install-all');
+const {
+  normalizePersonaMode,
+  resolvePersonaMode,
+  normalizePersonaCommands,
+  resolvePersonaCommands,
+  applyManagedPersonasMode,
+  formatManagedPersonasSummary,
+} = require('./managed-personas-mode');
 
 const ROOT = path.resolve(__dirname, '..');
 const GITHUB_OWNER = 'openasocket';
@@ -179,7 +188,7 @@ function parseInteractiveSelection(raw) {
 
 function parseCliArgs(argv) {
   const opts = {
-    mode: 'install', // 'install' | 'status'
+    mode: 'install', // 'install' | 'status' | 'optimize-hooks'
     dryRun: false,
     json: false,
     autoPull: true,
@@ -189,6 +198,9 @@ function parseCliArgs(argv) {
     interactive: false,
     help: false,
     antigravityMode: undefined,
+    personaMode: undefined,
+    personaCommands: undefined,
+    noDispatcher: false,
     harnesses: [],
     personas: [],
     reposDir: null,
@@ -203,6 +215,20 @@ function parseCliArgs(argv) {
       opts.autoPull = true;
     } else if (arg === '--status' || arg === '--list') {
       opts.mode = 'status';
+    } else if (arg === '--optimize-hooks') {
+      opts.mode = 'optimize-hooks';
+    } else if (arg === '--standalone-personas') {
+      opts.personaMode = 'standalone';
+    } else if (arg === '--no-hook-dispatcher') {
+      opts.noDispatcher = true;
+    } else if (arg === '--persona-mode' || arg.startsWith('--persona-mode=')) {
+      const hasEq = arg.includes('=');
+      const value = hasEq ? arg.slice('--persona-mode='.length) : argv[++i];
+      opts.personaMode = normalizePersonaMode(value, '--persona-mode', { requireValue: true });
+    } else if (arg === '--persona-commands' || arg.startsWith('--persona-commands=')) {
+      const hasEq = arg.includes('=');
+      const value = hasEq ? arg.slice('--persona-commands='.length) : argv[++i];
+      opts.personaCommands = normalizePersonaCommands(value, '--persona-commands', { requireValue: true });
     } else if (arg === '--dry-run') {
       opts.dryRun = true;
     } else if (arg === '--json') {
@@ -291,6 +317,11 @@ function formatUsage() {
     'Options:',
     '  --install, --update, --pull         Clone/update public persona repos and sync harnesses (default)',
     '  --status, --list                    Inspect local checkouts, versions, and Crew registry status',
+    '  --optimize-hooks                    Optimize already-installed personas (managed mode + JIT dispatcher) without pulling',
+    '  --persona-mode=<managed|standalone> Managed (default: 0 per-persona hooks + JIT dispatcher) or standalone (reversible)',
+    '  --persona-commands=<primary|all|none> Claude /command skills to mirror in managed mode (default: primary 16)',
+    '  --standalone-personas               Shorthand for --persona-mode=standalone',
+    '  --no-hook-dispatcher                Skip wiring the shared JIT hook dispatcher in managed mode',
     '  --harness <id[,id...]>              Limit install to selected harness(es) (repeatable/CSV; alias: --harnesses)',
     `                                      Allowed: ${SUPPORTED_HARNESS_LIST.join(', ')}`,
     '  --all-harnesses                     Sync all detected harnesses (default)',
@@ -385,9 +416,10 @@ function detectInstallerFlags(installerAbsPath) {
       noPull: src.includes('--no-pull'),
       antigravityMode: src.includes('--antigravity-mode'),
       harness: src.includes('--harness'),
+      noHooks: src.includes('--no-hooks'),
     };
   } catch {
-    return { dryRun: false, noPull: false, antigravityMode: false, harness: false };
+    return { dryRun: false, noPull: false, antigravityMode: false, harness: false, noHooks: false };
   }
 }
 
@@ -484,7 +516,7 @@ function syncPersonaGitRepo(persona, checkout, { gitBin, autoPull, dryRun, env, 
   return { ok: true, action: 'updated origin/main', cloned: false, pulled: true };
 }
 
-function buildPersonaInstallerArgs(manifest, flags, { selectedHarnesses, antigravityMode, dryRun }) {
+function buildPersonaInstallerArgs(manifest, flags, { selectedHarnesses, antigravityMode, personaMode = 'managed', dryRun }) {
   const argv = [];
   if (selectedHarnesses && selectedHarnesses.size > 0) {
     const targetList = [...selectedHarnesses];
@@ -501,6 +533,9 @@ function buildPersonaInstallerArgs(manifest, flags, { selectedHarnesses, antigra
   }
   if (flags.antigravityMode) {
     argv.push(`--antigravity-mode=${antigravityMode}`);
+  }
+  if (personaMode === 'managed' && flags.noHooks) {
+    argv.push('--no-hooks');
   }
   if (flags.noPull) {
     argv.push('--no-pull');
@@ -593,6 +628,9 @@ function installPersonas(options = {}) {
   const autoPull = options.autoPull !== false;
   const includeFlashmob = options.includeFlashmob !== false;
   const antigravityMode = resolveAntigravityMode(options, env);
+  const personaMode = resolvePersonaMode(options, env);
+  const personaCommands = resolvePersonaCommands(options, env);
+  const noDispatcher = Boolean(options.noDispatcher);
   const selectedHarnesses = normalizeSelectedHarnesses(options.harnesses);
   const explicitReposDir = Boolean(options.reposDir || (typeof env.CREW_PERSONAS_DIR === 'string' && env.CREW_PERSONAS_DIR.trim()));
   const reposDir = options.reposDir ? path.resolve(options.reposDir) : defaultReposDir(env, home);
@@ -667,6 +705,7 @@ function installPersonas(options = {}) {
       const argPlan = buildPersonaInstallerArgs(manifest, flags, {
         selectedHarnesses,
         antigravityMode,
+        personaMode,
         dryRun,
       });
       if (!argPlan.ok) {
@@ -704,6 +743,7 @@ function installPersonas(options = {}) {
         ...env,
         HOME: home,
         CREW_ANTIGRAVITY_MODE: antigravityMode,
+        CREW_MANAGED_INSTALL: personaMode === 'managed' ? '1' : '0',
       };
       const runRes = runner(
         nodeBin,
@@ -760,14 +800,33 @@ function installPersonas(options = {}) {
     }
   }
 
+  const claudeBin = !selectedHarnesses || selectedHarnesses.has('claude') ? findBinaryOnPath('claude', env) : null;
+  const claudeRoots = !selectedHarnesses || selectedHarnesses.has('claude')
+    ? discoverClaudeConfigRoots(home, env, claudeBin)
+    : [];
+  const managedHooks = applyManagedPersonasMode({
+    env,
+    home,
+    personaMode,
+    personaCommands,
+    noDispatcher,
+    dryRun,
+    selectedHarnesses,
+    claudeRoots,
+    nodeBin,
+  });
+
   const failedCount = results.filter((r) => !r.ok).length;
   return {
     mode: 'install',
     dryRun,
     reposDir,
     antigravityMode,
+    personaMode,
+    personaCommands,
     selectedHarnesses: selectedHarnesses ? [...selectedHarnesses] : null,
     flashmob: flashmobReport,
+    managedHooks,
     total: results.length,
     succeeded: results.length - failedCount,
     failed: failedCount,
@@ -813,6 +872,9 @@ function formatInstallReport(report) {
   lines.push(`  Managed repos dir : ${report.reposDir}`);
   if (report.selectedHarnesses) {
     lines.push(`  Harnesses         : ${report.selectedHarnesses.map((h) => HARNESS_LABELS[h] || h).join(', ')}`);
+  }
+  if (report.managedHooks) {
+    lines.push(`  Persona hooks     : ${formatManagedPersonasSummary(report.managedHooks)}`);
   }
   sections.push(lines.join('\n'));
   return sections.join('\n');
@@ -861,6 +923,44 @@ async function runCliMain(argv = process.argv.slice(2)) {
   if (opts.mode === 'status') {
     const report = getPersonasStatus(opts);
     process.stdout.write(opts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatStatusReport(report)}\n`);
+    return 0;
+  }
+  if (opts.mode === 'optimize-hooks') {
+    const env = process.env;
+    const home = env.HOME || os.homedir();
+    const selectedHarnesses = normalizeSelectedHarnesses(opts.harnesses);
+    const claudeBin = !selectedHarnesses || selectedHarnesses.has('claude') ? findBinaryOnPath('claude', env) : null;
+    const claudeRoots = !selectedHarnesses || selectedHarnesses.has('claude')
+      ? discoverClaudeConfigRoots(home, env, claudeBin)
+      : [];
+    const flashmob = opts.includeFlashmob !== false
+      ? syncAllHarnesses({
+          dryRun: opts.dryRun,
+          autoPull: false,
+          linkBin: opts.linkBin !== false,
+          mirrorSkills: Boolean(opts.mirrorSkills),
+          antigravityMode: resolveAntigravityMode(opts, env),
+          harnesses: selectedHarnesses ? [...selectedHarnesses] : [],
+          env,
+          home,
+        })
+      : null;
+    const managedHooks = applyManagedPersonasMode({
+      env,
+      home,
+      personaMode: resolvePersonaMode(opts, env),
+      personaCommands: resolvePersonaCommands(opts, env),
+      noDispatcher: Boolean(opts.noDispatcher),
+      dryRun: opts.dryRun,
+      selectedHarnesses,
+      claudeRoots,
+    });
+    const out = { mode: 'optimize-hooks', ok: true, flashmob, managedHooks };
+    process.stdout.write(
+      opts.json
+        ? `${JSON.stringify(out, null, 2)}\n`
+        : `${flashmob ? `${formatSyncReport(flashmob)}\n\n` : ''}Persona hooks: ${formatManagedPersonasSummary(managedHooks)}\n`
+    );
     return 0;
   }
   if (opts.interactive) {

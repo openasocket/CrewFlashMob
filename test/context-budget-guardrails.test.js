@@ -1100,3 +1100,60 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
     );
   }
 });
+
+test('docs/LIMITS-AND-CAPS.md + AGENTS.md enforce two-axis cap discipline and prevent cap-mirror regressions', () => {
+  const limitsDocPath = path.join(ROOT, 'docs', 'LIMITS-AND-CAPS.md');
+  assertNoAncestorSymlinks(limitsDocPath, 'docs/LIMITS-AND-CAPS.md', ROOT);
+  const st = fs.lstatSync(limitsDocPath);
+  assert.equal(st.isSymbolicLink(), false);
+  assert.equal(st.isFile(), true);
+  assert.ok(st.size > 1024, 'docs/LIMITS-AND-CAPS.md must document canonical limits & calculation rules');
+
+  const agentsMd = fs.readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8');
+  assert.match(agentsMd, /docs\/LIMITS-AND-CAPS\.md/, 'AGENTS.md must reference docs/LIMITS-AND-CAPS.md');
+
+  const { DEFAULT_AGENT_TURN_LIMITS } = require('../lib/harness');
+  const { DEFAULT_TIMEOUT_MS } = require('../lib/agent-runner');
+  const { MAX_BOARD_FILE_BYTES: WAVE_BOARD_BYTES } = require('../lib/wave-driver');
+  const { MAX_CLAIMS_FILE_BYTES, MAX_CLAIMS_CLI_OUTPUT_BYTES, MAX_CLAIMS_COUNT } = require('../lib/claim-ledger');
+  const { DEFAULT_REPAIR_WAVE_BUDGET, MAX_REPAIR_WAVE_BUDGET } = require('../lib/turn-cap-control');
+  const {
+    MAX_SOURCE_FILE_BYTES,
+    DEFAULT_MAX_EXPORT_BYTES,
+    CEILING_MAX_EXPORT_BYTES,
+    MAX_HTTP_EXPORT_BYTES,
+    MAX_INDEX_INLINE_PREVIEW_BYTES,
+    MAX_EXPORT_CLI_JSON_BYTES,
+  } = require('../lib/evidence-bundle');
+  const {
+    MAX_RESOURCE_CONFIG_BYTES,
+    MAX_RESOURCE_LIMITS_CLI_BYTES,
+  } = require('../lib/resource-limits');
+
+  // Axis A: CLI JSON stdout ceilings stay strictly at 8 KiB
+  assert.equal(MAX_CLAIMS_CLI_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_EXPORT_CLI_JSON_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_RESOURCE_LIMITS_CLI_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_INDEX_INLINE_PREVIEW_BYTES, 256 * 1024);
+
+  // Axis B: Disk/export/ledger/turn caps mirror canonical CrewFlashMob constants (no silent shrink regressions)
+  assert.equal(MAX_RESOURCE_CONFIG_BYTES, 16 * 1024);
+  assert.ok(
+    MAX_CLAIMS_FILE_BYTES >= 4 * 1024 * 1024 && MAX_CLAIMS_FILE_BYTES >= WAVE_BOARD_BYTES,
+    `MAX_CLAIMS_FILE_BYTES (${MAX_CLAIMS_FILE_BYTES}) must mirror 4 MiB canonical board ceiling`
+  );
+  assert.ok(MAX_CLAIMS_COUNT >= 1000, 'MAX_CLAIMS_COUNT must mirror MAX_TOTAL_FINDINGS (1000)');
+  assert.ok(MAX_SOURCE_FILE_BYTES >= 64 * 1024 * 1024, 'MAX_SOURCE_FILE_BYTES must mirror funnel-audit 64 MiB cap');
+  assert.ok(DEFAULT_MAX_EXPORT_BYTES >= 256 * 1024 * 1024, 'DEFAULT_MAX_EXPORT_BYTES must stay >= 256 MiB');
+  assert.ok(CEILING_MAX_EXPORT_BYTES >= 512 * 1024 * 1024, 'CEILING_MAX_EXPORT_BYTES must stay >= 512 MiB');
+  assert.ok(MAX_HTTP_EXPORT_BYTES >= 64 * 1024 * 1024, 'MAX_HTTP_EXPORT_BYTES must stay >= 64 MiB');
+  assert.ok(
+    DEFAULT_REPAIR_WAVE_BUDGET.maxTurns >= DEFAULT_AGENT_TURN_LIMITS.verifier,
+    `Repair wave default maxTurns (${DEFAULT_REPAIR_WAVE_BUDGET.maxTurns}) must not drop below verifier baseline (${DEFAULT_AGENT_TURN_LIMITS.verifier})`
+  );
+  assert.equal(MAX_REPAIR_WAVE_BUDGET.maxTurns, DEFAULT_AGENT_TURN_LIMITS.hardMax);
+  assert.ok(
+    DEFAULT_REPAIR_WAVE_BUDGET.maxWallSec >= DEFAULT_TIMEOUT_MS / 1000,
+    `Repair wave default maxWallSec (${DEFAULT_REPAIR_WAVE_BUDGET.maxWallSec}) must not drop below DEFAULT_TIMEOUT_MS (${DEFAULT_TIMEOUT_MS / 1000}s)`
+  );
+});

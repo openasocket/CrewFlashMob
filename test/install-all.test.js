@@ -42,10 +42,13 @@ const {
   scrubChildEnv,
   shellSingleQuote,
   formatWindowsCmdShim,
+  isEphemeralTempPath,
+  resolveStandaloneCliDir,
   installLocalBinShims,
   loadAndValidatePersonaManifest,
   registerCrewPresence,
 } = require('../scripts/install-all');
+const { STANDALONE_CLI_BUNDLE_ITEMS } = require('../lib/harness');
 
 test('parseCliArgs handles --antigravity-mode, --mirror-skills, --harness/--harnesses, and fails closed on invalid values', () => {
   assert.equal(parseCliArgs(['--antigravity-skills']).antigravityMode, 'skills');
@@ -1170,5 +1173,88 @@ test('syncClaudeCode syncs sibling ~/.claude-* multi-account profile dirs and sk
   assert.equal(fs.existsSync(path.join(home, '.claude-notes', 'settings.json')), false);
   if (process.platform !== 'win32') {
     assert.equal(fs.readFileSync(path.join(tmp, 'outside-profile', 'settings.json'), 'utf8'), '{}\n');
+  }
+});
+
+test('install-all run from an ephemeral os.tmpdir() clone persists standalone CLI and never points shims at deleted temp dir', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flashmob-temp-home-'));
+  const ephemeralTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-auto-update-deadbeef-'));
+  t.after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(ephemeralTmp, { recursive: true, force: true });
+  });
+
+  const repoRoot = path.resolve(__dirname, '..');
+  const expectedVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
+  const ephemeralRepo = path.join(ephemeralTmp, 'repo');
+  fs.mkdirSync(ephemeralRepo, { recursive: true });
+  for (const item of STANDALONE_CLI_BUNDLE_ITEMS) {
+    const src = path.join(repoRoot, item);
+    if (!fs.existsSync(src)) continue;
+    fs.cpSync(src, path.join(ephemeralRepo, item), { recursive: true, dereference: false });
+  }
+
+  // Unit assertions on temp-path detection & explicit cfm-auto-update-* rejection
+  assert.equal(isEphemeralTempPath(ephemeralRepo, home), true);
+  assert.equal(isEphemeralTempPath(resolveStandaloneCliDir(home), home), false);
+  assert.equal(isEphemeralTempPath(repoRoot, home), false);
+
+  const binDir = path.join(home, '.local', 'bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  assert.throws(
+    () =>
+      installLocalBinShims(home, {
+        targetScript: path.join(ephemeralRepo, 'bin', 'crew-flashmob.js'),
+      }),
+    /ephemeral temp CLI shim target/i
+  );
+
+  // Simulate legacy auto-update running install-all.js directly from inside os.tmpdir()
+  fs.mkdirSync(path.join(home, '.claude', 'plugins'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{}\n', 'utf8');
+  const cfgDir = path.join(home, 'crew-cfg');
+  const run = spawnSync(
+    process.execPath,
+    [path.join(ephemeralRepo, 'scripts', 'install-all.js'), '--no-pull', '--harness', 'claude', '--skip-dashboard', '--json'],
+    {
+      cwd: ephemeralRepo,
+      env: {
+        HOME: home,
+        USERPROFILE: home,
+        CREW_CONFIG_DIR: cfgDir,
+        PATH: '',
+      },
+      encoding: 'utf8',
+      timeout: 20000,
+    }
+  );
+  assert.equal(run.status, 0, `install-all from ephemeral clone failed: ${run.stderr}`);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.cliBin.installed, true);
+  assert.equal(report.cliBin.persisted, true);
+
+  // Immediately delete the ephemeral temp clone, mirroring auto-update finally{}
+  fs.rmSync(ephemeralTmp, { recursive: true, force: true });
+  assert.equal(fs.existsSync(ephemeralRepo), false);
+
+  const expectedCliBin = path.join(resolveStandaloneCliDir(home), 'bin', 'crew-flashmob.js');
+  assert.equal(fs.existsSync(expectedCliBin), true);
+  const shimExt = process.platform === 'win32' ? '.cmd' : '';
+  for (const name of ['crew-flashmob', 'crew-mob']) {
+    const shimPath = path.join(binDir, `${name}${shimExt}`);
+    const shimBody = fs.readFileSync(shimPath, 'utf8');
+    assert.equal(shimBody.includes('cfm-auto-update-'), false);
+    assert.equal(shimBody.includes(ephemeralRepo), false);
+    assert.ok(shimBody.includes(expectedCliBin));
+
+    if (process.platform !== 'win32') {
+      const execRes = spawnSync(shimPath, ['update', 'status', '--json'], {
+        env: { HOME: home, CREW_CONFIG_DIR: cfgDir, PATH: '/usr/bin:/bin' },
+        encoding: 'utf8',
+        timeout: 10000,
+      });
+      assert.equal(execRes.status, 0, `${name} update status failed after temp dir cleanup: ${execRes.stderr}`);
+      assert.equal(JSON.parse(execRes.stdout).installedVersion, expectedVersion);
+    }
   }
 });

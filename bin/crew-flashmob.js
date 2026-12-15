@@ -196,6 +196,37 @@ function loadFunnelAudit() {
   return funnelAuditMod;
 }
 
+let resourceLimitsMod = null;
+function loadResourceLimits() {
+  if (!resourceLimitsMod) {
+    resourceLimitsMod = require('../lib/resource-limits');
+  }
+  return resourceLimitsMod;
+}
+
+function formatResourceLimitsHuman(res) {
+  const hw = res.hardware || {};
+  const ag = res.agents || {};
+  const bg = res.budget || {};
+  const tc = res.toolchains || {};
+  const cgroupNote = hw.cgroupConstrained ? ' [cgroup-capped]' : '';
+  const harnessSummary = Object.entries(res.harnesses || {})
+    .map(([k, v]) => `${k}=${v.maxConcurrentAgents}`)
+    .join(', ');
+  const lines = [
+    `CrewFlashMob Hardware Resource Limits (profile=${res.profile}, enabled=${res.enabled !== false}, mode=${res.mode || 'auto'})`,
+    `  Hardware      : ${hw.platform || process.platform}/${hw.arch || process.arch} · ${hw.effectiveCpuCores} cores (${hw.totalMemGiB} GiB RAM, tier=${hw.tier})${cgroupNote}`,
+    `  Agents        : maxConcurrentAgents=${ag.maxConcurrentAgents} (reserveCores=${bg.reserveCores}, usableCores=${bg.usableCores}, cpuShare/agent=${bg.perAgentCpuShare}, ram/agent=${bg.perAgentMemGiB} GiB)`,
+    `  Harnesses     : ${harnessSummary}`,
+    `  Rust / Cargo  : CARGO_BUILD_JOBS=${tc.rust && tc.rust.cargoBuildJobs} (solo=${tc.rust && tc.rust.cargoSoloBuildJobs}) · RAYON_NUM_THREADS=${tc.rust && tc.rust.rayonNumThreads} · RUST_TEST_THREADS=${tc.rust && tc.rust.rustTestThreads}`,
+    `  Node / JS/TS  : UV_THREADPOOL_SIZE=${tc.node && tc.node.uvThreadpoolSize} · maxOldSpace=${tc.node && tc.node.nodeMaxOldSpaceMb}MB · jest/vitest=${tc.node && tc.node.vitestMaxThreads}`,
+    `  Go / C++      : GOMAXPROCS=${tc.go && tc.go.goMaxProcs} · GOMEMLIMIT=${tc.go && tc.go.goMemLimit} · CMAKE_BUILD_PARALLEL_LEVEL=${tc.cpp && tc.cpp.cmakeBuildParallelLevel} · make -j${tc.cpp && tc.cpp.makeJobs}`,
+    `  Python / JVM  : OMP/BLAS/MKL=${tc.python && tc.python.ompNumThreads} · PYTEST_XDIST_WORKERS=${tc.python && tc.python.pytestXdistWorkers} · GRADLE=${tc.jvm && tc.jvm.gradleMaxWorkers} · MAVEN=${tc.jvm && tc.jvm.mavenThreads}`,
+    `  .NET / Bazel  : DOTNET_MAX_CPU=${tc.dotnet && tc.dotnet.maxCpuCount} · BAZEL_LOCAL_CPUS=${tc.bazel && tc.bazel.localCpuResources}`,
+  ];
+  return lines.join('\n');
+}
+
 function formatFunnelIndexHuman(stage0, cacheDiff = null) {
   const chains = (stage0.directBypassSignals && stage0.directBypassSignals.sourceToSinkChains) || [];
   const crossChains = chains.filter((c) => c.crossSubsystem);
@@ -1260,6 +1291,8 @@ function formatUsage() {
     '                               Resume a paused/timed-out audit from on-disk checkpoint & boards without redoing completed agents or covered files',
     '  turn-cap <config|size|prompt|checkpoint|status> [options]',
     '                               Configure default_quit/timer policy, compute work-volume turn budgets (small/medium/large/xl), run timed turn-cap prompt, or manage checkpoints',
+    '  limits [show|tune|apply|env|reset] [--profile conservative|balanced|aggressive] [--harness <id>] [--cargo] [--dry-run] [--force] [--json]',
+    '                               Auto-tune per-harness agent concurrency and Cargo/Node/Go/C++/Python/JVM build parallelism from host hardware (<= 8 KiB JSON)',
     '  style <train|set|show|lint|reset> [options]',
     '                               $0 stylometric user writing/thinking style trainer, per-agent/all-agent profile manager, and $0 drift linter',
     '  funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json]',
@@ -1432,11 +1465,12 @@ function runCli(argv, io = {}) {
   if (cmd === 'plan') {
     const flags = parseCommandFlags(args, {
       commandName: 'plan',
-      booleans: ['--json', '--semantic-check'],
+      booleans: ['--json', '--semantic-check', '--write-artifacts'],
       values: ['--host', '--model', '--prompt-weight', '--max-turns', '--graph', '--cwd', '--out', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
       numericValues: ['--max-turns', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
     });
     const asJson = flags.has('--json');
+    const writeArtifacts = flags.has('--write-artifacts');
     const cliHost = flags.get('--host') ?? null;
     const cliModel = flags.get('--model') ?? null;
     const cliPromptWeight = flags.get('--prompt-weight') ?? null;
@@ -1532,11 +1566,52 @@ function runCli(argv, io = {}) {
         }),
       };
     }
+    if (writeArtifacts) {
+      const explicitCwdFlag = flags.get('--cwd');
+      if (explicitCwdFlag !== undefined && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+      }
+      const { resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+      const fmRelDir = path.join('.crew', 'flashmob', outputPlan.name);
+      const fmAbsDir = path.resolve(resolvedCwd, fmRelDir);
+      const planAbs = path.join(fmAbsDir, 'plan.json');
+      const boardAbs = path.join(fmAbsDir, 'board.md');
+      assertNoAncestorSymlinks(planAbs, 'flashmob plan.json', resolvedCwd);
+      assertNoAncestorSymlinks(boardAbs, 'flashmob board.md', resolvedCwd);
+      fs.mkdirSync(fmAbsDir, { recursive: true, mode: 0o700 });
+      withExclusiveLock(
+        planAbs,
+        () => {
+          writeAtomicNoFollow(planAbs, `${JSON.stringify(outputPlan, null, 2)}\n`, 'flashmob plan.json', 0o600, resolvedCwd);
+        },
+        { label: 'flashmob plan.json', stopDir: resolvedCwd }
+      );
+      let boardSeeded = false;
+      withExclusiveLock(
+        boardAbs,
+        () => {
+          const boardSt = assertNotSymlinkIfExists(boardAbs, 'flashmob board.md');
+          if (!boardSt) {
+            writeAtomicNoFollow(boardAbs, outputPlan.board, 'flashmob board.md', 0o600, resolvedCwd);
+            boardSeeded = true;
+          } else if (!boardSt.isFile()) {
+            throw new FlashmobError('BadPath', `Invalid board file: must be a regular file (${boardAbs})`);
+          }
+        },
+        { label: 'flashmob board.md', stopDir: resolvedCwd }
+      );
+      outputPlan = {
+        ...outputPlan,
+        planPath: path.relative(resolvedCwd, planAbs).split(path.sep).join('/'),
+        boardPath: path.relative(resolvedCwd, boardAbs).split(path.sep).join('/'),
+        boardSeeded,
+      };
+    }
     return {
       ok: true,
       stdout: asJson
         ? `${JSON.stringify(outputPlan, null, 2)}\n`
-        : `${formatPlanHuman(outputPlan)}${outputPlan.modelProfile ? `\n  Model Profile: ${outputPlan.modelProfile.identity.modelId}@${outputPlan.modelProfile.identity.modelVersion} (tier=${outputPlan.modelProfile.identity.tier}, promptWeight=${outputPlan.modelProfile.profile.promptWeight}, boardCeremony=${outputPlan.modelProfile.profile.boardCeremony}, recommendedTopology=${outputPlan.modelProfile.recommendedTopology || 'flashmob-lean'})` : ''}\n`,
+        : `${formatPlanHuman(outputPlan)}${outputPlan.planPath ? `\n  Artifacts: ${outputPlan.planPath} | ${outputPlan.boardPath} (${outputPlan.boardSeeded ? 'seeded' : 'preserved'})` : ''}${outputPlan.modelProfile ? `\n  Model Profile: ${outputPlan.modelProfile.identity.modelId}@${outputPlan.modelProfile.identity.modelVersion} (tier=${outputPlan.modelProfile.identity.tier}, promptWeight=${outputPlan.modelProfile.profile.promptWeight}, boardCeremony=${outputPlan.modelProfile.profile.boardCeremony}, recommendedTopology=${outputPlan.modelProfile.recommendedTopology || 'flashmob-lean'})` : ''}\n`,
       data: outputPlan,
     };
   }
@@ -1664,9 +1739,10 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'board') {
     const boardHelpText = [
       'Usage:',
+      '  crew-flashmob board init --file <board.md> (--plan <plan.json> | --flashmob <slug>) [--cwd <d>] [--json]',
       '  crew-flashmob board validate --file <board.md> [--json]',
       '  crew-flashmob board post --file <board.md> --flashmob <slug> --number <n> --from <handle> --to <handle> [--body <text>] [--json]',
-      '  crew-flashmob board audit --file <board.md> [--plan <plan.json>] [--max-rounds <n>] [--cwd <d>] [--no-record] [--json]',
+      '  crew-flashmob board audit --file <board.md> [--plan <plan.json>] [--max-rounds <n>] [--harness <id>] [--model <id>] [--cwd <d>] [--no-record] [--json]',
       '  crew-flashmob board feed --file <board.md> --for <handle> [--plan <plan.json>] [--since <n>] [--urgent-only] [--advance-cursor] [--max-bytes <n>] [--graph <p>] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
@@ -1674,10 +1750,144 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     }
     const sub = args.shift();
     if (
-      (sub === 'validate' || sub === 'post' || sub === 'audit' || sub === 'feed') &&
+      (sub === 'init' || sub === 'validate' || sub === 'post' || sub === 'audit' || sub === 'feed') &&
       (args.includes('--help') || args.includes('-h'))
     ) {
       return { ok: true, exitCode: 0, stdout: `${boardHelpText}\n` };
+    }
+    if (sub === 'init') {
+      const flags = parseCommandFlags(args, {
+        commandName: 'board init',
+        booleans: ['--json'],
+        values: ['--file', '--plan', '--flashmob', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const fileFlag = flags.get('--file');
+      const planFlag = flags.get('--plan');
+      const flashmobFlag = flags.get('--flashmob');
+      if (!fileFlag) throw new Error('Missing required --file <board.md>');
+      if (fileFlag.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --file: ${fileFlag}`);
+      }
+      const explicitCwdFlag = flags.get('--cwd');
+      if (explicitCwdFlag !== undefined && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+      }
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+      const enforceContainment = explicitCwdFlag !== undefined;
+      const fileTarget = resolveOptionalCwdPath(fileFlag, hasExplicitCwd, rawCwd);
+      const resolvedBoard = path.resolve(fileTarget);
+      if (enforceContainment) {
+        const rel = path.relative(resolvedCwd, resolvedBoard);
+        if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+          throw new FlashmobError('PathTraversal', `Refusing --file outside working directory: ${fileFlag}`);
+        }
+      }
+      const stopDir = enforceContainment ? resolvedCwd : null;
+      assertNoAncestorSymlinks(resolvedBoard, 'board file', stopDir);
+
+      let seededText = null;
+      let expectedSlug = flashmobFlag ? String(flashmobFlag).trim() : null;
+      if (planFlag !== undefined) {
+        if (planFlag.trim().split(/[\\/]+/).includes('..')) {
+          throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --plan: ${planFlag}`);
+        }
+        const planTarget = resolveOptionalCwdPath(planFlag, hasExplicitCwd, rawCwd);
+        assertNoAncestorSymlinks(planTarget, 'plan file', stopDir);
+        const rawPlan = readRegularFileBounded(path.resolve(planTarget), MAX_PLAN_BYTES, 'plan file', stopDir);
+        let parsedPlan;
+        try {
+          parsedPlan = JSON.parse(rawPlan);
+        } catch (err) {
+          throw new Error(`Invalid JSON in --plan: ${err.message}`);
+        }
+        const resolvedPlan = resolveBoardAuditPlanInput(parsedPlan, env, '--plan');
+        const slugHint = expectedSlug || (slugOk(path.basename(path.dirname(resolvedBoard))) ? path.basename(path.dirname(resolvedBoard)) : null);
+        if (typeof resolvedPlan.board === 'string' && resolvedPlan.board.trim()) {
+          const parsedSeed = parseBoard(resolvedPlan.board);
+          seededText = resolvedPlan.board;
+          expectedSlug = expectedSlug || parsedSeed.flashmob;
+        } else if (Array.isArray(resolvedPlan.waves)) {
+          const matchingWave = resolvedPlan.waves.find(
+            (w) => w && w.plan && typeof w.plan.board === 'string' && (!slugHint || w.flashmob === slugHint || w.plan.name === slugHint)
+          );
+          if (matchingWave) {
+            const parsedSeed = parseBoard(matchingWave.plan.board);
+            seededText = matchingWave.plan.board;
+            expectedSlug = expectedSlug || parsedSeed.flashmob;
+          }
+        }
+        if (!seededText) {
+          const { normalizeAuditPlanInput, selectNormalizedPlanForBoard } = loadBoardAudit();
+          const bundle = normalizeAuditPlanInput(resolvedPlan);
+          const selected = selectNormalizedPlanForBoard(bundle, slugHint);
+          const seedSlug = expectedSlug || (selected && selected.name) || slugHint;
+          if (!seedSlug || !slugOk(seedSlug)) {
+            throw new FlashmobError('BadName', 'Unable to infer valid flashmob slug from --plan or --file');
+          }
+          expectedSlug = seedSlug;
+          const rosterTokens = (selected && Array.isArray(selected.members) ? selected.members : []).map((m) => {
+            const role = typeof m.role === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(m.role) ? m.role : m.kind;
+            return ` @${m.handle} ${role}`;
+          });
+          seededText = appendBoardPost('', seedSlug, 1, 'coordinator', 'all', `Roster:${rosterTokens.join('')}`);
+        }
+      } else {
+        const inferred = expectedSlug || (slugOk(path.basename(path.dirname(resolvedBoard))) ? path.basename(path.dirname(resolvedBoard)) : null);
+        if (!inferred || !slugOk(inferred)) {
+          throw new FlashmobError('BadName', 'Missing --plan <plan.json> or valid --flashmob <slug>');
+        }
+        expectedSlug = inferred;
+        seededText = appendBoardPost('', expectedSlug, 1, 'coordinator', 'all', 'Roster: @coordinator monitor');
+      }
+
+      const initResult = withExclusiveLock(
+        resolvedBoard,
+        () => {
+          const existingStat = assertNoAncestorSymlinks(resolvedBoard, 'board file', stopDir);
+          if (existingStat) {
+            if (!existingStat.isFile()) {
+              throw new FlashmobError('BadPath', `Invalid board file: must be a regular file (${fileFlag})`);
+            }
+            const parsedExisting = parseBoard(readRegularFileBounded(resolvedBoard, MAX_BOARD_BYTES, 'board file', stopDir));
+            if (expectedSlug && parsedExisting.flashmob !== expectedSlug) {
+              throw new FlashmobError(
+                'BoardFlashmob',
+                `Existing board belongs to '${parsedExisting.flashmob}', expected '${expectedSlug}'`
+              );
+            }
+            return {
+              ok: true,
+              created: false,
+              idempotent: true,
+              flashmob: parsedExisting.flashmob,
+              postCount: parsedExisting.posts.length,
+              boardPath: enforceContainment ? path.relative(resolvedCwd, resolvedBoard).split(path.sep).join('/') : resolvedBoard,
+            };
+          }
+          writeAtomicNoFollow(resolvedBoard, seededText, 'board file', 0o600, stopDir);
+          const parsedSeeded = parseBoard(seededText);
+          return {
+            ok: true,
+            created: true,
+            idempotent: false,
+            flashmob: parsedSeeded.flashmob,
+            postCount: parsedSeeded.posts.length,
+            boardPath: enforceContainment ? path.relative(resolvedCwd, resolvedBoard).split(path.sep).join('/') : resolvedBoard,
+          };
+        },
+        { label: 'board file', stopDir }
+      );
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson
+          ? `${JSON.stringify(initResult)}\n`
+          : initResult.created
+            ? `Initialized board (${initResult.flashmob}, ${initResult.postCount} post(s)) -> ${initResult.boardPath}\n`
+            : `Board already initialized (${initResult.flashmob}, ${initResult.postCount} post(s)) -> ${initResult.boardPath}\n`,
+        data: initResult,
+      };
     }
     if (sub === 'validate') {
       const flags = parseCommandFlags(args, {
@@ -1754,6 +1964,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       // Validate stateless post fields before locking so invalid calls never create parent dirs or contend on .lock.
       validateBoardPostInput(flashmob, number, from, to, body);
 
+      let updatedBoardText = '';
       withExclusiveLock(
         file,
         () => {
@@ -1769,9 +1980,48 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
             );
           }
           writeAtomicNoFollow(file, updated, 'board file', 0o600);
+          updatedBoardText = updated;
         },
         { label: 'board file' }
       );
+      if (
+        updatedBoardText &&
+        (body.includes('FINDING') || /\b(approved|pass|passed|ship|lgtm|verified|merge)\b/i.test(body))
+      ) {
+        try {
+          const resolvedBoardPath = path.resolve(file);
+          const telemetryCwd = resolveBoardWorkspaceRoot(resolvedBoardPath, false, path.resolve(io.cwd || process.cwd()));
+          let siblingPlan;
+          const siblingPlanPath = path.join(path.dirname(resolvedBoardPath), 'plan.json');
+          try {
+            assertNoAncestorSymlinks(siblingPlanPath, 'plan file', path.dirname(resolvedBoardPath));
+            const pSt = assertNotSymlinkIfExists(siblingPlanPath, 'plan file');
+            if (pSt && pSt.isFile() && pSt.size > 0 && pSt.size <= MAX_PLAN_BYTES) {
+              siblingPlan = JSON.parse(readRegularFileBounded(siblingPlanPath, MAX_PLAN_BYTES, 'plan file', path.dirname(resolvedBoardPath)));
+            }
+          } catch {
+            siblingPlan = undefined;
+          }
+          const { extractVerifiedWinsFromBoard, syncVerifiedWinsToGlobalTelemetry } = loadHqTelemetry();
+          const harvested = extractVerifiedWinsFromBoard({
+            boardText: updatedBoardText,
+            boardPath: resolvedBoardPath,
+            plan: siblingPlan,
+            flashmobSlug: flashmob,
+            cwd: telemetryCwd,
+            env,
+          });
+          if (harvested.wins.length > 0) {
+            syncVerifiedWinsToGlobalTelemetry(harvested.wins, {
+              env,
+              cwd: telemetryCwd,
+              lastEvent: 'board-post',
+            });
+          }
+        } catch {
+          // Fail-open: board post must never fail on local telemetry harvesting
+        }
+      }
       const result = { ok: true, file, flashmob, number, from, to };
       return {
         ok: true,
@@ -1783,11 +2033,13 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       const flags = parseCommandFlags(args, {
         commandName: 'board audit',
         booleans: ['--json', '--no-record'],
-        values: ['--file', '--plan', '--max-rounds', '--cwd'],
+        values: ['--file', '--plan', '--max-rounds', '--harness', '--model', '--cwd'],
         numericValues: ['--max-rounds'],
       });
       const asJson = flags.has('--json');
       const noRecord = flags.has('--no-record');
+      const harnessFlag = flags.get('--harness');
+      const modelFlag = flags.get('--model');
       const fileFlag = flags.get('--file');
       if (!fileFlag) {
         throw new Error('Missing required --file <path>');
@@ -1843,6 +2095,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
             plan,
             flashmobSlug: report.flashmob || '',
             auditReport: report,
+            harness: harnessFlag || undefined,
+            modelId: modelFlag || undefined,
             cwd: telemetryCwd,
             env,
             settleMode: 'audit',
@@ -2017,15 +2271,18 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     if (sub === 'ingest-output') {
       const flags = parseCommandFlags(args, {
         commandName: 'wave ingest-output',
-        booleans: ['--json'],
-        values: ['--file', '--plan', '--from', '--to', '--body', '--cwd'],
+        booleans: ['--json', '--record-live'],
+        values: ['--file', '--plan', '--from', '--to', '--body', '--harness', '--model', '--cwd'],
         allowFreeTextValues: ['--body'],
       });
       const asJson = flags.has('--json');
+      const recordLive = flags.has('--record-live');
       const fileFlag = flags.get('--file');
       const planFlag = flags.get('--plan');
       const from = flags.get('--from');
       const to = flags.get('--to');
+      const harnessFlag = flags.get('--harness');
+      const modelFlag = flags.get('--model');
       if (!fileFlag) throw new Error('Missing required --file <board.md>');
       if (!planFlag) throw new Error('Missing required --plan <plan.json>');
       if (!from) throw new Error('Missing required --from <handle>');
@@ -2077,24 +2334,44 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       });
 
       // Fail-open auto-recording of deduplicated verifier wave_events on verdict posts
+      // (and full model_runs + wins.jsonl live settlement when --record-live is passed).
       try {
-        const { classifyVerdictPostBody, extractBoardLiveTelemetry } = loadHqTelemetry();
+        const {
+          classifyVerdictPostBody,
+          extractBoardLiveTelemetry,
+          recordLiveFlashmobFromBoard,
+        } = loadHqTelemetry();
         if (classifyVerdictPostBody(body) !== null) {
           const resolvedBoardPath = path.resolve(fileTarget);
           const updatedBoardText = readRegularFileBounded(resolvedBoardPath, MAX_BOARD_BYTES, 'board file');
           const telemetryCwd = resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCwd);
-          const extracted = extractBoardLiveTelemetry({
-            boardText: updatedBoardText,
-            plan,
-            cwd: telemetryCwd,
-            env,
-          });
-          if (extracted.waveEvents.length > 0) {
-            const { recordWaveEventsDeduplicated } = loadWaveTelemetry();
-            recordWaveEventsDeduplicated(extracted.waveEvents, {
+          if (recordLive) {
+            recordLiveFlashmobFromBoard({
+              boardText: updatedBoardText,
+              boardPath: resolvedBoardPath,
+              plan,
+              harness: harnessFlag || undefined,
+              modelId: modelFlag || undefined,
+              cwd: telemetryCwd,
+              env,
+              settleMode: 'live',
+            });
+          } else {
+            const extracted = extractBoardLiveTelemetry({
+              boardText: updatedBoardText,
+              plan,
+              harness: harnessFlag || undefined,
+              modelId: modelFlag || undefined,
               cwd: telemetryCwd,
               env,
             });
+            if (extracted.waveEvents.length > 0) {
+              const { recordWaveEventsDeduplicated } = loadWaveTelemetry();
+              recordWaveEventsDeduplicated(extracted.waveEvents, {
+                cwd: telemetryCwd,
+                env,
+              });
+            }
           }
         }
       } catch {
@@ -3754,7 +4031,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
               boardPaths,
               status: decision.timedOut ? 'paused_timeout' : 'paused_turn_cap',
               pauseReason: decision.reason,
-              defaultQuitApplied: Boolean(decision.timedOut && decision.default_quit),
+              defaultQuitApplied: Boolean(decision.default_quit && decision.decision === 'stop'),
               currentLimit: decision.currentLimit,
               nextMaxTurns: decision.suggestedMaxTurns,
               env,
@@ -5301,15 +5578,18 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       values: ['--event', '--harness', '--cwd'],
     });
     const asJson = flags.has('--json');
+    const eventName = flags.get('--event') || 'hook';
     const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
     let evt = {};
-    try {
-      const rawIn = readStdin(MAX_STDIN_BYTES).trim();
-      if (rawIn.startsWith('{')) evt = JSON.parse(rawIn);
-    } catch {}
+    if (eventName !== 'hud-refresh' || io.stdinText !== undefined) {
+      try {
+        const rawIn = readStdin(MAX_STDIN_BYTES).trim();
+        if (rawIn.startsWith('{')) evt = JSON.parse(rawIn);
+      } catch {}
+    }
     const { ingestHookEvent } = loadHqTelemetry();
     const res = ingestHookEvent(evt, {
-      event: flags.get('--event') || 'hook',
+      event: eventName,
       harness: flags.get('--harness') || 'claude',
       cwd: resolvedCwd,
       env,
@@ -5714,6 +5994,216 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       ok: true,
       stdout: asJson ? `${JSON.stringify(status)}\n` : `${lines.join('\n')}\n`,
       data: status,
+    };
+  }
+
+  if (cmd === 'limits' || cmd === 'resource-limits') {
+    const sub = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : 'show';
+    const subArgs = args[0] && !args[0].startsWith('-') ? args.slice(1) : args;
+    if (!['show', 'tune', 'apply', 'env', 'reset'].includes(sub)) {
+      throw new Error(`Unknown limits subcommand: ${sub} (expected: show, tune, apply, env, reset)`);
+    }
+
+    const {
+      MAX_RESOURCE_LIMITS_CLI_BYTES,
+      resolveEffectiveResourceLimits,
+      saveResourceLimitsConfig,
+      resetResourceLimitsConfig,
+      applyResourceLimitsToHarnesses,
+      formatShellExports,
+      capResourceLimitsJson,
+    } = loadResourceLimits();
+
+    const parseOptionalNonNegInt = (flags, flagName) => {
+      const raw = flags.get(flagName);
+      if (raw === undefined) return undefined;
+      if (!/^\d+$/.test(String(raw).trim())) {
+        throw new Error(`Invalid ${flagName} "${raw}": expected non-negative integer`);
+      }
+      return Number.parseInt(String(raw).trim(), 10);
+    };
+
+    if (sub === 'reset') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'limits reset',
+        booleans: ['--json'],
+      });
+      const asJson = flags.has('--json');
+      const res = resetResourceLimitsConfig(env);
+      const payload = capResourceLimitsJson({ ok: true, ...res }, MAX_RESOURCE_LIMITS_CLI_BYTES);
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(payload)}\n`
+          : res.removed
+            ? `Reset ${res.configPath} (reverted to automatic hardware defaults)\n`
+            : `No saved resource-limits config found at ${res.configPath}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'tune') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'limits tune',
+        booleans: ['--json', '--auto', '--enable', '--disable'],
+        values: ['--profile', '--max-agents', '--cargo-jobs', '--reserve-cores', '--cpus', '--mem-gb'],
+        numericValues: ['--max-agents', '--cargo-jobs', '--reserve-cores', '--cpus', '--mem-gb'],
+      });
+      const asJson = flags.has('--json');
+      if (flags.has('--enable') && flags.has('--disable')) {
+        throw new Error('Cannot pass both --enable and --disable');
+      }
+      const patch = {};
+      if (flags.get('--profile') !== undefined) patch.profile = flags.get('--profile');
+      if (flags.has('--auto')) patch.mode = 'auto';
+      if (flags.has('--enable')) patch.enabled = true;
+      if (flags.has('--disable')) patch.enabled = false;
+      const maxAgents = parseOptionalPositiveIntFlag(flags, '--max-agents');
+      const cargoBuildJobs = parseOptionalPositiveIntFlag(flags, '--cargo-jobs');
+      const reserveCores = parseOptionalNonNegInt(flags, '--reserve-cores');
+      if (maxAgents !== undefined) patch.maxAgents = maxAgents;
+      if (cargoBuildJobs !== undefined) patch.cargoBuildJobs = cargoBuildJobs;
+      if (reserveCores !== undefined) patch.reserveCores = reserveCores;
+      const hwOverride = {};
+      const cpus = parseOptionalPositiveIntFlag(flags, '--cpus');
+      const memGb = parseOptionalPositiveIntFlag(flags, '--mem-gb');
+      if (cpus !== undefined) hwOverride.cpuCores = cpus;
+      if (memGb !== undefined) hwOverride.totalMemBytes = memGb * 1024 * 1024 * 1024;
+
+      const saved = saveResourceLimitsConfig(patch, env, Object.keys(hwOverride).length > 0 ? hwOverride : null);
+      const effective = resolveEffectiveResourceLimits({
+        env,
+        hardware: Object.keys(hwOverride).length > 0 ? hwOverride : undefined,
+      });
+      const payload = capResourceLimitsJson(
+        {
+          ok: true,
+          configPath: saved.configPath,
+          ...effective,
+        },
+        MAX_RESOURCE_LIMITS_CLI_BYTES
+      );
+      return {
+        ok: true,
+        stdout: asJson
+          ? `${JSON.stringify(payload)}\n`
+          : `Saved hardware resource limits to ${saved.configPath}\n${formatResourceLimitsHuman(effective)}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'apply') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'limits apply',
+        booleans: ['--json', '--dry-run', '--force', '--cargo', '--create-missing'],
+        values: ['--harness', '--profile', '--max-agents', '--cargo-jobs', '--reserve-cores', '--cpus', '--mem-gb'],
+        numericValues: ['--max-agents', '--cargo-jobs', '--reserve-cores', '--cpus', '--mem-gb'],
+      });
+      const asJson = flags.has('--json');
+      const rawHarness = flags.get('--harness');
+      const harnesses = rawHarness
+        ? rawHarness.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+        : ['claude', 'codex'];
+      const hwOverride = {};
+      const cpus = parseOptionalPositiveIntFlag(flags, '--cpus');
+      const memGb = parseOptionalPositiveIntFlag(flags, '--mem-gb');
+      if (cpus !== undefined) hwOverride.cpuCores = cpus;
+      if (memGb !== undefined) hwOverride.totalMemBytes = memGb * 1024 * 1024 * 1024;
+
+      const applied = applyResourceLimitsToHarnesses({
+        env,
+        dryRun: flags.has('--dry-run'),
+        force: flags.has('--force'),
+        includeCargo: flags.has('--cargo'),
+        createMissing: flags.has('--create-missing'),
+        harnesses,
+        profile: flags.get('--profile'),
+        maxAgents: parseOptionalPositiveIntFlag(flags, '--max-agents'),
+        cargoBuildJobs: parseOptionalPositiveIntFlag(flags, '--cargo-jobs'),
+        reserveCores: parseOptionalNonNegInt(flags, '--reserve-cores'),
+        hardware: Object.keys(hwOverride).length > 0 ? hwOverride : undefined,
+      });
+      const payload = capResourceLimitsJson(applied, MAX_RESOURCE_LIMITS_CLI_BYTES);
+      const lines = [
+        `CrewFlashMob Resource Limits Apply (${applied.dryRun ? 'DRY RUN · ' : ''}profile=${applied.profile}, agents=${applied.agents.maxConcurrentAgents}, cargo=${applied.toolchains.rust.cargoBuildJobs})`,
+        ...applied.actions.map((a) => `  - ${a.target.padEnd(12)} ${a.path}: ${a.status}`),
+      ];
+      return {
+        ok: true,
+        stdout: asJson ? `${JSON.stringify(payload)}\n` : `${lines.join('\n')}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'env') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'limits env',
+        booleans: ['--json', '--node-options'],
+        values: ['--shell', '--harness', '--profile', '--max-agents', '--cargo-jobs', '--reserve-cores', '--cpus', '--mem-gb'],
+        numericValues: ['--max-agents', '--cargo-jobs', '--reserve-cores', '--cpus', '--mem-gb'],
+      });
+      const asJson = flags.has('--json');
+      const shell = flags.get('--shell') || 'posix';
+      const harness = flags.get('--harness') || null;
+      const includeNodeOptions = flags.has('--node-options');
+      const hwOverride = {};
+      const cpus = parseOptionalPositiveIntFlag(flags, '--cpus');
+      const memGb = parseOptionalPositiveIntFlag(flags, '--mem-gb');
+      if (cpus !== undefined) hwOverride.cpuCores = cpus;
+      if (memGb !== undefined) hwOverride.totalMemBytes = memGb * 1024 * 1024 * 1024;
+
+      const effective = resolveEffectiveResourceLimits({
+        env,
+        harness,
+        profile: flags.get('--profile'),
+        maxAgents: parseOptionalPositiveIntFlag(flags, '--max-agents'),
+        cargoBuildJobs: parseOptionalPositiveIntFlag(flags, '--cargo-jobs'),
+        reserveCores: parseOptionalNonNegInt(flags, '--reserve-cores'),
+        includeNodeOptions,
+        hardware: Object.keys(hwOverride).length > 0 ? hwOverride : undefined,
+      });
+      if (asJson) {
+        const payload = capResourceLimitsJson(
+          { ok: true, schema: effective.schema, profile: effective.profile, harness, env: effective.env },
+          MAX_RESOURCE_LIMITS_CLI_BYTES
+        );
+        return { ok: true, stdout: `${JSON.stringify(payload)}\n`, data: payload };
+      }
+      return {
+        ok: true,
+        stdout: formatShellExports(effective, { shell, harness, includeNodeOptions }),
+        data: effective,
+      };
+    }
+
+    // default: `show`
+    const flags = parseCommandFlags(subArgs, {
+      commandName: 'limits show',
+      booleans: ['--json'],
+      values: ['--profile', '--harness', '--max-agents', '--cargo-jobs', '--reserve-cores', '--cpus', '--mem-gb'],
+      numericValues: ['--max-agents', '--cargo-jobs', '--reserve-cores', '--cpus', '--mem-gb'],
+    });
+    const asJson = flags.has('--json');
+    const hwOverride = {};
+    const cpus = parseOptionalPositiveIntFlag(flags, '--cpus');
+    const memGb = parseOptionalPositiveIntFlag(flags, '--mem-gb');
+    if (cpus !== undefined) hwOverride.cpuCores = cpus;
+    if (memGb !== undefined) hwOverride.totalMemBytes = memGb * 1024 * 1024 * 1024;
+
+    const effective = resolveEffectiveResourceLimits({
+      env,
+      harness: flags.get('--harness') || null,
+      profile: flags.get('--profile'),
+      maxAgents: parseOptionalPositiveIntFlag(flags, '--max-agents'),
+      cargoBuildJobs: parseOptionalPositiveIntFlag(flags, '--cargo-jobs'),
+      reserveCores: parseOptionalNonNegInt(flags, '--reserve-cores'),
+      hardware: Object.keys(hwOverride).length > 0 ? hwOverride : undefined,
+    });
+    const payload = capResourceLimitsJson({ ok: true, ...effective }, MAX_RESOURCE_LIMITS_CLI_BYTES);
+    return {
+      ok: true,
+      stdout: asJson ? `${JSON.stringify(payload)}\n` : `${formatResourceLimitsHuman(effective)}\n`,
+      data: payload,
     };
   }
 

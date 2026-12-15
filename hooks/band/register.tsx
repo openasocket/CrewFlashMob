@@ -36,8 +36,11 @@ import {
 } from './analyzer'
 import {
   DEFAULT_AUTO_UPDATE_INTERVAL_HOURS,
+  DEFAULT_STATUS_CACHE_REFRESH_MS,
   SUPPORTED_PROMPT_WEIGHTS,
   formatCompactVvuBadge,
+  hasStatusCacheChanged,
+  isCrewValueToolCall,
   isHudHidden,
   launchDashboardInBrowser,
   maybeTriggerBandAutoUpdate,
@@ -46,6 +49,7 @@ import {
   readAutoUpdateSetting,
   readSavedPromptWeight,
   readStatusCache,
+  refreshBandCrewValue,
   runManualBandUpdateCheck,
   scanWorkspaceRoster as scanWorkspaceRosterWithParsers,
 } from './actions.mjs'
@@ -86,9 +90,28 @@ const INITIAL_HUD_STATE: CrewHudState = {
 }
 
 const hudAtom = atom({ plugin: 'crew-flashmob', key: 'hud' } as const, INITIAL_HUD_STATE)
+let lastStatusCachePollMs = 0
 const readHud = async ($: EngineInterface): Promise<CrewHudState> => ({
   ...INITIAL_HUD_STATE,
   ...(await read($, hudAtom)),
+})
+
+const applyStatusCachePatch = (
+  s: CrewHudState,
+  cache: {
+    installedAgents: number
+    totalVerifiedVvu: number
+    verifiedWins: number
+    readinessGrade: string | null
+    vibesActive: boolean
+  }
+): CrewHudState => ({
+  ...s,
+  installedAgents: cache.installedAgents || s.installedAgents,
+  totalVerifiedVvu: cache.totalVerifiedVvu,
+  verifiedWins: cache.verifiedWins,
+  readinessGrade: cache.readinessGrade,
+  vibesActive: cache.vibesActive,
 })
 
 const basenameOf = (p: string) => {
@@ -167,14 +190,18 @@ export const register: Register = (on) => {
 
   on('prompt.submit', async ($, evt, next) => {
     const clean = evt.text.trim()
+    const cache = await readStatusCache($)
+    lastStatusCachePollMs = Date.now()
     if (evt.origin.kind !== 'plugin' && clean !== '') {
       const mentions = detectRosterMentionsInText(clean)
       const firstLine = clean.split(/\r?\n/)[0]?.slice(0, 120) ?? ''
       await update($, hudAtom, (s) => ({
-        ...s,
+        ...applyStatusCachePatch(s, cache),
         taskTitle: s.taskTitle === '' && !clean.startsWith('/') ? firstLine : s.taskTitle,
         engagedRoster: mentions.length > 0 ? mergeEngagedRoster(s.engagedRoster, mentions) : s.engagedRoster,
       }))
+    } else {
+      await update($, hudAtom, (s) => (hasStatusCacheChanged(s, cache) ? applyStatusCachePatch(s, cache) : s))
     }
     return next(evt)
   }).catch(($, evt, next) => next(evt))
@@ -210,6 +237,19 @@ export const register: Register = (on) => {
         const testStatus = evaluateTestOutput(outcome.text ?? '', Boolean(outcome.isError))
         await update($, hudAtom, (s) => ({ ...s, testStatus }))
       }
+      if (isCrewValueToolCall('Bash', evt as Record<string, unknown>)) {
+        const cache = await readStatusCache($)
+        lastStatusCachePollMs = Date.now()
+        await update($, hudAtom, (s) => (hasStatusCacheChanged(s, cache) ? applyStatusCachePatch(s, cache) : s))
+      }
+      return outcome
+    }
+
+    if (evt.tool === 'Agent' || String(evt.tool) === 'Task') {
+      const outcome = await next(evt)
+      const cache = await readStatusCache($)
+      lastStatusCachePollMs = Date.now()
+      await update($, hudAtom, (s) => (hasStatusCacheChanged(s, cache) ? applyStatusCachePatch(s, cache) : s))
       return outcome
     }
 
@@ -241,18 +281,28 @@ export const register: Register = (on) => {
         testStatus: nextTestStatus,
       }
     })
+    if (isCrewValueToolCall(evt.tool, evt as Record<string, unknown>)) {
+      const repo = await $.session.repo().catch(() => null)
+      const rootDir = repo?.root ?? (await $.session.cwd())
+      void refreshBandCrewValue($, rootDir, { harvest: true })
+        .then((cache) => {
+          lastStatusCachePollMs = Date.now()
+          return update($, hudAtom, (s) => (hasStatusCacheChanged(s, cache) ? applyStatusCachePatch(s, cache) : s))
+        })
+        .catch(() => {})
+    }
     return outcome
   }).catch(($, evt, next) => next(evt))
 
   on('turn.complete', async ($, evt, next) => {
     const turnUsage = evt.usage
     if (evt.agentId !== undefined) {
-      if (turnUsage) {
-        await update($, hudAtom, (s) => ({
-          ...s,
-          tokenBuckets: accumulateTokenBuckets(s.tokenBuckets, turnUsage),
-        }))
-      }
+      const subCache = await readStatusCache($)
+      lastStatusCachePollMs = Date.now()
+      await update($, hudAtom, (s) => ({
+        ...(hasStatusCacheChanged(s, subCache) ? applyStatusCachePatch(s, subCache) : s),
+        tokenBuckets: turnUsage ? accumulateTokenBuckets(s.tokenBuckets, turnUsage) : s.tokenBuckets,
+      }))
       return next(evt)
     }
 
@@ -268,7 +318,7 @@ export const register: Register = (on) => {
       const currentTotalCost = sessionUsage?.cost?.usd ?? s.baselineCostUsd
       const turnDeltaCost = currentTotalCost >= s.baselineCostUsd ? currentTotalCost - s.baselineCostUsd : currentTotalCost
       return {
-        ...s,
+        ...applyStatusCachePatch(s, cache),
         baselineCostUsd: currentTotalCost,
         taskCostUsd: sessionUsage?.cost?.usd ?? s.taskCostUsd + turnDeltaCost,
         turnCount: totalTurns || s.turnCount + 1,
@@ -281,16 +331,15 @@ export const register: Register = (on) => {
         installedVersion: autoUpd.installedVersion,
         latestVersion: autoUpd.latestVersion,
         lastCheckedAt: autoUpd.lastCheckedAt,
-        installedAgents: cache.installedAgents || s.installedAgents,
-        totalVerifiedVvu: cache.totalVerifiedVvu,
-        verifiedWins: cache.verifiedWins,
-        readinessGrade: cache.readinessGrade,
-        vibesActive: cache.vibesActive,
         activeBoards: wsRoster.activeBoards,
         activeSlug: wsRoster.activeSlug,
         engagedRoster: mergeEngagedRoster(s.engagedRoster, wsRoster.roster),
       }
     })
+
+    // Reset cache poll timer so the immediate post-Stop ui.render picks up
+    // newly harvested wins written asynchronously by Claude's Stop hook.
+    lastStatusCachePollMs = 0
 
     void maybeTriggerBandAutoUpdate($, autoUpd).catch(() => {})
 
@@ -300,7 +349,16 @@ export const register: Register = (on) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, evt, next) => {
     if (evt.props.hasSurvey || (await isHudHidden($))) return next(evt)
     const downstream = await next(evt).catch(() => undefined)
-    const state = await readHud($)
+    let state = await readHud($)
+    const nowMs = Date.now()
+    if (nowMs - lastStatusCachePollMs >= DEFAULT_STATUS_CACHE_REFRESH_MS) {
+      lastStatusCachePollMs = nowMs
+      const freshCache = await readStatusCache($)
+      if (hasStatusCacheChanged(state, freshCache)) {
+        state = applyStatusCachePatch(state, freshCache)
+        void update($, hudAtom, (s) => (hasStatusCacheChanged(s, freshCache) ? applyStatusCachePatch(s, freshCache) : s)).catch(() => {})
+      }
+    }
     const rosterCompact = formatRosterCompact(state.engagedRoster, 6)
     const cachePct = computeCacheHitPercent(state.tokenBuckets)
     const vvuBadge = formatCompactVvuBadge(state.totalVerifiedVvu, state.verifiedWins)
@@ -372,27 +430,23 @@ export const register: Register = (on) => {
     const refreshHud = async () => {
       const repo = await $.session.repo().catch(() => null)
       const rootDir = repo?.root ?? (await $.session.cwd())
-      const cache = await readStatusCache($)
+      const cache = await refreshBandCrewValue($, rootDir, { harvest: true })
+      lastStatusCachePollMs = Date.now()
       const autoUpd = await readAutoUpdateSetting($)
       const wsRoster = await scanWorkspaceRoster($, rootDir)
       await update($, hudAtom, (s) => ({
-        ...s,
+        ...applyStatusCachePatch(s, cache),
         autoUpdateEnabled: autoUpd.enabled,
         autoUpdateIntervalHours: autoUpd.intervalHours,
         autoUpdateStatus: autoUpd.status,
         installedVersion: autoUpd.installedVersion,
         latestVersion: autoUpd.latestVersion,
         lastCheckedAt: autoUpd.lastCheckedAt,
-        installedAgents: cache.installedAgents,
-        totalVerifiedVvu: cache.totalVerifiedVvu,
-        verifiedWins: cache.verifiedWins,
-        readinessGrade: cache.readinessGrade,
-        vibesActive: cache.vibesActive,
         activeBoards: wsRoster.activeBoards,
         activeSlug: wsRoster.activeSlug,
         engagedRoster: mergeEngagedRoster(s.engagedRoster, wsRoster.roster),
       }))
-      $.ui.toast('Crew HQ status & roster refreshed')
+      $.ui.toast(`Crew HQ refreshed · ${cache.totalVerifiedVvu.toFixed(1)} VV (${cache.verifiedWins} wins)`)
     }
 
     const triggerPlan = () =>

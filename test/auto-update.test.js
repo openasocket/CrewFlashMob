@@ -25,6 +25,7 @@ const {
   maybeSpawnBackgroundUpdateCheck,
 } = require('../lib/auto-update');
 const { renderStatusBar } = require('../lib/status-bar');
+const { STANDALONE_CLI_BUNDLE_ITEMS } = require('../lib/harness');
 const { runCli } = require('../bin/crew-flashmob');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -620,6 +621,112 @@ test('7. auto-update also updates ONLY already-installed outdated Crew personas 
     assert.equal(JSON.parse(cfgOn.stdout).updatePersonas, true);
     const statusHuman = runCli(['update', 'status'], { env: cliEnv });
     assert.match(statusHuman.stdout, /installed personas: ENABLED/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('8. Strategy 2 (release-clone-install) stages persistent standalone CLI and never leaves ~/.local/bin shims pointing into deleted os.tmpdir()', () => {
+  const tmp = makeTempDir('cfm-auto-upd-strat2-');
+  const fakeHome = path.join(tmp, 'home');
+  const cfgDir = path.join(tmp, 'crew-cfg');
+  const fakeCachedRoot = path.join(fakeHome, '.claude', 'plugins', 'cache', 'crew-flashmob', 'crew-flashmob', '0.8.4');
+  const binDir = path.join(fakeHome, '.local', 'bin');
+  const repoPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const targetVer = repoPkg.version;
+  const isWin = process.platform === 'win32';
+  const shimExt = isWin ? '.cmd' : '';
+
+  fs.mkdirSync(fakeCachedRoot, { recursive: true });
+  fs.writeFileSync(path.join(fakeCachedRoot, 'package.json'), JSON.stringify({ name: 'crew-flashmob', version: '0.8.4' }), 'utf8');
+  fs.mkdirSync(path.join(fakeHome, '.claude', 'plugins'), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, '.claude', 'settings.json'), '{}\n', 'utf8');
+  fs.mkdirSync(binDir, { recursive: true });
+
+  // Pre-seed a broken shim pointing into a deleted os.tmpdir() auto-update clone
+  const staleBrokenShim = `#!/usr/bin/env sh\nexec node '/tmp/cfm-auto-update-deadbeef-broken/repo/bin/crew-flashmob.js' "$@"\n`;
+  fs.writeFileSync(path.join(binDir, `crew-flashmob${shimExt}`), staleBrokenShim, { mode: 0o755 });
+  fs.writeFileSync(path.join(binDir, `crew-mob${shimExt}`), staleBrokenShim, { mode: 0o755 });
+
+  try {
+    const env = createCleanEnv(cfgDir, {
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      PATH: process.env.PATH || '',
+      CLAUDECODE: '1',
+    });
+
+    let capturedCloneDir = null;
+    const fakeCloneRelease = ({ cloneDir }) => {
+      capturedCloneDir = cloneDir;
+      fs.mkdirSync(cloneDir, { recursive: true });
+      for (const item of STANDALONE_CLI_BUNDLE_ITEMS) {
+        const src = path.join(REPO_ROOT, item);
+        if (!fs.existsSync(src)) continue;
+        fs.cpSync(src, path.join(cloneDir, item), { recursive: true, dereference: false });
+      }
+      return { ok: true, status: 0, stdout: '', stderr: '' };
+    };
+
+    const res = applyCrewFlashmobUpdate({
+      latestVersion: targetVer,
+      rootDir: fakeCachedRoot,
+      env,
+      cloneRelease: fakeCloneRelease,
+    });
+
+    assert.equal(res.ok, true, `Strategy 2 update failed: ${res.error || 'unknown'}`);
+    assert.equal(res.method, 'release-clone-install');
+    assert.equal(res.installedVersion, targetVer);
+
+    const expectedCliDir = path.join(fakeHome, '.local', 'share', 'crew-flashmob', 'cli');
+    const expectedCliBin = path.join(expectedCliDir, 'bin', 'crew-flashmob.js');
+    assert.equal(res.standaloneCliDir, expectedCliDir);
+
+    // Ephemeral clone dir MUST be deleted by Strategy 2 finally block
+    assert.ok(capturedCloneDir && capturedCloneDir.includes('cfm-auto-update-'));
+    assert.equal(fs.existsSync(capturedCloneDir), false, 'ephemeral clone dir must be cleaned up');
+
+    // Persistent standalone CLI runtime MUST exist with bin/ and scripts/
+    assert.equal(fs.existsSync(expectedCliBin), true);
+    assert.equal(fs.existsSync(path.join(expectedCliDir, 'scripts', 'install-personas.js')), true);
+
+    // Shims MUST point to persistent standalone CLI and NEVER reference cfm-auto-update-* or deleted cloneDir
+    for (const name of ['crew-flashmob', 'crew-mob']) {
+      const shimPath = path.join(binDir, `${name}${shimExt}`);
+      const shimBody = fs.readFileSync(shimPath, 'utf8');
+      assert.equal(shimBody.includes('cfm-auto-update-'), false, `${name} shim must not reference cfm-auto-update temp dir`);
+      assert.equal(shimBody.includes(capturedCloneDir), false, `${name} shim must not reference deleted cloneDir`);
+      assert.ok(shimBody.includes(expectedCliBin), `${name} shim must point to persistent standalone CLI bin`);
+
+      // Execute the shim after tmpDir deletion to prove it works end-to-end
+      if (!isWin) {
+        const execRes = spawnSync(shimPath, ['update', 'status', '--json'], {
+          env: { HOME: fakeHome, CREW_CONFIG_DIR: cfgDir, PATH: '/usr/bin:/bin' },
+          encoding: 'utf8',
+          timeout: 10000,
+        });
+        assert.equal(execRes.status, 0, `${name} update status failed: ${execRes.stderr}`);
+        const statusJson = JSON.parse(execRes.stdout);
+        assert.equal(statusJson.installedVersion, targetVer);
+      }
+    }
+
+    // Rollback check: if install-all fails on a subsequent update, previous persistent CLI runtime is restored intact
+    const sentinelPath = path.join(expectedCliDir, 'rollback-sentinel.txt');
+    fs.writeFileSync(sentinelPath, 'keep-previous-good-cli\n', 'utf8');
+    const failedRes = applyCrewFlashmobUpdate({
+      latestVersion: targetVer,
+      rootDir: fakeCachedRoot,
+      env,
+      cloneRelease: fakeCloneRelease,
+      runInstall: () => ({ ok: false, status: 1, stdout: '', stderr: 'simulated install-all failure' }),
+    });
+    assert.equal(failedRes.ok, false);
+    assert.match(failedRes.error, /simulated install-all failure/);
+    assert.equal(fs.readFileSync(sentinelPath, 'utf8'), 'keep-previous-good-cli\n');
+    const shareEntries = fs.readdirSync(path.join(fakeHome, '.local', 'share', 'crew-flashmob'));
+    assert.deepEqual(shareEntries.filter((e) => e.endsWith('.bak') || e.endsWith('.tmp')), []);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

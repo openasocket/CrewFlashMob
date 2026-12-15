@@ -33,6 +33,10 @@ const {
   writeAtomicNoFollow,
   getHomeDir,
   resolveCrewConfigDir,
+  isAutoUpdateTempPath,
+  isEphemeralTempPath,
+  resolveStandaloneCliDir,
+  syncDirectoryBundleAtomic,
 } = require('../lib/fs-safe');
 const {
   AGY_BRIDGE_START,
@@ -45,11 +49,27 @@ const {
   syncAntigravityGlobalRule,
 } = require('./antigravity-mode');
 const {
+  STANDALONE_CLI_BUNDLE_ITEMS,
   bundleItemsForHarness,
   harnessUsesOpenAiYaml,
 } = require('../lib/harness');
 const { claimGraphOwnership } = require('../lib/graph-owner');
 const { syncClaudeStandbyDiscoveryBridge } = require('../lib/crew-infra');
+const {
+  normalizePersonaMode,
+  resolvePersonaMode,
+  normalizePersonaCommands,
+  resolvePersonaCommands,
+  detectNeedsManagedRecovery,
+  applyManagedPersonasMode,
+  formatManagedPersonasSummary,
+} = require('./managed-personas-mode');
+const {
+  resolveResourceLimitsConfigPath,
+  resolveEffectiveResourceLimits,
+  saveResourceLimitsConfig,
+  applyResourceLimitsToHarnesses,
+} = require('../lib/resource-limits');
 
 const ROOT = path.resolve(__dirname, '..');
 const PLUGIN_ID = 'crew-flashmob';
@@ -1765,22 +1785,81 @@ function syncOpenCode(binPath, home, version, opts) {
   return { id: 'opencode', harness: 'OpenCode', detected: true, action: `synced ~/.config/opencode/skills/crew* -> v${version}` };
 }
 
-function installLocalBinShims(home, opts) {
-  if (opts.linkBin === false) return { installed: false, action: 'skipped (--no-bin-link)' };
+function syncStandaloneCliRuntime(srcDir, home, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const resolvedHome = path.resolve(home);
+  const cliDir = resolveStandaloneCliDir(resolvedHome, safeOpts.env || process.env, safeOpts.standaloneCliDir);
+  const stopDir = resolveStopDir(cliDir, resolvedHome);
+  const synced = syncDirectoryBundleAtomic(srcDir, cliDir, STANDALONE_CLI_BUNDLE_ITEMS, {
+    label: 'standalone CLI runtime dir',
+    stopDir,
+    requiredFiles: ['bin/crew-flashmob.js'],
+    keepBackup: Boolean(safeOpts.keepBackup),
+  });
+  return {
+    ...synced,
+    cliDir,
+    binScript: path.join(cliDir, 'bin', 'crew-flashmob.js'),
+  };
+}
+
+function installLocalBinShims(home, opts = {}) {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  if (safeOpts.linkBin === false) return { installed: false, action: 'skipped (--no-bin-link)' };
   const binDir = path.join(home, '.local', 'bin');
   if (!lstatExists(binDir)) return { installed: false, action: 'skipped (~/.local/bin not present)' };
-  if (opts.dryRun) {
-    return { installed: false, action: `would write crew-flashmob & crew-mob shims in ${binDir}` };
+
+  const env = safeOpts.env || process.env;
+  let targetScript;
+  let persistedCliDir = null;
+  const sourceRoot = safeOpts.sourceRoot ? path.resolve(safeOpts.sourceRoot) : ROOT;
+
+  if (safeOpts.targetScript !== undefined && safeOpts.targetScript !== null) {
+    targetScript = safeOpts.targetScript;
+    if (typeof targetScript !== 'string' || !targetScript.trim() || targetScript.includes('\0')) {
+      throw new Error('Unsafe CLI shim target: expected non-empty path without null bytes');
+    }
+    if (
+      isAutoUpdateTempPath(targetScript) ||
+      (safeOpts.rejectTempTarget === true && isEphemeralTempPath(targetScript, home, env))
+    ) {
+      throw new Error(`Refusing ephemeral temp CLI shim target: ${targetScript}`);
+    }
+  } else if (safeOpts.persistStandaloneCli === true || isEphemeralTempPath(sourceRoot, home, env)) {
+    persistedCliDir = resolveStandaloneCliDir(home, env, safeOpts.standaloneCliDir);
+    targetScript = path.join(persistedCliDir, 'bin', 'crew-flashmob.js');
+  } else {
+    targetScript = path.join(sourceRoot, 'bin', 'crew-flashmob.js');
   }
+
+  if (safeOpts.dryRun) {
+    return {
+      installed: false,
+      targetScript,
+      ...(persistedCliDir ? { standaloneCliDir: persistedCliDir, persisted: true } : {}),
+      action: persistedCliDir
+        ? `would sync standalone CLI -> ${persistedCliDir} & write crew-flashmob & crew-mob shims in ${binDir}`
+        : `would write crew-flashmob & crew-mob shims in ${binDir}`,
+    };
+  }
+
   assertNoAncestorSymlinks(binDir, '~/.local/bin', home);
   const binSt = assertNotSymlinkIfExists(binDir, '~/.local/bin');
   if (!binSt || !binSt.isDirectory()) {
     throw new Error(`Invalid ~/.local/bin: must be a directory (${binDir})`);
   }
-  const targetScript = opts.targetScript || path.join(ROOT, 'bin', 'crew-flashmob.js');
-  if (typeof targetScript !== 'string' || !targetScript.trim() || targetScript.includes('\0')) {
-    throw new Error('Unsafe CLI shim target: expected non-empty path without null bytes');
+
+  if (persistedCliDir) {
+    syncStandaloneCliRuntime(sourceRoot, home, {
+      env,
+      standaloneCliDir: persistedCliDir,
+    });
+    const entrySt = assertNotSymlinkIfExists(targetScript, 'standalone CLI entrypoint');
+    if (!entrySt || !entrySt.isFile()) {
+      throw new Error(`Standalone CLI entrypoint missing after sync: ${targetScript}`);
+    }
   }
+
   const isWin = process.platform === 'win32';
   const nodeExec = typeof process.execPath === 'string' && process.execPath.trim() && !process.execPath.includes('\0')
     ? process.execPath.trim()
@@ -1795,7 +1874,15 @@ function installLocalBinShims(home, opts) {
     const shimPath = path.join(binDir, isWin ? `${name}.cmd` : name);
     writeAtomicNoFollow(shimPath, content, `${name} CLI shim`, 0o755, home);
   }
-  return { installed: true, binDir, action: `installed crew-flashmob & crew-mob in ${binDir}` };
+  return {
+    installed: true,
+    binDir,
+    targetScript,
+    ...(persistedCliDir ? { standaloneCliDir: persistedCliDir, persisted: true } : {}),
+    action: persistedCliDir
+      ? `installed crew-flashmob & crew-mob in ${binDir} (standalone CLI -> ${persistedCliDir})`
+      : `installed crew-flashmob & crew-mob in ${binDir}`,
+  };
 }
 
 function parseHarnessValues(rawValue, flagName = '--harness') {
@@ -1848,7 +1935,14 @@ function parseCliArgs(argv) {
     mirrorSkills: false,
     skipDashboard: false,
     noStatusBar: false,
+    applyLimits: false,
+    noResourceLimits: false,
+    resourceProfile: undefined,
     withPersonas: false,
+    optimizeHooks: false,
+    personaMode: undefined,
+    personaCommands: undefined,
+    noDispatcher: false,
     interactive: false,
     personas: [],
     reposDir: null,
@@ -1865,7 +1959,33 @@ function parseCliArgs(argv) {
     else if (arg === '--mirror-skills') opts.mirrorSkills = true;
     else if (arg === '--skip-dashboard') opts.skipDashboard = true;
     else if (arg === '--no-status-bar') opts.noStatusBar = true;
+    else if (arg === '--apply-limits') opts.applyLimits = true;
+    else if (arg === '--no-resource-limits') opts.noResourceLimits = true;
+    else if (arg === '--resource-profile' || arg.startsWith('--resource-profile=')) {
+      const hasEq = arg.includes('=');
+      const value = hasEq ? arg.slice('--resource-profile='.length) : argv[++i];
+      if (typeof value !== 'string' || !['conservative', 'balanced', 'aggressive'].includes(value.trim().toLowerCase())) {
+        throw new Error(`Invalid --resource-profile value '${value || ''}': expected conservative, balanced, or aggressive`);
+      }
+      opts.resourceProfile = value.trim().toLowerCase();
+    }
     else if (arg === '--with-personas' || arg === '--all-personas') opts.withPersonas = true;
+    else if (arg === '--optimize-hooks') opts.optimizeHooks = true;
+    else if (arg === '--standalone-personas') {
+      opts.personaMode = 'standalone';
+      opts.optimizeHooks = true;
+    } else if (arg === '--no-hook-dispatcher') opts.noDispatcher = true;
+    else if (arg === '--persona-mode' || arg.startsWith('--persona-mode=')) {
+      const hasEq = arg.includes('=');
+      const value = hasEq ? arg.slice('--persona-mode='.length) : argv[++i];
+      opts.personaMode = normalizePersonaMode(value, '--persona-mode', { requireValue: true });
+      opts.optimizeHooks = true;
+    } else if (arg === '--persona-commands' || arg.startsWith('--persona-commands=')) {
+      const hasEq = arg.includes('=');
+      const value = hasEq ? arg.slice('--persona-commands='.length) : argv[++i];
+      opts.personaCommands = normalizePersonaCommands(value, '--persona-commands', { requireValue: true });
+      opts.optimizeHooks = true;
+    }
     else if (arg === '--founding-5' || arg === '--founding5') {
       const { FOUNDING_FIVE_IDS } = require('./install-personas');
       for (const id of FOUNDING_FIVE_IDS) {
@@ -1932,6 +2052,11 @@ function formatUsage() {
     '  --founding-5                        Sync CrewFlashMob + the Founding 5 personas (NeckBeard, RainMaker, EdgeLord, PropellerHead, Hipster)',
     '  --preset <name>                     Sync CrewFlashMob + a persona preset (all, founding-5, executive, build, ops, growth)',
     '  --persona <slug[,slug...]>          Sync specific public Crew persona(s) alongside CrewFlashMob (implies --with-personas)',
+    '  --optimize-hooks                    Optimize installed Crew personas to managed commands-only + single JIT dispatcher',
+    '  --persona-mode=<managed|standalone> Managed (default: 0 per-persona hooks + JIT dispatcher) or standalone (reversible)',
+    '  --persona-commands=<primary|all|none> Claude /command skills to mirror in managed mode (default: primary 16)',
+    '  --standalone-personas               Shorthand for --persona-mode=standalone',
+    '  --no-hook-dispatcher                Skip wiring the shared JIT hook dispatcher in managed mode',
     '  -i, --interactive                   Interactively pick All 16, Founding 5, or a custom persona selection (TTY)',
     '  --repos-dir <path>                  Directory for cloned public persona repos (used with --with-personas)',
     '  --harness <id[,id...]>              Limit install to selected harness(es) (repeatable/CSV; alias: --harnesses)',
@@ -1940,6 +2065,9 @@ function formatUsage() {
     '  --antigravity-skills                Shorthand for --antigravity-mode=skills',
     '  --antigravity-agents                Shorthand for --antigravity-mode=agents',
     '  --mirror-skills                     Also copy skills into ~/.<harness>/skills/ (off by default to prevent duplicates)',
+    '  --apply-limits                      Also apply hardware-tuned limits to ~/.claude/settings.json & ~/.codex/config.toml',
+    '  --resource-profile <name>           Hardware resource profile (conservative, balanced, aggressive)',
+    '  --no-resource-limits                Skip writing default $CREW_CONFIG_DIR/resource-limits.json',
     '  --no-bin-link                       Do not write ~/.local/bin/crew-flashmob & crew-mob shims',
     '  --no-pull                           Skip git pull --ff-only before syncing',
     '  --json                              Emit JSON report',
@@ -1981,6 +2109,13 @@ function syncAllHarnesses(options = {}) {
   const mirrorSkills = Boolean(options.mirrorSkills);
   const skipDashboard = Boolean(options.skipDashboard);
   const noStatusBar = Boolean(options.noStatusBar);
+  const applyLimits = Boolean(options.applyLimits);
+  const noResourceLimits = Boolean(options.noResourceLimits);
+  const resourceProfile = options.resourceProfile;
+  const optimizeHooks = Boolean(options.optimizeHooks);
+  const personaMode = options.personaMode !== undefined ? resolvePersonaMode(options, env) : undefined;
+  const personaCommands = options.personaCommands !== undefined ? resolvePersonaCommands(options, env) : undefined;
+  const noDispatcher = Boolean(options.noDispatcher);
   const home = getHomeDir(env);
   const antigravityMode = resolveAntigravityMode(options, env);
   const selected = normalizeSelectedHarnesses(options.harnesses);
@@ -2066,6 +2201,90 @@ function syncAllHarnesses(options = {}) {
     }
   }
 
+  // Seed portable hardware-tuned $CREW_CONFIG_DIR/resource-limits.json (and optionally apply to harnesses)
+  let resourceLimits = { path: null, action: 'skipped' };
+  if (!noResourceLimits) {
+    try {
+      const { cfgPath } = resolveResourceLimitsConfigPath(env);
+      const existsAlready = lstatExists(cfgPath);
+      if (applyLimits) {
+        const applied = applyResourceLimitsToHarnesses({
+          env,
+          dryRun,
+          profile: resourceProfile,
+          harnesses: selected ? [...selected] : ['claude', 'codex'],
+        });
+        resourceLimits = {
+          path: cfgPath,
+          profile: applied.profile,
+          maxConcurrentAgents: applied.agents.maxConcurrentAgents,
+          cargoBuildJobs: applied.toolchains.rust.cargoBuildJobs,
+          appliedHarnesses: applied.actions.filter((a) => a.target !== 'crew-config' && (a.status === 'updated' || a.status === 'would_update')).map((a) => a.target),
+          action: dryRun
+            ? `would apply ${applied.profile} limits (agents=${applied.agents.maxConcurrentAgents}, cargo=${applied.toolchains.rust.cargoBuildJobs})`
+            : `applied ${applied.profile} limits (agents=${applied.agents.maxConcurrentAgents}, cargo=${applied.toolchains.rust.cargoBuildJobs})`,
+        };
+      } else {
+        const resolved = resolveEffectiveResourceLimits({ env, profile: resourceProfile });
+        if (!existsAlready) {
+          if (!dryRun) {
+            saveResourceLimitsConfig({ enabled: true, profile: resolved.profile }, env);
+          }
+          resourceLimits = {
+            path: cfgPath,
+            profile: resolved.profile,
+            maxConcurrentAgents: resolved.agents.maxConcurrentAgents,
+            cargoBuildJobs: resolved.toolchains.rust.cargoBuildJobs,
+            action: dryRun
+              ? `would seed ${resolved.profile} limits (agents=${resolved.agents.maxConcurrentAgents}, cargo=${resolved.toolchains.rust.cargoBuildJobs})`
+              : `seeded ${resolved.profile} limits (agents=${resolved.agents.maxConcurrentAgents}, cargo=${resolved.toolchains.rust.cargoBuildJobs})`,
+          };
+        } else {
+          resourceLimits = {
+            path: cfgPath,
+            profile: resolved.profile,
+            maxConcurrentAgents: resolved.agents.maxConcurrentAgents,
+            cargoBuildJobs: resolved.toolchains.rust.cargoBuildJobs,
+            action: `preserved existing (${resolved.profile}, agents=${resolved.agents.maxConcurrentAgents}, cargo=${resolved.toolchains.rust.cargoBuildJobs})`,
+          };
+        }
+      }
+    } catch (err) {
+      resourceLimits = {
+        path: null,
+        action: `skipped (${err && err.message ? err.message : 'unavailable'})`,
+      };
+    }
+  }
+
+  let managedHooks = null;
+  const claudeRootsForManaged = include('claude') ? discoverClaudeConfigRoots(home, env, bins.claude) : [];
+  const autoRecovery = (optimizeHooks || personaMode !== undefined)
+    ? { needed: false, reasons: [] }
+    : detectNeedsManagedRecovery({
+        env,
+        home,
+        claudeRoots: claudeRootsForManaged,
+        selectedHarnesses: selected,
+        dryRun,
+      });
+  if (optimizeHooks || personaMode !== undefined || autoRecovery.needed) {
+    managedHooks = applyManagedPersonasMode({
+      env,
+      home,
+      personaMode: personaMode || resolvePersonaMode({}, env),
+      personaCommands: personaCommands || resolvePersonaCommands({}, env),
+      noDispatcher,
+      dryRun,
+      selectedHarnesses: selected,
+      claudeRoots: claudeRootsForManaged,
+    });
+    if (autoRecovery.needed) {
+      managedHooks.autoRecovered = true;
+      managedHooks.recoveryReasons = autoRecovery.reasons;
+    }
+  }
+
   return {
     pluginId: PLUGIN_ID,
     version,
@@ -2080,6 +2299,8 @@ function syncAllHarnesses(options = {}) {
     registry,
     graphOwnership,
     dashboard,
+    resourceLimits,
+    ...(managedHooks ? { managedHooks } : {}),
     results,
   };
 }
@@ -2109,6 +2330,12 @@ function formatSyncReport(report) {
   }
   if (report.dashboard && report.dashboard.action) {
     lines.push(`  Crew HQ dashboard  : ${report.dashboard.action}`);
+  }
+  if (report.resourceLimits && report.resourceLimits.action) {
+    lines.push(`  Resource limits    : ${report.resourceLimits.action}`);
+  }
+  if (report.managedHooks) {
+    lines.push(`  Persona hooks      : ${formatManagedPersonasSummary(report.managedHooks)}`);
   }
   return lines.join('\n');
 }
@@ -2141,6 +2368,7 @@ module.exports = {
   syncAntigravityDiscoveryBridge,
   syncAntigravityGlobalRule,
   bundleItemsForHarness,
+  discoverClaudeConfigRoots,
   assertNoAncestorSymlinks,
   copyHarnessBundle,
   syncStandaloneSkillsDir,
@@ -2150,6 +2378,9 @@ module.exports = {
   scrubChildEnv,
   shellSingleQuote,
   formatWindowsCmdShim,
+  isEphemeralTempPath,
+  resolveStandaloneCliDir,
+  syncStandaloneCliRuntime,
   installLocalBinShims,
   resolveCrewConfigDir,
   loadAndValidatePersonaManifest,
@@ -2173,6 +2404,9 @@ if (require.main === module) {
           linkBin: cliOpts.linkBin,
           mirrorSkills: cliOpts.mirrorSkills,
           antigravityMode: cliOpts.antigravityMode,
+          personaMode: cliOpts.personaMode,
+          personaCommands: cliOpts.personaCommands,
+          noDispatcher: cliOpts.noDispatcher,
           harnesses: cliOpts.harnesses,
           personas,
           reposDir: cliOpts.reposDir,
