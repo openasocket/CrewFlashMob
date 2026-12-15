@@ -70,6 +70,11 @@ const {
   saveResourceLimitsConfig,
   applyResourceLimitsToHarnesses,
 } = require('../lib/resource-limits');
+const {
+  optimizeHarnesses,
+  resetHarnessOptimizations,
+  formatHarnessOptimizationReport,
+} = require('./optimize-harnesses');
 
 const ROOT = path.resolve(__dirname, '..');
 const PLUGIN_ID = 'crew-flashmob';
@@ -1940,6 +1945,9 @@ function parseCliArgs(argv) {
     resourceProfile: undefined,
     withPersonas: false,
     optimizeHooks: false,
+    optimizeHarnesses: false,
+    resetHarnessOptimizations: false,
+    claudeAutoMode: false,
     personaMode: undefined,
     personaCommands: undefined,
     noDispatcher: false,
@@ -1971,6 +1979,9 @@ function parseCliArgs(argv) {
     }
     else if (arg === '--with-personas' || arg === '--all-personas') opts.withPersonas = true;
     else if (arg === '--optimize-hooks') opts.optimizeHooks = true;
+    else if (arg === '--optimize-harnesses') opts.optimizeHarnesses = true;
+    else if (arg === '--reset-harness-optimizations') opts.resetHarnessOptimizations = true;
+    else if (arg === '--claude-auto-mode') opts.claudeAutoMode = true;
     else if (arg === '--standalone-personas') {
       opts.personaMode = 'standalone';
       opts.optimizeHooks = true;
@@ -2039,6 +2050,9 @@ function parseCliArgs(argv) {
       throw new Error(`Unknown installer option: ${arg.slice(0, 80)}`);
     }
   }
+  if (opts.optimizeHarnesses && opts.resetHarnessOptimizations) {
+    throw new Error('Cannot combine --optimize-harnesses and --reset-harness-optimizations');
+  }
   return opts;
 }
 
@@ -2053,6 +2067,9 @@ function formatUsage() {
     '  --preset <name>                     Sync CrewFlashMob + a persona preset (all, founding-5, executive, build, ops, growth)',
     '  --persona <slug[,slug...]>          Sync specific public Crew persona(s) alongside CrewFlashMob (implies --with-personas)',
     '  --optimize-hooks                    Optimize installed Crew personas to managed commands-only + single JIT dispatcher',
+    '  --optimize-harnesses                Apply idempotent 9-harness optimizations (profiles, policies, sandboxes, Pi guard)',
+    '  --reset-harness-optimizations       Cleanly remove Crew-managed 9-harness optimizations (mutually exclusive)',
+    '  --claude-auto-mode                  With --optimize-harnesses, set permissions.defaultMode = "auto" in Claude settings.json',
     '  --persona-mode=<managed|standalone> Managed (default: 0 per-persona hooks + JIT dispatcher) or standalone (reversible)',
     '  --persona-commands=<primary|all|none> Claude /command skills to mirror in managed mode (default: primary 16)',
     '  --standalone-personas               Shorthand for --persona-mode=standalone',
@@ -2113,6 +2130,12 @@ function syncAllHarnesses(options = {}) {
   const noResourceLimits = Boolean(options.noResourceLimits);
   const resourceProfile = options.resourceProfile;
   const optimizeHooks = Boolean(options.optimizeHooks);
+  const shouldOptimizeHarnesses = Boolean(options.optimizeHarnesses);
+  const shouldResetHarnessOptimizations = Boolean(options.resetHarnessOptimizations);
+  const claudeAutoMode = Boolean(options.claudeAutoMode);
+  if (shouldOptimizeHarnesses && shouldResetHarnessOptimizations) {
+    throw new Error('Cannot combine --optimize-harnesses and --reset-harness-optimizations');
+  }
   const personaMode = options.personaMode !== undefined ? resolvePersonaMode(options, env) : undefined;
   const personaCommands = options.personaCommands !== undefined ? resolvePersonaCommands(options, env) : undefined;
   const noDispatcher = Boolean(options.noDispatcher);
@@ -2285,6 +2308,24 @@ function syncAllHarnesses(options = {}) {
     }
   }
 
+  let harnessOptimizations = null;
+  if (shouldOptimizeHarnesses) {
+    harnessOptimizations = optimizeHarnesses({
+      env,
+      home,
+      dryRun,
+      harnesses: selected ? [...selected] : undefined,
+      claudeAutoMode,
+    });
+  } else if (shouldResetHarnessOptimizations) {
+    harnessOptimizations = resetHarnessOptimizations({
+      env,
+      home,
+      dryRun,
+      harnesses: selected ? [...selected] : undefined,
+    });
+  }
+
   return {
     pluginId: PLUGIN_ID,
     version,
@@ -2301,6 +2342,7 @@ function syncAllHarnesses(options = {}) {
     dashboard,
     resourceLimits,
     ...(managedHooks ? { managedHooks } : {}),
+    ...(harnessOptimizations ? { harnessOptimizations } : {}),
     results,
   };
 }
@@ -2336,6 +2378,9 @@ function formatSyncReport(report) {
   }
   if (report.managedHooks) {
     lines.push(`  Persona hooks      : ${formatManagedPersonasSummary(report.managedHooks)}`);
+  }
+  if (report.harnessOptimizations) {
+    lines.push(`  Harness optimize   : ${formatHarnessOptimizationReport(report.harnessOptimizations, { compact: true })}`);
   }
   return lines.join('\n');
 }
@@ -2412,8 +2457,23 @@ if (require.main === module) {
           reposDir: cliOpts.reposDir,
           includeFlashmob: true,
         });
-        process.stdout.write(cliOpts.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatInstallReport(report)}\n`);
-        process.exit(report.ok ? 0 : 1);
+        if (cliOpts.optimizeHarnesses) {
+          report.harnessOptimizations = optimizeHarnesses({
+            dryRun: cliOpts.dryRun,
+            harnesses: cliOpts.harnesses,
+            claudeAutoMode: cliOpts.claudeAutoMode,
+          });
+        } else if (cliOpts.resetHarnessOptimizations) {
+          report.harnessOptimizations = resetHarnessOptimizations({
+            dryRun: cliOpts.dryRun,
+            harnesses: cliOpts.harnesses,
+          });
+        }
+        const humanReport = report.harnessOptimizations
+          ? `${formatInstallReport(report)}\n  Harness optimize   : ${formatHarnessOptimizationReport(report.harnessOptimizations, { compact: true })}`
+          : formatInstallReport(report);
+        process.stdout.write(cliOpts.json ? `${JSON.stringify(report, null, 2)}\n` : `${humanReport}\n`);
+        process.exit(report.ok && (!report.harnessOptimizations || report.harnessOptimizations.ok) ? 0 : 1);
       };
       runWithPersonas().catch((err) => {
         process.stderr.write(`Error: ${err.message}\n`);

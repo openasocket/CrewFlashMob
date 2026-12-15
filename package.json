@@ -22,6 +22,7 @@
     "scripts/install-tools.js",
     "scripts/antigravity-mode.js",
     "scripts/managed-personas-mode.js",
+    "scripts/optimize-harnesses.js",
     "scripts/run-scenarios.js",
     "skills/",
     ".claude-plugin/",
