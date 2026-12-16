@@ -1,6 +1,6 @@
 {
   "name": "crew-flashmob",
-  "version": "0.8.14",
+  "version": "0.8.15",
   "description": "Standalone Crew Flashmob coordinator skill, plugin bundle (/crew, /crew-plan, /crew-flashmob, /crew-mob), and zero-dependency planner CLI for parallel multi-persona work across Antigravity (1x), Claude Code, Codex, Grok, Cursor, and Gemini CLI.",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -24,6 +24,7 @@
     "scripts/managed-personas-mode.js",
     "scripts/optimize-harnesses.js",
     "scripts/run-scenarios.js",
+    "scripts/verify-live-harnesses.js",
     "skills/",
     ".claude-plugin/",
     ".codex-plugin/",
@@ -46,6 +47,7 @@
     "test:agent-ordering": "node --test test/agent-ordering-gate.test.js",
     "test:learning-loop": "node --test test/learning-loop-gate.test.js",
     "test:release": "npm run test:lazy-loading && npm run test:ztcp && npm run test:agent-ordering && npm run test:learning-loop && npm test",
+    "test:live-harnesses": "node scripts/verify-live-harnesses.js",
     "prepublishOnly": "npm run test:release",
     "scenarios:list": "node scripts/run-scenarios.js --list",
     "scenarios:topics": "node scripts/run-scenarios.js --list-topics",

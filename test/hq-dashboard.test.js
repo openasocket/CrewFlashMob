@@ -700,7 +700,7 @@ test('report-visuals, hq-reports, and hq-dashboard surface Application Profile, 
     'coordinator',
     [
       'FINDING | severity=critical | bucket=security | likelihood=high | impact=critical | risk=breach | activation=default | sensitivity=regulated | title=Unauthenticated Customer SSN Export | location=src/api/export.js:24 | evidence=Direct GET dumps raw SSN CSV | recommendation=Require session & RBAC middleware',
-      'COVERAGE | full=src/api/export.js:1-120 | grep=none | skipped=none',
+      'COVERAGE | file=src/api/export.js | lines=1-120 | mode=full',
     ].join('\n')
   );
   board = appendBoardPost(
@@ -848,7 +848,14 @@ test('report-visuals, hq-reports, and hq-dashboard surface Application Profile, 
       (_, i) =>
         `FINDING | severity=medium | bucket=scalability | activation=${i % 2 === 0 ? 'opt_in' : 'default'} | title=Pool Saturation Bottleneck Variant ${i + 1} | location=src/pool/worker_${i + 1}.js:${i + 10} | evidence=Queue depth unbounded on shard ${i + 1} | recommendation=Bound worker queue`
     );
-    const stressBoard = appendBoardPost('', 'stress-120', 1, 'neckbeard-audit', 'coordinator', stressLines.join('\n'));
+    const stressBoard = appendBoardPost(
+      '',
+      'stress-120',
+      1,
+      'neckbeard-audit',
+      'coordinator',
+      [...stressLines, 'COVERAGE | file=src/api/export.js | lines=all | mode=full'].join('\n')
+    );
     fs.writeFileSync(path.join(boardDir, 'board.md'), stressBoard, 'utf8');
 
     const reCli = runCli(['reanalyze', '--project', 'regulated-app', '--json'], { cwd: repoDir, env });

@@ -280,7 +280,36 @@ test('applyResourceLimitsToHarnesses safely updates Claude, Codex, and opt-in Ca
 
     const codexAfter = fs.readFileSync(codexConfigPath, 'utf8');
     assert.match(codexAfter, /\[features\]\nmulti_agent_v2 = true/);
-    assert.match(codexAfter, /\[agents\]\nmax_threads = 8/);
+    assert.match(codexAfter, /\[agents\]\nmax_concurrent_threads_per_session = 8/);
+    assert.doesNotMatch(codexAfter, /\bmax_threads\s*=/);
+    const codexAction = applied.actions.find((a) => a.target === 'codex');
+    assert.equal(codexAction.verifiedEffectiveThreads, 8);
+
+    // Preserves explicit user canonical setting without force, and migrates legacy/mixed cleanly with force + CODEX_HOME
+    const customCodexHome = path.join(tmp, 'custom-codex-home');
+    fs.mkdirSync(customCodexHome, { recursive: true });
+    const customCodexCfg = path.join(customCodexHome, 'config.toml');
+    fs.writeFileSync(customCodexCfg, '[agents]\nmax_threads = 6\n', 'utf8');
+    const customEnv = { ...env, CODEX_HOME: customCodexHome };
+    const preserveLegacy = applyResourceLimitsToHarnesses({
+      env: customEnv,
+      harnesses: ['codex'],
+      hardware: hw,
+    });
+    assert.equal(preserveLegacy.actions.find((a) => a.target === 'codex').status, 'preserved_existing');
+    assert.match(fs.readFileSync(customCodexCfg, 'utf8'), /max_threads = 6/);
+    assert.doesNotMatch(fs.readFileSync(customCodexCfg, 'utf8'), /max_concurrent_threads_per_session/);
+
+    const forceMigrated = applyResourceLimitsToHarnesses({
+      env: customEnv,
+      harnesses: ['codex'],
+      force: true,
+      hardware: hw,
+    });
+    const migratedText = fs.readFileSync(customCodexCfg, 'utf8');
+    assert.match(migratedText, /max_concurrent_threads_per_session = 8/);
+    assert.doesNotMatch(migratedText, /\bmax_threads\s*=/);
+    assert.equal(forceMigrated.actions.find((a) => a.target === 'codex').verifiedEffectiveThreads, 8);
 
     const cargoAfter = fs.readFileSync(path.join(tmp, '.cargo', 'config.toml'), 'utf8');
     assert.match(cargoAfter, /\[build\]\njobs = 4/);

@@ -1210,7 +1210,10 @@ test('aggregateFunnelReport recomputes Readiness Index, severityCounts, buckets,
     writeRel(tmp, 'src/auth.js', 'function checkAuth(req) { return true; }\nmodule.exports = { checkAuth };\n');
     writeRel(tmp, 'src/query.js', 'function runQuery(db, id) { return db.prepare("SELECT * FROM users WHERE id = ?").get(id); }\n');
 
-    const s2Path = path.join(tmp, 's2-w1.md');
+    const boardDir = path.join(tmp, '.crew', 'audit', 'sync');
+    fs.mkdirSync(boardDir, { recursive: true });
+
+    const s2Path = path.join(boardDir, 's2-w1.md');
     let s2 = appendBoardPost('', 'sync-s2-w1', 1, 'coordinator', 'all', 'Roster: @tinfoil-audit');
     s2 = appendBoardPost(
       s2,
@@ -1228,7 +1231,7 @@ test('aggregateFunnelReport recomputes Readiness Index, severityCounts, buckets,
     fs.writeFileSync(s2Path, s2, 'utf8');
 
     // Case 1: 1 of 2 criticals quarantined -> Readiness must reflect ONLY the 1 remaining critical (77/100, Grade B), not 2 criticals (59/100, Grade C)
-    const s3PartialPath = path.join(tmp, 's3-partial.md');
+    const s3PartialPath = path.join(boardDir, 's3-partial.md');
     let s3Partial = appendBoardPost('', 'sync-s3-w1', 1, 'coordinator', 'all', 'Roster: @adv-check-1');
     s3Partial = appendBoardPost(
       s3Partial,
@@ -1264,7 +1267,7 @@ test('aggregateFunnelReport recomputes Readiness Index, severityCounts, buckets,
     assert.equal(partial.executiveSummary.vectors.find((v) => v.id === 'security').findingCount, 1);
 
     // Case 1b: Stage 3 marks the remaining Critical as `disputed` -> 0.45x attenuation & no hard grade ceiling!
-    const s3DisputedPath = path.join(tmp, 's3-disputed.md');
+    const s3DisputedPath = path.join(boardDir, 's3-disputed.md');
     let s3Disputed = appendBoardPost('', 'sync-s3-disp', 1, 'coordinator', 'all', 'Roster: @adv-check-1');
     s3Disputed = appendBoardPost(
       s3Disputed,
@@ -1291,7 +1294,7 @@ test('aggregateFunnelReport recomputes Readiness Index, severityCounts, buckets,
     assert.ok(disputedReport.readinessScore > partial.readinessScore, `expected disputed (${disputedReport.readinessScore}) > confirmed (${partial.readinessScore})`);
 
     // Case 2: ALL findings quarantined -> Readiness must rebound to 100/100 (Grade A) and 0 risk surface
-    const s3AllFpPath = path.join(tmp, 's3-all-fp.md');
+    const s3AllFpPath = path.join(boardDir, 's3-all-fp.md');
     let s3AllFp = appendBoardPost('', 'sync-s3-w2', 1, 'coordinator', 'all', 'Roster: @adv-check-1');
     s3AllFp = appendBoardPost(
       s3AllFp,

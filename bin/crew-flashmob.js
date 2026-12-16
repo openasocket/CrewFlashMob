@@ -76,6 +76,31 @@ function loadReportAggregate() {
   return reportAggregateMod;
 }
 
+let hostCapabilitiesMod = null;
+function loadHostCapabilities() {
+  if (!hostCapabilitiesMod) {
+    hostCapabilitiesMod = require('../lib/host-capabilities');
+  }
+  return hostCapabilitiesMod;
+}
+
+function resolveCodexPlanPolicyOptions(host, env, cwd) {
+  const normalizedHost = String(host || '').trim().toLowerCase();
+  if (normalizedHost !== 'codex') return {};
+  try {
+    const { resolveEffectiveCodexConfig, discoverHostCapabilities } = loadHostCapabilities();
+    const effectiveConfig = resolveEffectiveCodexConfig({ env, cwd: cwd || null });
+    const hostCapabilities = discoverHostCapabilities({ host: 'codex', env, cwd: cwd || null });
+    return {
+      includeExecutionPolicy: true,
+      effectiveConfig,
+      hostCapabilities,
+    };
+  } catch {
+    return { includeExecutionPolicy: true };
+  }
+}
+
 let reportVisualsMod = null;
 function loadReportVisuals() {
   if (!reportVisualsMod) {
@@ -369,7 +394,14 @@ function formatAuditPlanHuman(auditPlan) {
   for (const w of auditPlan.waves) {
     lines.push(`  Wave ${w.wave} (${w.flashmob}, ${w.sliceCount} read-only slices -> ${w.boardPath}): ${w.personas.join(', ')}`);
   }
-  lines.push(`  Aggregate & Visualize: crew-flashmob report --boards ${auditPlan.boardPaths.join(',')} --out audit-report.md --html audit-report.html --assets-dir audit-charts`);
+  const planFlag = auditPlan.planPath ? ` --plan ${auditPlan.planPath}` : '';
+  const checkpointFlag = auditPlan.checkpointPath ? ` --checkpoint ${auditPlan.checkpointPath}` : '';
+  const targetList = Array.isArray(auditPlan.target) ? auditPlan.target.filter((t) => t && t !== '.') : [];
+  const targetFlag = targetList.length > 0 ? ` --target ${targetList.join(',')}` : '';
+  const verifyFlag = !auditPlan.planPath && !auditPlan.checkpointPath ? ' --require-verification' : '';
+  lines.push(
+    `  Aggregate & Visualize: crew-flashmob report --boards ${auditPlan.boardPaths.join(',')}${planFlag}${checkpointFlag}${targetFlag}${verifyFlag} --out audit-report.md --html audit-report.html --assets-dir audit-charts`
+  );
   return lines.join('\n');
 }
 
@@ -485,15 +517,22 @@ function formatAggregateReportHuman(report, outputs = null) {
       if (notRechecked.length > 12) lines.push(`      ... (+${notRechecked.length - 12} more)`);
     }
   }
+  const humanSuppressed = report.headlineScoreSuppressed === true || report.readinessScore === null;
   lines.push('  Buckets:');
   for (const b of report.buckets || []) {
     const src = b.sources && b.sources.length > 0 ? ` [${b.sources.join(', ')}]` : '';
-    lines.push(`    - ${b.label}: ${b.counts.total} finding(s), readiness=${b.readinessScore}/100 (${b.posture})${src}`);
+    const bScore =
+      humanSuppressed || b.readinessScore === null || b.readinessScore === undefined || !Number.isFinite(Number(b.readinessScore))
+        ? 'UNSCORED'
+        : `${b.readinessScore}/100`;
+    const bPosture = humanSuppressed ? 'UNSCORED' : b.posture;
+    lines.push(`    - ${b.label}: ${b.counts.total} finding(s), readiness=${bScore} (${bPosture})${src}`);
   }
   lines.push('  Organizational Risks:');
   for (const r of report.orgRisks || []) {
     if (r.counts.total === 0) continue;
-    lines.push(`    - ${r.label}: ${r.posture} (${r.counts.total} linked, exposure=${r.exposureWeight})`);
+    const rPosture = humanSuppressed ? 'UNSCORED' : r.posture;
+    lines.push(`    - ${r.label}: ${rPosture} (${r.counts.total} linked, exposure=${r.exposureWeight})`);
   }
   if (report.riskSurface && report.riskSurface.remediationRoi) {
     const rs = report.riskSurface;
@@ -1125,7 +1164,8 @@ function resolvePlanInput(parsed, env, sourceLabel = 'stdin') {
     }
     const skillPaths = resolveSkillPathsForRequest(req, env);
     const pluginDirs = resolvePluginDirsForRequest(req, env);
-    return planFlashmob(req, { skillPaths, pluginDirs });
+    const codexPolicyOpts = resolveCodexPlanPolicyOptions(req.host, env, null);
+    return planFlashmob(req, { skillPaths, pluginDirs, ...codexPolicyOpts });
   }
   if (hasMembers) {
     if (!Array.isArray(parsed.members) || parsed.members.length === 0) {
@@ -1358,7 +1398,7 @@ function formatUsage() {
     '                               Ingest Stage 1 DOSSIER/EDGE_ASSUMPTION/ANOMALY/COVERAGE lines into treeHash-keyed dossier cache',
     '  funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--out <md>] [--html <html>] [--remediation-out <md>] [--no-remediation] [--cwd <d>] [--json]',
     '                               Aggregate Funnel Stage 0-3 boards + cached dossier coverage + Stage 3 FP filtering + companion agent remediation playbook (<= 8 KiB JSON)',
-    '  report --boards <p1,p2,...> [--baseline <p1,p2,...>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--remediation-out <md>] [--no-remediation] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
+    '  report --boards <p1,p2,...> [--plan <p>] [--checkpoint <p>] [--route <p>] [--require-verification] [--baseline <p1,p2,...>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--remediation-out <md>] [--no-remediation] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
     '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML visuals + companion agent remediation playbook + VVU ledger (<= 8 KiB JSON)',
     '  remediate (--boards <p1,p2> | --report <json> | --sarif <sarif> | --stdin) [--out <md>] [--title <t>] [--target <t>] [--graph <p>] [--cwd <d>] [--json]',
     '                               $0 deterministic formatter: turn boards, JSON, SARIF 2.1.0, or piped FINDING lines into a single-file Agent Remediation Playbook (.md)',
@@ -1717,10 +1757,12 @@ function runCli(argv, io = {}) {
         }
       : null;
 
+    const codexPolicyOpts = resolveCodexPlanPolicyOptions(req.host, env, planResolvedCwd);
     const plan = planFlashmob(req, {
       skillPaths,
       pluginDirs,
       userStyleResolver: createUserStyleResolver(env),
+      ...codexPolicyOpts,
       ...(lessonsResolver ? { lessonsResolver } : {}),
       ...(cliHasWebUi !== undefined ? { hasWebUi: cliHasWebUi } : {}),
       ...(cliAttachHipsterVerifier !== undefined ? { attachHipsterVerifier: cliAttachHipsterVerifier } : {}),
@@ -4210,11 +4252,19 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         funnelPlan.planPath = persisted.planPath;
         funnelPlan.checkpointPath = persisted.checkpointPath;
       }
+      const funnelReportFlags = [
+        funnelPlan.planPath ? `--plan ${funnelPlan.planPath}` : '',
+        funnelPlan.checkpointPath ? `--checkpoint ${funnelPlan.checkpointPath}` : '',
+        !funnelPlan.planPath && !funnelPlan.checkpointPath ? '--require-verification' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
       const human = [
         `3-Stage Graph-Guided Funnel Audit Plan: ${funnelPlan.name} (${decisionReason})`,
         formatFunnelIndexHuman(stage0, stage1.cacheSummary),
         formatFunnelPlanHuman(stage1),
         `  Next Stage 2 (after ingesting Stage 1 boards): crew-flashmob funnel ingest --name ${funnelPlan.name} --boards ${stage1.boardPaths.join(',') || '<stage1-boards>'} && crew-flashmob funnel plan --stage 2 --name ${funnelPlan.name}`,
+        `  Aggregate & Visualize: crew-flashmob report --boards ${stage1.boardPaths.join(',') || '<boards>'} ${funnelReportFlags} --out audit-report.md --html audit-report.html --assets-dir audit-charts`,
       ].join('\n');
       return {
         ok: true,
@@ -5354,8 +5404,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'report') {
     const flags = parseCommandFlags(args, {
       commandName: 'report',
-      booleans: ['--json', '--build-graph', '--no-remediation'],
-      values: ['--boards', '--claims', '--baseline', '--title', '--target', '--summary', '--summary-file', '--graph', '--out', '--html', '--remediation-out', '--wins-out', '--assets-dir', '--theme', '--cwd'],
+      booleans: ['--json', '--build-graph', '--no-remediation', '--require-verification'],
+      values: ['--boards', '--claims', '--baseline', '--plan', '--checkpoint', '--route', '--title', '--target', '--summary', '--summary-file', '--graph', '--out', '--html', '--remediation-out', '--wins-out', '--assets-dir', '--theme', '--cwd'],
       allowFreeTextValues: ['--title', '--target', '--summary'],
     });
     const asJson = flags.has('--json');
@@ -5420,10 +5470,60 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       (p) => typeof p === 'string' && p.trim() && !p.includes('\0')
     );
 
+    const loadOptionalJsonArtifact = (rawPath, label, maxBytes = 8 * 1024 * 1024) => {
+      if (!rawPath || !String(rawPath).trim()) return null;
+      const trimmed = String(rawPath).trim();
+      if (trimmed.includes('\0') || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed)) {
+        throw new Error(`Refusing invalid ${label} path: ${trimmed}`);
+      }
+      const abs = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(resolvedCwd, trimmed);
+      assertNoAncestorSymlinks(abs, label, resolvedCwd);
+      assertNotSymlinkIfExists(abs, label);
+      return JSON.parse(readRegularFileBounded(abs, maxBytes, label));
+    };
+
+    const reportPlan = loadOptionalJsonArtifact(flags.get('--plan'), 'report --plan');
+    const reportCheckpoint = loadOptionalJsonArtifact(flags.get('--checkpoint'), 'report --checkpoint', 1024 * 1024);
+    const reportRoute = loadOptionalJsonArtifact(flags.get('--route'), 'report --route', 1024 * 1024);
+    const requireVerificationEvidence = flags.has('--require-verification') || Boolean(reportPlan) || Boolean(reportCheckpoint);
+
+    let reportBoardAudits = [];
+    if (reportPlan || requireVerificationEvidence) {
+      const { auditBoard } = loadBoardAudit();
+      const wavePlanBySlug = new Map();
+      const waveList = Array.isArray(reportPlan && reportPlan.waves)
+        ? reportPlan.waves
+        : reportPlan && reportPlan.stage1 && Array.isArray(reportPlan.stage1.waves)
+          ? reportPlan.stage1.waves
+          : [];
+      for (const w of waveList) {
+        if (w && w.flashmob && w.plan) wavePlanBySlug.set(w.flashmob, w.plan);
+      }
+      for (const bp of boardPaths) {
+        try {
+          const absBoard = path.isAbsolute(bp) ? path.resolve(bp) : path.resolve(resolvedCwd, bp);
+          assertNoAncestorSymlinks(absBoard, 'report board', resolvedCwd);
+          const boardText = readRegularFileBounded(absBoard, MAX_BOARD_BYTES, 'report board');
+          const parsed = parseBoard(boardText);
+          const matchedWavePlan =
+            (parsed && parsed.flashmob && wavePlanBySlug.get(parsed.flashmob)) ||
+            (reportPlan && Array.isArray(reportPlan.members) ? reportPlan : null);
+          reportBoardAudits.push(auditBoard({ boardText, plan: matchedWavePlan || undefined }));
+        } catch {
+          // Non-fatal: board parse/audit errors still surface in aggregateCrewReport
+        }
+      }
+    }
+
     const fullReport = aggregateCrewReport({
       boards: boardPaths,
       claimsPath: flags.get('--claims'),
       baseline: baselinePaths,
+      plan: reportPlan,
+      checkpoint: reportCheckpoint,
+      route: reportRoute,
+      boardAudits: reportBoardAudits,
+      requireVerificationEvidence,
       title: flags.get('--title'),
       target: flags.get('--target'),
       executiveSummary,

@@ -14,7 +14,7 @@ const {
   isSafeFallbackAlternative,
   runBoundedLaunchCheck,
 } = require('../lib/host-capabilities');
-const { planFlashmob, appendBoardPost } = require('../lib/flashmob');
+const { planFlashmob, appendBoardPost, parseBoard } = require('../lib/flashmob');
 const { runWaveWithCanary, HARNESS_ADAPTERS, classifyCanaryFailure } = require('../lib/agent-runner');
 const { runDoctor } = require('../lib/crew-infra');
 const { inspectHarnessOptimizations, optimizeHarnesses } = require('../scripts/optimize-harnesses');
@@ -34,6 +34,7 @@ const {
 } = require('../lib/report-aggregate');
 const {
   renderExecutiveScorecardSvg,
+  renderExecutiveSvgBundle,
   renderMarkdownReport,
   renderHtmlReport,
   ensureVisualReportConsistent,
@@ -54,7 +55,7 @@ const {
 } = require('../lib/turn-cap-control');
 const { backfillTelemetryFromBoards } = require('../lib/hq-telemetry');
 const { checkAndMaybeAutoUpdate } = require('../lib/auto-update');
-const { runCli } = require('../bin/crew-flashmob');
+const { runCli, formatAggregateReportHuman } = require('../bin/crew-flashmob');
 
 const SYNTHETIC_LIVE_MODELS_CACHE = Object.freeze({
   fetched_at: '2026-12-15T18:00:00.000Z',
@@ -425,11 +426,42 @@ test('Req 1B: bounded pre-wave launch check refreshes capabilities and retries o
   assert.equal(probeCalls, 2);
   assert.equal(refreshCalls, 1);
   assert.equal(retryResult.requestedModel, 'gpt-5.5-mini');
-  assert.equal(retryResult.actualModel, 'gpt-6.2-sol');
-  assert.equal(retryResult.actualEffort, 'medium');
+  assert.equal(retryResult.selectedModel, 'gpt-6.2-sol');
+  assert.equal(retryResult.selectedEffort, 'medium');
+  assert.equal(retryResult.dispatchedModel, 'gpt-6.2-sol');
+  assert.equal(retryResult.dispatchedEffort, 'medium');
+  // Probe did NOT confirm model/effort -> actualModel/actualEffort MUST remain unknown (null)!
+  assert.equal(retryResult.actualModel, null);
+  assert.equal(retryResult.actualEffort, null);
+  assert.equal(retryResult.modelConfirmed, false);
+  assert.equal(retryResult.effortConfirmed, false);
   assert.equal(retryResult.fallbackAttempted, true);
   assert.match(retryResult.fallbackReason, /unknown_model_fallback:gpt-5\.5-mini->gpt-6\.2-sol/);
   assert.equal(retryResult.hostRunId, 'codex-run-fallback-01');
+
+  // When host probe DOES confirm model & effort, actualModel/actualEffort record host-confirmed values
+  const confirmedResult = await runBoundedLaunchCheck({
+    host: 'codex',
+    env,
+    home: homeDir,
+    cwd: repoDir,
+    taskClass: 'bounded',
+    requestedModel: 'gpt-6.2-sol',
+    effort: 'medium',
+    writes: false,
+    launchProbe: async () => ({
+      ok: true,
+      exitCode: 0,
+      hostRunId: 'codex-run-confirmed-01',
+      actualModel: 'gpt-6.2-sol',
+      actualEffort: 'medium',
+    }),
+  });
+  assert.equal(confirmedResult.ok, true);
+  assert.equal(confirmedResult.actualModel, 'gpt-6.2-sol');
+  assert.equal(confirmedResult.actualEffort, 'medium');
+  assert.equal(confirmedResult.modelConfirmed, true);
+  assert.equal(confirmedResult.effortConfirmed, true);
 
   // Case B: Guardrail rejects silent cost escalation (mechanical -> reasoning) & missing vision & permission widening
   const mechPolicy = { tierRank: 1, costRank: 1, requiresVision: false, writes: false };
@@ -916,13 +948,22 @@ test('Req 4: solo board notes, failed launches, replay, and resume keep counts s
   assert.equal(resumePlan.remainingAgentCount, 6);
 
   // Ingest verified independent worker & verifier posts (and replay identical post to prove zero double counting!)
+  const propMember = plan.waves[0].members.find((m) => m.handle === 'propellerhead-audit');
+  const propOwnedFiles =
+    propMember && Array.isArray(propMember.owns) && propMember.owns.length > 0
+      ? propMember.owns
+      : ['src/queue/handoff.js'];
+  const propCovLines = [...new Set(['src/queue/handoff.js', ...propOwnedFiles])].map(
+    (f) => `COVERAGE | file=${f.split(':')[0]} | lines=all | mode=full`
+  );
+  const propWorkerBody = ['NO_FINDINGS | Independent worker verification complete.', ...propCovLines].join('\n');
   const workerIngest1 = ingestWorkerOutput({
     boardPath: boardRel,
     plan: plan.waves[0].plan,
     from: 'propellerhead-audit',
     to: 'coordinator',
     cwd: nestedRoot,
-    body: 'NO_FINDINGS | Independent worker verification complete.\nCOVERAGE | file=src/queue/handoff.js | lines=all | mode=full',
+    body: propWorkerBody,
     executionMeta: {
       role: 'worker',
       hostRunId: 'codex-thread-prop-01',
@@ -931,7 +972,7 @@ test('Req 4: solo board notes, failed launches, replay, and resume keep counts s
       actualModel: 'gpt-6.3-astra',
       requestedEffort: 'high',
       actualEffort: 'high',
-      scope: ['src/queue/handoff.js'],
+      scope: propOwnedFiles,
       fallbackReason: 'unknown_model_fallback:gpt-5.5-mini->gpt-6.3-astra',
       independent: true,
     },
@@ -945,7 +986,7 @@ test('Req 4: solo board notes, failed launches, replay, and resume keep counts s
     from: 'propellerhead-audit',
     to: 'coordinator',
     cwd: nestedRoot,
-    body: 'NO_FINDINGS | Independent worker verification complete.\nCOVERAGE | file=src/queue/handoff.js | lines=all | mode=full',
+    body: propWorkerBody,
     executionMeta: {
       role: 'worker',
       hostRunId: 'codex-thread-prop-01',
@@ -954,7 +995,7 @@ test('Req 4: solo board notes, failed launches, replay, and resume keep counts s
       actualModel: 'gpt-6.3-astra',
       requestedEffort: 'high',
       actualEffort: 'high',
-      scope: ['src/queue/handoff.js'],
+      scope: propOwnedFiles,
       fallbackReason: 'unknown_model_fallback:gpt-5.5-mini->gpt-6.3-astra',
       independent: true,
     },
@@ -1138,4 +1179,1810 @@ test('Req 1C / 2B / 3B: upgrade path detects stale Codex models without mutating
     report: { coverage: { totalFiles: flatFromParent.data.workSizing.totalFiles, totalBytes: flatFromParent.data.workSizing.totalBytes } },
   });
   assert.equal(rec.reconciled, true);
+});
+
+// ============================================================================
+// RELEASE CRITERIA 1–5 (Codex / CrewFlashMob Gap Analysis Supplement):
+// 1. Original-scope sign-off (partial pairs, unrelated narrower boards, full sign-off)
+// 2. Cross-wave immutable assignment identity & worker revision invalidation
+// 3. Score & grade suppression across JSON, MD, HTML, SVG, and HQ dashboard archive
+// 4. End-to-end public CLI + mock host lifecycle across 1, 4, and 8 slots with
+//    interrupt/resume, unknown-model fallback propagated to runWorker, and clamped concurrency
+// 5. Missing catalog unknown state & canonical Codex config unification
+// ============================================================================
+
+test('RC1 & RC3: partial worker/verifier pairs, unrelated narrower boards, empty reports, and unread inputs block sign-off and withhold scores across JSON, MD, HTML, SVG, and HQ dashboard archives', (t) => {
+  const { archiveCrewReport, loadArchivedReport, compareReportSnapshots } = require('../lib/hq-reports');
+  const { renderCrewHqDashboardHtml } = require('../lib/hq-dashboard');
+  const dir = createIsolatedHome(t, 'cfm-rc1-rc3-');
+  const cfgDir = path.join(dir, '.crew-cfg');
+  fs.mkdirSync(path.join(dir, 'app'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'app', 'one.js'), 'export const n = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'app', 'two.js'), 'export const m = 2;\n', 'utf8');
+  const env = { HOME: dir, USERPROFILE: dir, CREW_CONFIG_DIR: cfgDir };
+
+  // 1. Empty board via public CLI `plan` + `report` -> score null, NO 100/100 or Grade A anywhere
+  const planCli = runCli(['plan', '--json'], {
+    cwd: dir,
+    env,
+    readStdin: () => JSON.stringify({
+      host: 'codex',
+      name: 'empty-scope',
+      slices: [
+        { id: 'reader', lane: 'decompose', summary: 'Review app/one.js', owns: ['app/one.js'], writes: false, doneWhen: 'Post findings' },
+      ],
+    }),
+  });
+  assert.equal(planCli.ok, true);
+  assert.ok(planCli.data.dispatchSchedule, 'public CLI plan must emit dispatchSchedule for Codex');
+  assert.ok(planCli.data.members.find((m) => m.kind === 'worker').executionPolicy, 'public CLI plan must emit executionPolicy for Codex');
+
+  fs.mkdirSync(path.join(dir, 'fixture'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'fixture', 'plan.json'), JSON.stringify(planCli.data, null, 2), 'utf8');
+  fs.writeFileSync(path.join(dir, 'fixture', 'board.md'), planCli.data.board, 'utf8');
+
+  const emptyRepCli = runCli(
+    ['report', '--cwd', dir, '--boards', 'fixture/board.md', '--target', 'app', '--out', 'fixture/report.md', '--html', 'fixture/report.html', '--no-remediation', '--json'],
+    { cwd: dir, env }
+  );
+  assert.equal(emptyRepCli.ok, true);
+  assert.equal(emptyRepCli.data.readinessScore, null);
+  assert.equal(emptyRepCli.data.riskGrade, 'UNSCORED');
+  assert.equal(emptyRepCli.data.headlineScoreSuppressed, true);
+  assert.equal(emptyRepCli.data.completeAuditGate.completeAuditAllowed, false);
+
+  const emptyMd = fs.readFileSync(path.join(dir, 'fixture', 'report.md'), 'utf8');
+  assert.ok(!/\b100\/100\b/.test(emptyMd), 'empty Markdown report must not display 100/100');
+  assert.ok(!/\bGrade A\b/.test(emptyMd), 'empty Markdown report must not display Grade A');
+  assert.ok(!/\|\s*Healthy\s*\|/.test(emptyMd), 'empty Markdown bucket table must not display Healthy');
+  assert.ok(!/\|\s*\*\*[^|]+\*\*\s*\|\s*Low\s*\|/.test(emptyMd), 'empty Markdown org risk table must not display Low posture');
+  const emptyHtml = fs.readFileSync(path.join(dir, 'fixture', 'report.html'), 'utf8');
+  assert.ok(!/\b100\/100\b/.test(emptyHtml), 'empty HTML report must not display 100/100');
+  assert.ok(!/\b0\s*\/\s*100\b/.test(emptyHtml), 'empty HTML report must not display 0 / 100');
+  assert.ok(!/\bGrade A\b/.test(emptyHtml), 'empty HTML report must not display Grade A');
+  assert.ok(!/Score 100\/100/.test(emptyHtml), 'empty HTML SVGs must not display Score 100/100');
+  assert.ok(!/application posture is healthy/i.test(emptyHtml), 'empty HTML risk matrix must not claim healthy posture');
+  assert.ok(!/>Healthy</.test(emptyHtml), 'empty HTML scorecard must not display Healthy bucket pills');
+
+  // HQ dashboard archived snapshot, human CLI text, all SVG visuals, and dashboard HTML preserve UNSCORED / null readiness
+  const emptyAgg = aggregateCrewReport({ boards: ['fixture/board.md'], cwd: dir, target: 'app', env });
+  assert.ok(emptyAgg.buckets.every((b) => b.readinessScore === null && b.posture === 'UNSCORED'));
+  assert.ok(emptyAgg.orgRisks.every((r) => r.posture === 'UNSCORED'));
+  assert.equal(emptyAgg.basePosture, 'UNSCORED');
+  assert.equal(emptyAgg.riskSurface.remediationRoi.projectedReadinessScore, null);
+  assert.equal(emptyAgg.riskSurface.remediationRoi.projectedRiskGrade, 'UNSCORED');
+  const emptyHuman = formatAggregateReportHuman(emptyAgg);
+  assert.ok(!/\b100\/100\b|\bnull\/100\b|\bGrade A\b|\(Healthy\)/.test(emptyHuman), 'human CLI output must suppress scores and healthy verdicts');
+  const emptySvgs = renderExecutiveSvgBundle(emptyAgg, 'light');
+  assert.ok(emptySvgs['risk-scorecard.svg'].includes('UNSCORED'));
+  assert.ok(emptySvgs['risk-scorecard.svg'].includes('WITHHELD'));
+  assert.ok(!/0 \/ 100|>Healthy</.test(emptySvgs['risk-scorecard.svg']));
+  assert.ok(emptySvgs['org-risk-map.svg'].includes('Score UNSCORED'));
+  assert.ok(!/Score 100\/100|>Low</.test(emptySvgs['org-risk-map.svg']));
+  assert.ok(emptySvgs['remediation-roi.svg'].includes('SCORE WITHHELD'));
+  assert.ok(!/UNSCORED \(100\)|Low Risk/.test(emptySvgs['remediation-roi.svg']));
+  assert.ok(!/application posture is healthy/i.test(emptySvgs['risk-matrix.svg']));
+
+  const archivedEmpty = archiveCrewReport(emptyAgg, { env, cwd: dir, project: 'empty-scope', forceNew: true });
+  const loadedEmpty = loadArchivedReport(path.join(cfgDir, 'telemetry'), archivedEmpty.report.reportId);
+  assert.equal(loadedEmpty.readinessScore, null);
+  assert.equal(loadedEmpty.overallRiskScore, null);
+  assert.equal(loadedEmpty.riskGrade, 'UNSCORED');
+  assert.equal(loadedEmpty.headlineScoreSuppressed, true);
+  assert.ok(Object.values(loadedEmpty.bucketScores).every((b) => b.readinessScore === null && b.riskScore === null));
+  const emptyCmp = compareReportSnapshots(loadedEmpty, loadedEmpty);
+  assert.equal(emptyCmp.readinessAfter, null);
+  assert.equal(emptyCmp.readinessScoreDelta, null);
+  assert.equal(emptyCmp.riskScoreDelta, null);
+  const hqHtml = renderCrewHqDashboardHtml({ reports: [loadedEmpty], projects: [], portfolio: {} });
+  assert.ok(hqHtml.includes('UNSCORED'));
+  assert.equal(renderExecutiveScorecardSvg(emptyAgg).includes('UNSCORED'), true);
+
+  // 2. Partial pair (1 of 2 workers & verifiers done) with ALL files covered and omitted boardAudits -> MUST block & withhold score!
+  const twoPairPlan = {
+    name: 'two-slices',
+    workSizing: { totalFiles: 2, totalBytes: 40 },
+    members: [
+      { handle: 'first', kind: 'worker', owns: ['app/one.js'] },
+      { handle: 'second', kind: 'worker', owns: ['app/two.js'] },
+      { handle: 'check-one', kind: 'verifier', checks: ['first'] },
+      { handle: 'check-two', kind: 'verifier', checks: ['second'] },
+    ],
+  };
+  const allRecords = twoPairPlan.members.map((m, i) => ({
+    flashmob: 'two-slices',
+    handle: m.handle,
+    role: m.kind,
+    status: 'completed',
+    independent: true,
+    hostRunId: `rc1-run-${i}`,
+    ...(m.checks ? { verdict: 'approved', verifierFor: m.checks[0] } : {}),
+  }));
+  const coveredBoard = [
+    '<!-- crew-board:v1 flashmob=two-slices -->',
+    '<!-- post 1 from=coordinator to=all -->',
+    'Roster: @first decompose @second implement @check-one audit @check-two review',
+    '<!-- /post -->',
+    '<!-- post 2 from=first to=coordinator -->',
+    'NO_FINDINGS',
+    'COVERAGE | file=app/one.js | lines=all | mode=full',
+    'COVERAGE | file=app/two.js | lines=all | mode=full',
+    '<!-- /post -->',
+    '<!-- /crew-board -->',
+  ].join('\n');
+
+  const partialCovered = aggregateCrewReport({
+    cwd: dir,
+    target: 'app',
+    boards: [{ content: coveredBoard }],
+    plan: twoPairPlan,
+    executionRecords: [allRecords[0], allRecords[2]],
+    checkpoint: { status: 'planned', pendingHandles: ['second', 'check-two'], completedHandles: ['first', 'check-one'] },
+    requireVerificationEvidence: true,
+    env,
+  });
+  assert.equal(partialCovered.completeAuditGate.completeAuditAllowed, false);
+  assert.equal(partialCovered.readinessScore, null);
+  assert.equal(partialCovered.headlineScoreSuppressed, true);
+  assert.ok(partialCovered.completeAuditGate.blockers.some((b) => b.code === 'INCOMPLETE_WORKERS'));
+  assert.ok(partialCovered.completeAuditGate.blockers.some((b) => b.code === 'MISSING_INDEPENDENT_VERDICTS'));
+  assert.ok(partialCovered.completeAuditGate.blockers.some((b) => b.code === 'INCOMPLETE_CHECKPOINT'));
+
+  // 3. Unrelated narrower board cannot satisfy parent plan scope -> SCOPE_MISMATCH blocks sign-off
+  const unrelatedBoard = [
+    '<!-- crew-board:v1 flashmob=targeted-mini-review -->',
+    '<!-- post 1 from=coordinator to=all -->',
+    'Roster: @mini-worker decompose @mini-checker audit',
+    '<!-- /post -->',
+    '<!-- post 2 from=mini-worker to=coordinator -->',
+    'NO_FINDINGS',
+    'COVERAGE | file=app/one.js | lines=all | mode=full',
+    'COVERAGE | file=app/two.js | lines=all | mode=full',
+    'EXECUTION | handle=mini-worker | role=worker | run_id=mini-1 | status=completed | independent=true',
+    '<!-- /post -->',
+    '<!-- post 3 from=mini-checker to=mini-worker -->',
+    'APPROVED',
+    'EXECUTION | handle=mini-checker | role=verifier | run_id=mini-2 | status=completed | independent=true | verdict=pass | verifier_for=mini-worker',
+    '<!-- /post -->',
+    '<!-- /crew-board -->',
+  ].join('\n');
+  const substitutedScope = aggregateCrewReport({
+    cwd: dir,
+    target: 'app',
+    boards: [{ content: unrelatedBoard }],
+    plan: twoPairPlan,
+    requireVerificationEvidence: true,
+    env,
+  });
+  assert.equal(substitutedScope.completeAuditGate.completeAuditAllowed, false);
+  assert.equal(substitutedScope.readinessScore, null);
+  assert.ok(substitutedScope.completeAuditGate.blockers.some((b) => b.code === 'SCOPE_MISMATCH'));
+
+  // 3b. Public CLI `report --plan ... --checkpoint ...` with unrelated narrower approved board, partial read range, and stale checkpoint
+  fs.writeFileSync(path.join(dir, 'fixture', 'two-pair-plan.json'), JSON.stringify(twoPairPlan, null, 2), 'utf8');
+  fs.writeFileSync(path.join(dir, 'fixture', 'unrelated-board.md'), unrelatedBoard, 'utf8');
+  fs.writeFileSync(
+    path.join(dir, 'fixture', 'stale-checkpoint.json'),
+    JSON.stringify({ status: 'planned', pendingHandles: ['second', 'check-two'], completedHandles: ['first', 'check-one'] }, null, 2),
+    'utf8'
+  );
+  const cliSubstituted = runCli(
+    [
+      'report',
+      '--cwd', dir,
+      '--boards', 'fixture/unrelated-board.md',
+      '--plan', 'fixture/two-pair-plan.json',
+      '--checkpoint', 'fixture/stale-checkpoint.json',
+      '--target', 'app',
+      '--out', 'fixture/sub-report.md',
+      '--html', 'fixture/sub-report.html',
+      '--no-remediation',
+      '--json',
+    ],
+    { cwd: dir, env }
+  );
+  assert.equal(cliSubstituted.ok, true);
+  assert.equal(cliSubstituted.data.completeAuditGate.completeAuditAllowed, false);
+  assert.equal(cliSubstituted.data.readinessScore, null);
+  assert.equal(cliSubstituted.data.riskGrade, 'UNSCORED');
+  assert.ok(!/\b100\/100\b|\bGrade A\b/.test(fs.readFileSync(path.join(dir, 'fixture', 'sub-report.md'), 'utf8')));
+  assert.ok(!/\b100\/100\b|\bGrade A\b/.test(fs.readFileSync(path.join(dir, 'fixture', 'sub-report.html'), 'utf8')));
+
+  // 3c. Partial line-range read on a multi-line file MUST stay incomplete and suppress score
+  fs.writeFileSync(path.join(dir, 'app', 'one.js'), 'export const n = 1;\nexport const n2 = 2;\nexport const n3 = 3;\nexport const n4 = 4;\n', 'utf8');
+  const partialRangeBoard = [
+    '<!-- crew-board:v1 flashmob=two-slices -->',
+    '<!-- post 1 from=coordinator to=all -->',
+    'Roster: @first decompose @second implement @check-one audit @check-two review',
+    '<!-- /post -->',
+    '<!-- post 2 from=first to=coordinator -->',
+    'NO_FINDINGS',
+    'COVERAGE | file=app/one.js | lines=1-1 | mode=full',
+    'COVERAGE | file=app/two.js | lines=all | mode=full',
+    '<!-- /post -->',
+    '<!-- /crew-board -->',
+  ].join('\n');
+  const partialRangeReport = aggregateCrewReport({
+    cwd: dir,
+    target: 'app',
+    boards: [{ content: partialRangeBoard }],
+    plan: twoPairPlan,
+    executionRecords: allRecords,
+    checkpoint: { status: 'completed', pendingHandles: [], completedHandles: ['first', 'second', 'check-one', 'check-two'] },
+    requireVerificationEvidence: true,
+    env,
+  });
+  assert.equal(partialRangeReport.completeAuditGate.completeAuditAllowed, false);
+  assert.equal(partialRangeReport.readinessScore, null);
+  assert.equal(partialRangeReport.riskGrade, 'UNSCORED');
+  assert.ok(partialRangeReport.coverage.partialReadFiles >= 1);
+  // Restore one-line file for step 4 full sign-off check
+  fs.writeFileSync(path.join(dir, 'app', 'one.js'), 'export const n = 1;\n', 'utf8');
+
+  // 4. Full scope + all 4 receipts + complete checkpoint + full coverage -> allowed & scored!
+  const fullSignoff = aggregateCrewReport({
+    cwd: dir,
+    target: 'app',
+    boards: [{ content: coveredBoard }],
+    plan: twoPairPlan,
+    executionRecords: allRecords,
+    checkpoint: { status: 'completed', pendingHandles: [], completedHandles: ['first', 'second', 'check-one', 'check-two'] },
+    requireVerificationEvidence: true,
+    env,
+  });
+  assert.equal(fullSignoff.completeAuditGate.completeAuditAllowed, true);
+  assert.equal(fullSignoff.headlineScoreSuppressed, false);
+  assert.equal(fullSignoff.readinessScore, 100);
+});
+
+test('RC2: reused verifier handles across waves stay isolated on resume, replays are idempotent, and a newer worker revision invalidates prior approval', (t) => {
+  const dir = createIsolatedHome(t, 'cfm-rc2-resume-');
+  fs.mkdirSync(path.join(dir, 'app'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'app', 'one.js'), 'export const a = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'app', 'two.js'), 'export const b = 2;\n', 'utf8');
+  const env = { HOME: dir, USERPROFILE: dir, CREW_CONFIG_DIR: path.join(dir, '.crew-cfg') };
+
+  const writeRel = (rel, text) => {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, text, 'utf8');
+  };
+
+  const w1BoardPath = 'synthetic/reused-w1/board.md';
+  const w2BoardPath = 'synthetic/reused-w2/board.md';
+  writeRel(
+    w1BoardPath,
+    [
+      '<!-- crew-board:v1 flashmob=reused-w1 -->',
+      '<!-- post 1 from=coordinator to=all -->',
+      'Roster: @reader-1 implement @reviewer review',
+      '<!-- /post -->',
+      '<!-- post 2 from=reader-1 to=coordinator -->',
+      'NO_FINDINGS',
+      'COVERAGE | file=app/one.js | lines=all | mode=full',
+      'EXECUTION | handle=reader-1 | role=worker | run_id=w1-r1 | status=completed | independent=true',
+      '<!-- /post -->',
+      '<!-- post 3 from=reviewer to=coordinator -->',
+      'APPROVED',
+      'EXECUTION | handle=reviewer | role=verifier | run_id=w1-v1 | status=completed | independent=true | verdict=approved | verifier_for=reader-1',
+      '<!-- /post -->',
+      '<!-- /crew-board -->',
+    ].join('\n')
+  );
+  writeRel(
+    w2BoardPath,
+    [
+      '<!-- crew-board:v1 flashmob=reused-w2 -->',
+      '<!-- post 1 from=coordinator to=all -->',
+      'Roster: @reader-2 implement @reviewer review',
+      '<!-- /post -->',
+      '<!-- post 2 from=reader-2 to=coordinator -->',
+      'NO_FINDINGS',
+      'COVERAGE | file=app/two.js | lines=all | mode=full',
+      'EXECUTION | handle=reader-2 | role=worker | run_id=w2-r2 | status=completed | independent=true',
+      '<!-- /post -->',
+      '<!-- /crew-board -->',
+    ].join('\n')
+  );
+
+  const plan = {
+    name: 'reused-verifier-audit',
+    architecture: 'funnel',
+    host: 'codex',
+    waves: [
+      {
+        wave: 1,
+        flashmob: 'reused-w1',
+        boardPath: w1BoardPath,
+        members: [
+          { kind: 'worker', handle: 'reader-1', owns: ['app/one.js'], brief: 'Read one.js' },
+          { kind: 'verifier', handle: 'reviewer', checks: ['reader-1'], owns: ['app/one.js'], brief: 'Verify wave 1' },
+        ],
+      },
+      {
+        wave: 2,
+        flashmob: 'reused-w2',
+        boardPath: w2BoardPath,
+        members: [
+          { kind: 'worker', handle: 'reader-2', owns: ['app/two.js'], brief: 'Read two.js' },
+          { kind: 'verifier', handle: 'reviewer', checks: ['reader-2'], owns: ['app/two.js'], brief: 'Verify wave 2' },
+        ],
+      },
+    ],
+    boardPaths: [w1BoardPath, w2BoardPath],
+  };
+  writeRel('synthetic/reused-plan.json', JSON.stringify(plan, null, 2));
+
+  // Wave 1 reviewer posted, Wave 2 reviewer did NOT -> Wave 2 MUST remain pending!
+  const resume1 = buildAuditResumePlan({ cwd: dir, env, planPath: 'synthetic/reused-plan.json' });
+  assert.equal(resume1.status, 'ready_to_resume');
+  assert.equal(resume1.completedCount, 3);
+  assert.equal(resume1.remainingAgentCount, 1);
+  assert.equal(resume1.skippedCompletedMembers.some((m) => m.wave === 2 && m.handle === 'reviewer'), false);
+  assert.equal(resume1.waves.length, 1);
+  assert.equal(resume1.waves[0].wave, 2);
+  assert.equal(resume1.waves[0].members[0].handle, 'reviewer');
+  assert.ok(resume1.waves[0].members[0].assignmentId.includes(':w2:verifier:reviewer'));
+
+  // Replaying an identical Wave 1 worker + verifier receipt MUST be idempotent (no double count, Wave 2 stays pending)
+  const w1Replayed = appendBoardPost(
+    fs.readFileSync(path.join(dir, w1BoardPath), 'utf8'),
+    'reused-w1',
+    4,
+    'reviewer',
+    'coordinator',
+    [
+      'APPROVED',
+      'EXECUTION | handle=reviewer | role=verifier | run_id=w1-v1 | status=completed | independent=true | verdict=approved | verifier_for=reader-1',
+    ].join('\n')
+  );
+  fs.writeFileSync(path.join(dir, w1BoardPath), w1Replayed, 'utf8');
+  const resumeAfterReplay = buildAuditResumePlan({ cwd: dir, env, planPath: 'synthetic/reused-plan.json' });
+  assert.equal(resumeAfterReplay.status, 'ready_to_resume');
+  assert.equal(resumeAfterReplay.completedCount, 3);
+  assert.equal(resumeAfterReplay.remainingAgentCount, 1);
+  assert.equal(resumeAfterReplay.waves[0].wave, 2);
+  assert.equal(resumeAfterReplay.waves[0].members[0].handle, 'reviewer');
+  const replayAccounting = computeExecutionAccounting({
+    plan,
+    boards: [
+      parseBoard(w1Replayed),
+      parseBoard(fs.readFileSync(path.join(dir, w2BoardPath), 'utf8')),
+    ],
+    executionRecords: [
+      { flashmob: 'reused-w1', handle: 'reviewer', role: 'verifier', hostRunId: 'w1-v1', status: 'completed', independent: true, verdict: 'approved', verifierFor: 'reader-1' },
+      { flashmob: 'reused-w1', handle: 'reviewer', role: 'verifier', hostRunId: 'w1-v1', status: 'completed', independent: true, verdict: 'approved', verifierFor: 'reader-1' },
+    ],
+    requireVerificationEvidence: true,
+  });
+  assert.equal(replayAccounting.completedWorkers, 2);
+  assert.equal(replayAccounting.independentVerdicts, 1);
+
+  // Now reader-1 posts a NEW revision on Wave 1 AFTER post 4's approval -> Wave 1 reviewer approval MUST be invalidated!
+  const w1Updated = appendBoardPost(
+    fs.readFileSync(path.join(dir, w1BoardPath), 'utf8'),
+    'reused-w1',
+    5,
+    'reader-1',
+    'coordinator',
+    [
+      'FINDING | severity=medium | bucket=engineering | risk=defect | title=Revised finding | location=app/one.js:1 | evidence=Updated after review | recommendation=Fix export',
+      'COVERAGE | file=app/one.js | lines=all | mode=full',
+      'EXECUTION | handle=reader-1 | role=worker | run_id=w1-r1-rev2 | status=completed | independent=true',
+    ].join('\n')
+  );
+  fs.writeFileSync(path.join(dir, w1BoardPath), w1Updated, 'utf8');
+
+  const resumeAfterRevision = buildAuditResumePlan({ cwd: dir, env, planPath: 'synthetic/reused-plan.json' });
+  assert.equal(resumeAfterRevision.status, 'ready_to_resume');
+  assert.equal(resumeAfterRevision.completedCount, 2);
+  assert.equal(resumeAfterRevision.remainingAgentCount, 2);
+  assert.ok(Array.isArray(resumeAfterRevision.invalidatedVerifications) && resumeAfterRevision.invalidatedVerifications.length === 1);
+  assert.equal(resumeAfterRevision.waves[0].wave, 1);
+  assert.equal(resumeAfterRevision.waves[0].members[0].handle, 'reviewer');
+  assert.equal(resumeAfterRevision.waves[0].members[0].resumeState, 'reverify_after_worker_revision');
+});
+
+test('RC4 & RC5: public CLI funnel emits policies/schedules, fallback model reaches runWorker, explicit concurrency clamps across 1/4/8 slots with identical completed scope, and missing catalog reports unknown state', async (t) => {
+  const dir = createIsolatedHome(t, 'cfm-rc4-rc5-');
+  const codexHome = path.join(dir, '.codex');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  for (let i = 1; i <= 6; i += 1) {
+    fs.writeFileSync(path.join(dir, 'src', `mod${i}.js`), `export const v${i} = ${i};\n`, 'utf8');
+  }
+  const env = { HOME: dir, USERPROFILE: dir, CODEX_HOME: codexHome, CREW_CONFIG_DIR: path.join(dir, '.crew-cfg') };
+
+  // Missing catalog is an unknown state (NOT ok: true!)
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), '[agents]\nmax_concurrent_threads_per_session = 4\ndefault_subagent_model = "gpt-5.5-mini"\n', 'utf8');
+  const missingHealth = inspectHostModelHealth({ host: 'codex', env, home: dir, cwd: dir });
+  assert.equal(missingHealth.catalogAvailable, false);
+  assert.equal(missingHealth.ok, null);
+  assert.equal(missingHealth.status, 'unknown');
+  assert.ok(missingHealth.warnings.some((w) => w.code === 'CODEX_CATALOG_UNAVAILABLE'));
+
+  // Public CLI `audit-plan --architecture funnel --write-artifacts` emits policies & schedules on disk
+  fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify(SYNTHETIC_LIVE_MODELS_CACHE, null, 2), 'utf8');
+  const funnelCli = runCli(
+    ['audit-plan', '--name', 'rc4-funnel', '--host', 'codex', '--architecture', 'funnel', '--target', 'src', '--personas', 'propellerhead,neckbeard', '--write-artifacts', '--cwd', dir, '--json'],
+    { cwd: dir, env }
+  );
+  assert.equal(funnelCli.ok, true);
+  const diskFunnelPlan = JSON.parse(fs.readFileSync(path.join(dir, '.crew/audit/rc4-funnel/plan.json'), 'utf8'));
+  assert.equal(diskFunnelPlan.stage1.waves.filter((w) => w.dispatchSchedule).length, diskFunnelPlan.stage1.waves.length);
+  assert.ok(diskFunnelPlan.stage1.waves.flatMap((w) => w.members).every((m) => Boolean(m.executionPolicy)));
+  assert.ok(diskFunnelPlan.stage1.waves.flatMap((w) => w.members).every((m) => Boolean(m.assignmentId)));
+
+  // Run 6 slices across 1, 4, and 8 configured host slots with explicit concurrency=8 and one unknown-model fallback
+  const completedScopesBySlotCap = [];
+  for (const slotCap of [1, 4, 8]) {
+    fs.writeFileSync(
+      path.join(codexHome, 'config.toml'),
+      `[agents]\nmax_concurrent_threads_per_session = ${slotCap}\nmax_depth = 1\ndefault_subagent_model = "gpt-5.5-mini"\n`,
+      'utf8'
+    );
+    const workers = Array.from({ length: 6 }, (_, i) => ({ handle: `slice-${i + 1}`, owns: [`src/mod${i + 1}.js`] }));
+    let active = 0;
+    let peak = 0;
+    const dispatched = [];
+    const res = await runWaveWithCanary({
+      workers,
+      harness: 'codex',
+      noCanary: true,
+      concurrency: 8, // explicit request MUST be clamped by slotCap!
+      env,
+      home: dir,
+      cwd: dir,
+      requestedModel: 'gpt-5.5-mini',
+      taskClass: 'bounded',
+      effort: 'medium',
+      writes: false,
+      refreshCapabilities: async () => SYNTHETIC_LIVE_MODELS_CACHE,
+      launchProbe: async (req) =>
+        req.model === 'gpt-5.5-mini'
+          ? { ok: false, exitCode: 1, stderr: 'Unknown model `gpt-5.5-mini` for spawn_agent' }
+          : { ok: true, exitCode: 0, hostRunId: `run-cap-${slotCap}`, actualModel: req.model, actualEffort: req.effort },
+      runWorker: async (w, meta) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((r) => setTimeout(r, 8));
+        dispatched.push({ handle: w.handle, selectedModel: meta.selectedModel, selectedEffort: meta.selectedEffort, owns: w.owns[0] });
+        active -= 1;
+        return { ok: true, exitCode: 0 };
+      },
+    });
+    assert.equal(res.aborted, false);
+    assert.ok(peak <= slotCap, `slotCap=${slotCap}: expected peak <= ${slotCap}, got ${peak}`);
+    assert.equal(res.selectedExecution.selectedModel, 'gpt-6.2-sol');
+    assert.equal(res.selectedExecution.actualModel, 'gpt-6.2-sol');
+    assert.equal(dispatched.length, 6);
+    assert.ok(dispatched.every((d) => d.selectedModel === 'gpt-6.2-sol' && d.selectedEffort === 'medium'));
+    completedScopesBySlotCap.push(dispatched.map((d) => `${d.handle}:${d.owns}`).sort());
+  }
+  // Identical completed scope across 1, 4, and 8 slots!
+  assert.deepEqual(completedScopesBySlotCap[0], completedScopesBySlotCap[1]);
+  assert.deepEqual(completedScopesBySlotCap[1], completedScopesBySlotCap[2]);
+
+  // RC5 extras: mixed aliases (current wins over legacy), legacy-only alias, different CODEX_HOME,
+  // host env model override preserving concurrency, and unconfirmed launch probe keeping actuals null.
+  const mixedHome = createIsolatedHome(t, 'cfm-rc5-mixed-');
+  const altCodexHome = path.join(mixedHome, 'alt-codex');
+  fs.mkdirSync(altCodexHome, { recursive: true });
+  fs.writeFileSync(
+    path.join(altCodexHome, 'config.toml'),
+    '[agents]\nmax_concurrent_threads_per_session = 4\nmax_threads = 8\nmax_depth = 1\ndefault_subagent_model = "gpt-6.2-sol"\n',
+    'utf8'
+  );
+  const altEnv = { HOME: mixedHome, USERPROFILE: mixedHome, CODEX_HOME: altCodexHome, CREW_CONFIG_DIR: path.join(mixedHome, '.crew-cfg') };
+  const mixedEff = resolveEffectiveCodexConfig({ env: altEnv, home: mixedHome, cwd: mixedHome });
+  assert.equal(mixedEff.hostLimits.maxConcurrentThreads, 4);
+
+  const overrideEff = resolveEffectiveCodexConfig({
+    env: { ...altEnv, CODEX_MODEL: 'gpt-6.3-astra' },
+    home: mixedHome,
+    cwd: mixedHome,
+  });
+  assert.equal(overrideEff.hostLimits.maxConcurrentThreads, 4);
+  assert.equal(overrideEff.model, 'gpt-6.3-astra');
+  assert.equal(overrideEff.modelSource, 'env');
+
+  const unconfirmedProbe = await runBoundedLaunchCheck({
+    host: 'codex',
+    env: altEnv,
+    home: mixedHome,
+    cwd: mixedHome,
+    effectiveConfig: mixedEff,
+    requestedModel: 'gpt-6.3-astra',
+    effort: 'high',
+    capabilitiesLoader: () => SYNTHETIC_LIVE_MODELS_CACHE,
+    launchProbe: async () => ({ ok: true, exitCode: 0, hostRunId: 'unconfirmed-run-1' }),
+  });
+  assert.equal(unconfirmedProbe.ok, true);
+  assert.equal(unconfirmedProbe.actualModel, null, 'unconfirmed model must remain null');
+  assert.equal(unconfirmedProbe.actualEffort, null, 'unconfirmed effort must remain null');
+});
+
+test('RC4 full lifecycle: public CLI plan -> wave next -> mock host interrupt/resume -> unavailable model retry -> exact-once verification -> CLI report sign-off across 1, 4, and 8 slots', async (t) => {
+  const { applyResourceLimitsToHarnesses } = require('../lib/resource-limits');
+  const completedScopesBySlots = [];
+
+  for (const slotCap of [1, 4, 8]) {
+    const dir = fs.realpathSync(createIsolatedHome(t, `cfm-rc4-lifecycle-s${slotCap}-`));
+    const codexHome = path.join(dir, 'codex-home');
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    const sliceFiles = [];
+    for (let i = 1; i <= 6; i += 1) {
+      const rel = `src/slice${i}.js`;
+      sliceFiles.push(rel);
+      fs.writeFileSync(path.join(dir, rel), `export const slice${i} = ${i};\n`, 'utf8');
+    }
+    fs.writeFileSync(
+      path.join(codexHome, 'config.toml'),
+      `[agents]\nmax_concurrent_threads_per_session = ${slotCap}\nmax_depth = 1\ndefault_subagent_model = "gpt-5.5-mini"\n`,
+      'utf8'
+    );
+    fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify(SYNTHETIC_LIVE_MODELS_CACHE, null, 2), 'utf8');
+    const env = { HOME: dir, USERPROFILE: dir, CODEX_HOME: codexHome, CREW_CONFIG_DIR: path.join(dir, '.crew-cfg') };
+
+    // Verify stock resource-limit preservation keeps explicit slotCap intact
+    const preserveCheck = applyResourceLimitsToHarnesses({
+      env,
+      harnesses: ['codex'],
+      hardware: { cpuCount: 8, totalMemGb: 32, freeMemGb: 16, tier: 'workstation' },
+    });
+    const codexPreserveAction = preserveCheck.actions.find((a) => a.target === 'codex');
+    assert.ok(['preserved_existing', 'unchanged'].includes(codexPreserveAction.status));
+    assert.equal(codexPreserveAction.verifiedEffectiveThreads, slotCap);
+
+    // 1. Public CLI `plan` for 6 slices (> 4 slots)
+    const planCli = runCli(['plan', '--json'], {
+      cwd: dir,
+      env,
+      readStdin: () =>
+        JSON.stringify({
+          host: 'codex',
+          name: `lifecycle-s${slotCap}`,
+          slices: sliceFiles.map((f, idx) => ({
+            id: `worker-${idx + 1}`,
+            lane: 'decompose',
+            summary: `Review ${f}`,
+            owns: [f],
+            writes: false,
+            doneWhen: `Post COVERAGE and EXECUTION for ${f}`,
+          })),
+        }),
+    });
+    assert.equal(planCli.ok, true);
+    const plan = planCli.data;
+    const workers = plan.members.filter((m) => m.kind === 'worker');
+    const verifiers = plan.members.filter((m) => m.kind === 'verifier');
+    assert.equal(workers.length, 6);
+    assert.ok(verifiers.length >= 1);
+
+    const runDir = path.join(dir, '.crew', 'runs', `s${slotCap}`);
+    fs.mkdirSync(runDir, { recursive: true });
+    const planRel = `.crew/runs/s${slotCap}/plan.json`;
+    const boardRel = `.crew/runs/s${slotCap}/board.md`;
+    const ckptRel = `.crew/runs/s${slotCap}/checkpoint.json`;
+    const planAbs = path.join(dir, planRel);
+    const boardAbs = path.join(dir, boardRel);
+    fs.writeFileSync(planAbs, JSON.stringify(plan, null, 2), 'utf8');
+    fs.writeFileSync(boardAbs, plan.board, 'utf8');
+
+    // 2. Public CLI `wave next` requests worker dispatch
+    const nextBefore = runCli(['wave', 'next', '--file', boardAbs, '--plan', planAbs, '--json'], { cwd: dir, env });
+    assert.equal(nextBefore.ok, true);
+    assert.equal(nextBefore.data.state, 'dispatch_workers');
+
+    const dispatchCountByHandle = new Map();
+    const bumpDispatch = (h) => dispatchCountByHandle.set(h, (dispatchCountByHandle.get(h) || 0) + 1);
+    const initialPosts = parseBoard(plan.board).posts;
+    let nextPostNumber = Math.max(0, ...initialPosts.map((p) => Number(p.number) || 0)) + 1;
+    const runBatch = async (batchMembers, { retryUnavailable = false } = {}) => {
+      let active = 0;
+      let peak = 0;
+      let probeAttempts = 0;
+      const res = await runWaveWithCanary({
+        workers: batchMembers,
+        harness: 'codex',
+        noCanary: true,
+        concurrency: 8,
+        env,
+        home: dir,
+        cwd: dir,
+        requestedModel: retryUnavailable ? 'gpt-5.5-mini' : 'gpt-6.2-sol',
+        taskClass: 'bounded',
+        effort: 'medium',
+        writes: false,
+        refreshCapabilities: async () => SYNTHETIC_LIVE_MODELS_CACHE,
+        launchProbe: async (req) => {
+          probeAttempts += 1;
+          if (req.model === 'gpt-5.5-mini') {
+            return { ok: false, exitCode: 1, stderr: 'Unknown model `gpt-5.5-mini` for spawn_agent' };
+          }
+          return { ok: true, exitCode: 0, hostRunId: `mock-${slotCap}-${probeAttempts}`, actualModel: req.model, actualEffort: req.effort };
+        },
+        runWorker: async (member, meta) => {
+          active += 1;
+          peak = Math.max(peak, active);
+          try {
+            await new Promise((r) => setTimeout(r, 4));
+            bumpDispatch(member.handle);
+            const isVerifier = member.kind === 'verifier';
+            const postNum = nextPostNumber;
+            nextPostNumber += 1;
+            const bodyLines = isVerifier
+              ? [
+                  'APPROVED',
+                  ...(member.checks || []).map(
+                    (target) =>
+                      `EXECUTION | handle=${member.handle} | role=verifier | run_id=lc-${slotCap}-${member.handle}-${target} | status=completed | independent=true | verdict=approved | verifier_for=${target} | actual_model=${meta.selectedModel}`
+                  ),
+                ]
+              : [
+                  'NO_FINDINGS',
+                  ...member.owns.map((f) => `COVERAGE | file=${f} | lines=all | mode=full`),
+                  `EXECUTION | handle=${member.handle} | role=worker | run_id=lc-${slotCap}-${member.handle} | status=completed | independent=true | actual_model=${meta.selectedModel}`,
+                ];
+            const postCli = runCli(
+              [
+                'board',
+                'post',
+                '--file',
+                boardAbs,
+                '--flashmob',
+                plan.name,
+                '--number',
+                String(postNum),
+                '--from',
+                member.handle,
+                '--to',
+                'coordinator',
+                '--body',
+                bodyLines.join('\n'),
+                '--json',
+              ],
+              { cwd: dir, env }
+            );
+            assert.equal(postCli.ok, true);
+            return { ok: true, exitCode: 0 };
+          } finally {
+            active -= 1;
+          }
+        },
+      });
+      assert.equal(res.aborted, false);
+      assert.ok(
+        res.results.every((r) => !r.error && r.result && r.result.ok),
+        `slotCap=${slotCap}: worker execution failed: ${res.results.map((r) => r.error && r.error.message).filter(Boolean).join('; ')}`
+      );
+      assert.ok(peak <= slotCap, `slotCap=${slotCap}: expected peak <= ${slotCap}, got ${peak}`);
+      if (retryUnavailable) {
+        assert.equal(res.selectedExecution.selectedModel, 'gpt-6.2-sol');
+        assert.equal(res.selectedExecution.actualModel, 'gpt-6.2-sol');
+      }
+      return res;
+    };
+
+    // 3. Run first 3 of 6 workers (retry unavailable model on first launch), then INTERRUPT midway
+    await runBatch(workers.slice(0, 3), { retryUnavailable: true });
+    fs.writeFileSync(
+      path.join(dir, ckptRel),
+      JSON.stringify({
+        status: 'interrupted',
+        completedHandles: workers.slice(0, 3).map((w) => w.handle),
+        pendingHandles: [...workers.slice(3).map((w) => w.handle), ...verifiers.map((v) => v.handle)],
+      }),
+      'utf8'
+    );
+
+    // 4. Mid-run public CLI `report` MUST block completion and withhold score
+    const midReport = runCli(
+      ['report', '--cwd', dir, '--boards', boardRel, '--plan', planRel, '--checkpoint', ckptRel, '--target', 'src', '--no-remediation', '--json'],
+      { cwd: dir, env }
+    );
+    assert.equal(midReport.ok, true);
+    assert.equal(midReport.data.completeAuditGate.completeAuditAllowed, false);
+    assert.equal(midReport.data.readinessScore, null);
+    assert.equal(midReport.data.riskGrade, 'UNSCORED');
+
+    // 5. Resume via public CLI `wave next` -> `wait_workers` listing ONLY the remaining 3 workers (zero redo!)
+    const nextMid = runCli(['wave', 'next', '--file', boardAbs, '--plan', planAbs, '--json'], { cwd: dir, env });
+    assert.equal(nextMid.ok, true);
+    assert.equal(nextMid.data.state, 'wait_workers');
+    const pendingWorkerHandles = new Set(nextMid.data.recommendedAction.targets || []);
+    const remainingWorkers = workers.filter((w) => pendingWorkerHandles.has(w.handle));
+    assert.equal(remainingWorkers.length, 3);
+    assert.ok(workers.slice(0, 3).every((w) => !pendingWorkerHandles.has(w.handle)));
+
+    // 6. Execute remaining 3 workers, then transition to verifiers via public CLI `wave next`
+    await runBatch(remainingWorkers);
+    const nextVerifiers = runCli(['wave', 'next', '--file', boardAbs, '--plan', planAbs, '--json'], { cwd: dir, env });
+    assert.equal(nextVerifiers.ok, true);
+    assert.equal(nextVerifiers.data.state, 'dispatch_verifiers');
+    await runBatch(verifiers);
+
+    // 7. Public CLI `wave next` reaches `ready_to_land`, `board audit` passes, and final public CLI `report` allows completion
+    const nextDone = runCli(['wave', 'next', '--file', boardAbs, '--plan', planAbs, '--json'], { cwd: dir, env });
+    assert.equal(nextDone.ok, true);
+    assert.equal(nextDone.data.state, 'ready_to_land');
+    const auditCli = runCli(['board', 'audit', '--file', boardAbs, '--plan', planAbs, '--json'], { cwd: dir, env });
+    assert.equal(auditCli.ok, true);
+    assert.equal(auditCli.data.readyToLand, true);
+
+    fs.writeFileSync(
+      path.join(dir, ckptRel),
+      JSON.stringify({
+        status: 'completed',
+        completedHandles: plan.members.map((m) => m.handle),
+        pendingHandles: [],
+      }),
+      'utf8'
+    );
+    const finalReport = runCli(
+      ['report', '--cwd', dir, '--boards', boardRel, '--plan', planRel, '--checkpoint', ckptRel, '--target', 'src', '--no-remediation', '--json'],
+      { cwd: dir, env }
+    );
+    assert.equal(finalReport.ok, true);
+    assert.equal(finalReport.data.completeAuditGate.completeAuditAllowed, true);
+    assert.notEqual(finalReport.data.headlineScoreSuppressed, true);
+    assert.equal(finalReport.data.readinessScore, 100);
+    assert.equal(finalReport.data.riskGrade, 'A');
+
+    // 8. Every eligible assignment (all workers + all verifiers) ran EXACTLY ONCE
+    for (const member of [...workers, ...verifiers]) {
+      assert.equal(
+        dispatchCountByHandle.get(member.handle),
+        1,
+        `slotCap=${slotCap}: expected ${member.handle} to execute exactly once`
+      );
+    }
+    completedScopesBySlots.push(
+      workers
+        .map((w) => `${w.handle}:${(w.owns || []).join(',')}`)
+        .concat(verifiers.map((v) => `${v.handle}:checks=${(v.checks || []).join(',')}`))
+        .sort()
+    );
+  }
+
+  // Identical completed scope across 1, 4, and 8 slots
+  assert.deepEqual(completedScopesBySlots[0], completedScopesBySlots[1]);
+  assert.deepEqual(completedScopesBySlots[1], completedScopesBySlots[2]);
+});
+
+test('RC1-RC4 strict verdict binding, per-target digests, historical vs unresolved invalidations, resume receipt/coverage eligibility, and CLI help/report hints', (t) => {
+  const { buildAssignmentId, computeOutputRevisionDigest } = require('../lib/execution-accounting');
+  const dir = fs.realpathSync(createIsolatedHome(t, 'cfm-strict-verdict-'));
+  const env = { HOME: dir, USERPROFILE: dir, CREW_CONFIG_DIR: path.join(dir, '.crew-cfg') };
+
+  fs.mkdirSync(path.join(dir, 'app'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'wave'), { recursive: true });
+  const fileRel = 'app/one.js';
+  const boardRel = 'wave/board.md';
+  const planRel = 'plan.json';
+  fs.writeFileSync(path.join(dir, fileRel), 'export const one = 1;\n', 'utf8');
+
+  const members = [
+    { kind: 'worker', handle: 'reader', owns: [fileRel], brief: 'Read app/one.js' },
+    { kind: 'verifier', handle: 'checker', owns: [fileRel], checks: ['reader'], brief: 'Verify reader' },
+  ];
+  for (const m of members) {
+    m.assignmentId = buildAssignmentId({
+      auditId: 'mock-review',
+      planRevision: 'r1',
+      stage: 1,
+      wave: 1,
+      boardPath: boardRel,
+      flashmob: 'wave-one',
+      ...m,
+    });
+  }
+  const plan = {
+    name: 'mock-review',
+    host: 'codex',
+    architecture: 'funnel',
+    workSizing: { totalFiles: 1, totalBytes: 22 },
+    waves: [{ wave: 1, flashmob: 'wave-one', boardPath: boardRel, members }],
+    boardPaths: [boardRel],
+  };
+  fs.writeFileSync(path.join(dir, planRel), JSON.stringify(plan, null, 2), 'utf8');
+
+  const checkpoint = {
+    status: 'completed',
+    pendingHandles: [],
+    completedHandles: members.map((m) => m.handle),
+    completedAssignmentIds: members.map((m) => m.assignmentId),
+  };
+  const validReceipts = members.map((m) => ({
+    flashmob: 'wave-one',
+    handle: m.handle,
+    role: m.kind,
+    assignmentId: m.assignmentId,
+    status: 'completed',
+    hostRunId: `run-${m.handle}`,
+    independent: true,
+    ...(m.checks ? { verifierFor: 'reader', verdict: 'approved' } : {}),
+  }));
+
+  const roster = appendBoardPost('', 'wave-one', 1, 'coordinator', 'all', 'Roster: @reader implement @checker review');
+  const post = (b, n, who, ...lines) => appendBoardPost(b, 'wave-one', n, who, 'coordinator', lines.join('\n'));
+  const readLine = `COVERAGE | file=${fileRel} | lines=all | mode=full`;
+  const coveredBoard = post(roster, 2, 'reader', 'NO_FINDINGS', readLine);
+
+  const evalGate = (content, executionRecords) =>
+    aggregateCrewReport({
+      cwd: dir,
+      env,
+      target: 'app',
+      plan,
+      boards: [{ content }],
+      checkpoint,
+      executionRecords,
+      requireVerificationEvidence: true,
+    });
+
+  // Positive control + replayed receipts
+  assert.equal(evalGate(coveredBoard, validReceipts).completeAuditGate.completeAuditAllowed, true);
+  assert.equal(evalGate(coveredBoard, [...validReceipts, ...validReceipts]).completeAuditGate.completeAuditAllowed, true);
+
+  // Every invalid receipt mutation MUST block completion and withhold score
+  for (const [label, idx, patch] of [
+    ['rejected verdict', 1, { verdict: 'reject' }],
+    ['wrong assignmentId', 0, { assignmentId: 'obsolete-job' }],
+    ['in-flight verifier', 1, { status: 'launched' }],
+    ['wrong verification target', 1, { verifierFor: 'unrelated' }],
+    ['missing worker hostRunId', 0, { hostRunId: null }],
+    ['missing verifier hostRunId', 1, { hostRunId: null }],
+    ['same-run self-review', 1, { hostRunId: validReceipts[0].hostRunId }],
+  ]) {
+    const mutated = validReceipts.map((r, i) => (i === idx ? { ...r, ...patch } : r));
+    const rep = evalGate(coveredBoard, mutated);
+    assert.equal(rep.completeAuditGate.completeAuditAllowed, false, `${label} must block completion`);
+    assert.equal(rep.readinessScore, null, `${label} must suppress readinessScore`);
+    assert.equal(rep.riskGrade, 'UNSCORED', `${label} must report UNSCORED`);
+  }
+
+  // Resume + report eligibility for bare posts, coverage-only, receipt-without-coverage, revision, and fresh re-approval
+  const wExec = (n) => `EXECUTION | handle=reader | role=worker | status=completed | independent=true | run_id=r-${n}`;
+  const vExec = (n) => `EXECUTION | handle=checker | role=verifier | status=completed | independent=true | verdict=approved | verifier_for=reader | run_id=v-${n}`;
+
+  const bareBoard = post(post(roster, 2, 'reader', 'NO_FINDINGS'), 3, 'checker', 'APPROVED');
+  const covNoReceipt = post(coveredBoard, 3, 'checker', 'APPROVED');
+  const receiptNoCov = post(post(roster, 2, 'reader', 'NO_FINDINGS', wExec(1)), 3, 'checker', 'APPROVED', vExec(1));
+  const initialOk = post(post(roster, 2, 'reader', 'NO_FINDINGS', readLine, wExec(1)), 3, 'checker', 'APPROVED', vExec(1));
+  const revisedStale = post(initialOk, 4, 'reader', 'NO_FINDINGS | revised', readLine, wExec(2));
+  const freshApproved = post(revisedStale, 5, 'checker', 'APPROVED', vExec(2));
+
+  for (const [label, boardText, expected] of [
+    ['bare posts', bareBoard, false],
+    ['coverage without receipts', covNoReceipt, false],
+    ['receipt without coverage', receiptNoCov, false],
+    ['initial valid approval', initialOk, true],
+    ['stale approval after revision', revisedStale, false],
+    ['fresh approval after revision', freshApproved, true],
+  ]) {
+    fs.writeFileSync(path.join(dir, boardRel), boardText, 'utf8');
+    const res = buildAuditResumePlan({ cwd: dir, env, planPath: planRel });
+    assert.equal(res.remainingAgentCount === 0 && res.completedCount === 2, expected, `resume / ${label}`);
+    const rep = evalGate(boardText, []);
+    assert.equal(rep.completeAuditGate.completeAuditAllowed, expected, `report / ${label}`);
+    if (label === 'fresh approval after revision') {
+      assert.equal(rep.readinessScore, 100);
+      assert.equal(rep.executionAccounting.invalidatedVerifications.length, 0);
+      assert.equal(rep.executionAccounting.historicalInvalidatedVerifications.length, 1);
+    }
+  }
+
+  // Multi-target single-run verifier with per-target verified_output_digest AND omitted-target rejection
+  const multiDir = fs.realpathSync(createIsolatedHome(t, 'cfm-multi-target-digest-'));
+  fs.mkdirSync(path.join(multiDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(multiDir, 'wave'), { recursive: true });
+  const multiMembers = [];
+  for (let i = 1; i <= 4; i += 1) {
+    fs.writeFileSync(path.join(multiDir, 'src', `f${i}.js`), `export const x${i} = ${i};\n`, 'utf8');
+    multiMembers.push({
+      kind: 'worker',
+      handle: `w-${i}`,
+      owns: [`src/f${i}.js`],
+      assignmentId: `multi:r1:s1:w1:worker:w-${i}`,
+      brief: `Read src/f${i}.js`,
+    });
+  }
+  multiMembers.push({
+    kind: 'verifier',
+    handle: 'v-all',
+    owns: ['src/f1.js', 'src/f2.js', 'src/f3.js', 'src/f4.js'],
+    checks: ['w-1', 'w-2', 'w-3', 'w-4'],
+    assignmentId: 'multi:r1:s1:w1:verifier:v-all',
+    brief: 'Verify w-1..w-4',
+  });
+  const multiPlan = {
+    name: 'multi',
+    host: 'codex',
+    architecture: 'funnel',
+    waves: [{ wave: 1, flashmob: 'multi-w1', boardPath: 'wave/multi.md', members: multiMembers }],
+    boardPaths: ['wave/multi.md'],
+  };
+  fs.writeFileSync(path.join(multiDir, 'multi-plan.json'), JSON.stringify(multiPlan, null, 2), 'utf8');
+
+  let multiBoard = appendBoardPost('', 'multi-w1', 1, 'coordinator', 'all', 'Roster: @w-1 @w-2 @w-3 @w-4 @v-all');
+  const digests = {};
+  for (let i = 1; i <= 4; i += 1) {
+    const body = [
+      'NO_FINDINGS',
+      `COVERAGE | file=src/f${i}.js | lines=all | mode=full`,
+      formatExecutionLine({
+        handle: `w-${i}`,
+        role: 'worker',
+        assignmentId: `multi:r1:s1:w1:worker:w-${i}`,
+        hostRunId: `mrun-w-${i}`,
+        status: 'completed',
+        independent: true,
+      }),
+    ].join('\n');
+    digests[`w-${i}`] = computeOutputRevisionDigest(body);
+    multiBoard = appendBoardPost(multiBoard, 'multi-w1', i + 1, `w-${i}`, 'coordinator', body);
+  }
+  const verifierLines = [
+    'APPROVED',
+    ...[1, 2, 3, 4].map((i) =>
+      formatExecutionLine({
+        handle: 'v-all',
+        role: 'verifier',
+        assignmentId: 'multi:r1:s1:w1:verifier:v-all',
+        hostRunId: 'mrun-v-shared',
+        status: 'completed',
+        independent: true,
+        verdict: 'approved',
+        verifierFor: `w-${i}`,
+        verifiedOutputDigest: digests[`w-${i}`],
+      })
+    ),
+  ];
+  const fullMultiBoard = appendBoardPost(multiBoard, 'multi-w1', 6, 'v-all', 'coordinator', verifierLines.join('\n'));
+  fs.writeFileSync(path.join(multiDir, 'wave/multi.md'), fullMultiBoard, 'utf8');
+
+  const multiResumeOk = buildAuditResumePlan({ cwd: multiDir, env, planPath: 'multi-plan.json' });
+  assert.equal(multiResumeOk.status, 'completed');
+  assert.equal(multiResumeOk.remainingAgentCount, 0);
+  const multiRepOk = aggregateCrewReport({
+    cwd: multiDir,
+    env,
+    target: 'src',
+    plan: multiPlan,
+    boards: [{ content: fullMultiBoard }],
+    checkpoint: { status: 'completed', pendingHandles: [], completedHandles: multiMembers.map((m) => m.handle) },
+    requireVerificationEvidence: true,
+  });
+  assert.equal(multiRepOk.completeAuditGate.completeAuditAllowed, true);
+  assert.equal(multiRepOk.executionAccounting.independentVerdicts, 4);
+  assert.equal(multiRepOk.readinessScore, 100);
+
+  // Drop ONE of the four per-target EXECUTION lines (even without digests) -> MUST NOT expand APPROVED to omitted target!
+  const omittedLines = ['APPROVED', ...verifierLines.slice(2)];
+  const omittedBoard = appendBoardPost(multiBoard, 'multi-w1', 6, 'v-all', 'coordinator', omittedLines.join('\n'));
+  fs.writeFileSync(path.join(multiDir, 'wave/multi.md'), omittedBoard, 'utf8');
+  const multiResumeOmitted = buildAuditResumePlan({ cwd: multiDir, env, planPath: 'multi-plan.json' });
+  assert.equal(multiResumeOmitted.status, 'ready_to_resume');
+  assert.equal(multiResumeOmitted.remainingAgentCount, 1);
+  const multiRepOmitted = aggregateCrewReport({
+    cwd: multiDir,
+    env,
+    target: 'src',
+    plan: multiPlan,
+    boards: [{ content: omittedBoard }],
+    checkpoint: { status: 'completed', pendingHandles: [], completedHandles: multiMembers.map((m) => m.handle) },
+    requireVerificationEvidence: true,
+  });
+  assert.equal(multiRepOmitted.completeAuditGate.completeAuditAllowed, false);
+  assert.equal(multiRepOmitted.executionAccounting.independentVerdicts, 3);
+  assert.equal(multiRepOmitted.readinessScore, null);
+
+  // CLI help & suggested flat/funnel report commands expose --plan, --checkpoint, --route, --require-verification
+  const helpOut = runCli(['--help'], { cwd: dir, env }).stdout;
+  assert.match(helpOut, /report --boards .*--plan <p>.*--checkpoint <p>.*--route <p>.*--require-verification/);
+  const flatHuman = runCli(
+    ['audit-plan', '--name', 'hint-check', '--host', 'codex', '--architecture', 'flat', '--target', 'app', '--personas', 'propellerhead', '--write-artifacts', '--cwd', dir],
+    { cwd: dir, env }
+  );
+  assert.equal(flatHuman.ok, true);
+  assert.match(flatHuman.stdout, /crew-flashmob report --boards .*--plan \.crew\/audit\/hint-check\/plan\.json --checkpoint \.crew\/audit\/hint-check\/checkpoint\.json/);
+});
+
+test('RC1 & RC2 exact coverage ranges, interval unions, directory/--no-shard reconciliation, "." root scope, explicit exclusions, and non-broadening', (t) => {
+  // 1. Ordinary sharding vs --no-shard directory target (src/) with outside distractor (other/outside.js)
+  for (const mode of ['normal', 'no-shard']) {
+    const dir = fs.realpathSync(createIsolatedHome(t, `cfm-dir-cov-${mode}-`));
+    const codexHome = path.join(dir, '.codex');
+    fs.mkdirSync(codexHome, { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'other'), { recursive: true });
+    const files = ['src/one.js', 'src/two.js'];
+    for (const f of files) {
+      fs.writeFileSync(path.join(dir, f), 'export const a = 1;\nexport const b = 2;\n', 'utf8');
+    }
+    // Distractor outside src/ MUST NOT broaden src/ owns scope
+    fs.writeFileSync(path.join(dir, 'other', 'outside.js'), 'export const z = 9;\n', 'utf8');
+    const env = { HOME: dir, USERPROFILE: dir, CODEX_HOME: codexHome, CREW_CONFIG_DIR: path.join(dir, '.crew-cfg') };
+
+    const planRes = runCli(
+      [
+        'audit-plan',
+        '--name',
+        'flat-dir',
+        '--host',
+        'codex',
+        '--architecture',
+        'flat',
+        '--target',
+        'src',
+        '--personas',
+        'propellerhead,neckbeard',
+        '--write-artifacts',
+        ...(mode === 'no-shard' ? ['--no-shard'] : []),
+        '--cwd',
+        dir,
+        '--json',
+      ],
+      { cwd: dir, env }
+    );
+    assert.equal(planRes.ok, true);
+    const planRel = '.crew/audit/flat-dir/plan.json';
+    const ckptRel = '.crew/audit/flat-dir/checkpoint.json';
+    const plan = JSON.parse(fs.readFileSync(path.join(dir, planRel), 'utf8'));
+    const wave = plan.waves[0];
+    const boardAbs = path.join(dir, wave.boardPath);
+    const originalBoard = fs.readFileSync(boardAbs, 'utf8');
+    const members = wave.members.filter((m) => m.kind !== 'monitor');
+    const workers = members.filter((m) => m.kind === 'worker');
+    const ownedFilesFor = (m) => files.filter((f) => m.owns.some((spec) => spec === 'src' || spec === f));
+
+    const writeScenarioBoard = (scenario) => {
+      let board = originalBoard;
+      let n = parseBoard(originalBoard).posts.length;
+      for (const m of members) {
+        const rec = {
+          handle: m.handle,
+          assignmentId: m.assignmentId,
+          role: m.kind,
+          hostRunId: `run-${scenario}-${m.handle}`,
+          status: 'completed',
+          independent: true,
+        };
+        const lines = [];
+        if (m.kind === 'worker') {
+          lines.push('NO_FINDINGS');
+          for (const f of ownedFilesFor(m)) {
+            if (f === 'src/two.js' && scenario === 'omitted') continue;
+            if (f === 'src/two.js' && scenario === 'partial') {
+              lines.push(`COVERAGE | file=${f} | lines=1-1 | mode=full`);
+            } else if (f === 'src/two.js' && scenario === 'split_complete') {
+              lines.push(`COVERAGE | file=${f} | lines=1-1 | mode=full`);
+              lines.push(`COVERAGE | file=${f} | lines=2-2 | mode=full`);
+            } else if (f === 'src/two.js' && scenario === 'grep_only') {
+              lines.push(`COVERAGE | file=${f} | lines=all | mode=grep`);
+            } else if (f === 'src/two.js' && scenario === 'excluded') {
+              lines.push(`COVERAGE | file=${f} | lines=all | mode=excluded | reason=generated_fixture`);
+            } else {
+              lines.push(`COVERAGE | file=${f} | lines=all | mode=full`);
+            }
+          }
+          lines.push(formatExecutionLine(rec));
+        } else {
+          lines.push(
+            'APPROVED',
+            ...(m.checks || []).map((target) => formatExecutionLine({ ...rec, verifierFor: target, verdict: 'approved' }))
+          );
+        }
+        board = appendBoardPost(board, wave.flashmob, ++n, m.handle, 'coordinator', lines.join('\n'));
+      }
+      fs.writeFileSync(boardAbs, board, 'utf8');
+    };
+
+    for (const scenario of ['omitted', 'partial', 'grep_only', 'split_complete', 'excluded', 'complete']) {
+      writeScenarioBoard(scenario);
+      const cp = runCli(['turn-cap', 'checkpoint', '--cwd', dir, '--plan', planRel, '--name', 'flat-dir', '--json'], { cwd: dir, env }).data;
+      const res = runCli(['audit-resume', '--cwd', dir, '--plan', planRel, '--name', 'flat-dir', '--full-json', '--json'], { cwd: dir, env }).data;
+      const rep = runCli(
+        ['report', '--cwd', dir, '--plan', planRel, '--checkpoint', ckptRel, '--boards', wave.boardPath, '--target', 'src', '--no-remediation', '--json'],
+        { cwd: dir, env }
+      ).data;
+
+      const shouldComplete = scenario === 'complete' || scenario === 'split_complete' || scenario === 'excluded';
+      const pendingHandles = res.waves.flatMap((w) => w.members.map((m) => m.handle)).sort();
+      const missingWorkers = shouldComplete ? [] : workers.filter((w) => ownedFilesFor(w).includes('src/two.js')).map((w) => w.handle);
+      const expectedPending = members
+        .filter((m) => missingWorkers.includes(m.handle) || (m.checks || []).some((chk) => missingWorkers.includes(chk)))
+        .map((m) => m.handle)
+        .sort();
+
+      assert.equal(cp.status === 'completed', shouldComplete, `${mode}/${scenario}: checkpoint status=${cp.status}`);
+      assert.equal(res.status === 'completed', shouldComplete, `${mode}/${scenario}: resume status=${res.status}`);
+      assert.deepEqual(pendingHandles, expectedPending, `${mode}/${scenario}: pending handles`);
+
+      if (scenario === 'partial') {
+        const twoCov = (cp.coveredFiles || []).find((c) => c.file === 'src/two.js');
+        assert.ok(twoCov, `${mode}/partial: expected src/two.js in checkpoint.coveredFiles`);
+        assert.equal(twoCov.lines, '1-1', `${mode}/partial: checkpoint must preserve exact 1-1 range (never 'all')`);
+        const pendingWorker = res.waves.flatMap((w) => w.members).find((m) => m.kind === 'worker');
+        assert.ok(pendingWorker.remainingTargets.includes('src/two.js'), `${mode}/partial: remainingTargets must include src/two.js`);
+      }
+
+      if (scenario === 'omitted' || scenario === 'partial' || scenario === 'grep_only') {
+        assert.equal(rep.completeAuditGate.completeAuditAllowed, false, `${mode}/${scenario}: report must block`);
+        assert.equal(rep.readinessScore, null, `${mode}/${scenario}: report must suppress score`);
+      }
+      if (scenario === 'complete' || scenario === 'split_complete') {
+        assert.equal(rep.completeAuditGate.completeAuditAllowed, true, `${mode}/${scenario}: report must allow completion`);
+        assert.equal(rep.readinessScore, 100, `${mode}/${scenario}: report must score 100`);
+      }
+    }
+  }
+
+  // 2. Root "." owns scope + line-range shard target + empty directory fail-closed
+  const rootDir = fs.realpathSync(createIsolatedHome(t, 'cfm-root-dot-cov-'));
+  const rootEnv = { HOME: rootDir, USERPROFILE: rootDir, CREW_CONFIG_DIR: path.join(rootDir, '.crew-cfg') };
+  fs.mkdirSync(path.join(rootDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(rootDir, 'empty-dir'), { recursive: true });
+  fs.mkdirSync(path.join(rootDir, 'wave'), { recursive: true });
+  fs.writeFileSync(path.join(rootDir, 'src', 'alpha.js'), 'export const a = 1;\nexport const b = 2;\n', 'utf8');
+  fs.writeFileSync(path.join(rootDir, 'src', 'beta.js'), 'export const c = 3;\nexport const d = 4;\n', 'utf8');
+
+  const dotPlan = {
+    name: 'dot-scope',
+    host: 'codex',
+    architecture: 'flat',
+    waves: [
+      {
+        wave: 1,
+        flashmob: 'dot-w1',
+        boardPath: 'wave/board.md',
+        members: [
+          { kind: 'worker', handle: 'root-reader', owns: ['.'], assignmentId: 'dot:r1:s0:w1:worker:root-reader', brief: 'Read .' },
+          { kind: 'verifier', handle: 'root-checker', owns: ['.'], checks: ['root-reader'], assignmentId: 'dot:r1:s0:w1:verifier:root-checker', brief: 'Verify' },
+        ],
+      },
+    ],
+    boardPaths: ['wave/board.md'],
+  };
+  fs.writeFileSync(path.join(rootDir, 'dot-plan.json'), JSON.stringify(dotPlan, null, 2), 'utf8');
+  const writeDotBoard = (covLines) => {
+    let b = appendBoardPost('', 'dot-w1', 1, 'coordinator', 'all', 'Roster: @root-reader @root-checker');
+    b = appendBoardPost(
+      b,
+      'dot-w1',
+      2,
+      'root-reader',
+      'coordinator',
+      [
+        'NO_FINDINGS',
+        ...covLines,
+        'EXECUTION | handle=root-reader | role=worker | assignment_id=dot:r1:s0:w1:worker:root-reader | run_id=dr-1 | status=completed | independent=true',
+      ].join('\n')
+    );
+    b = appendBoardPost(
+      b,
+      'dot-w1',
+      3,
+      'root-checker',
+      'coordinator',
+      [
+        'APPROVED',
+        'EXECUTION | handle=root-checker | role=verifier | assignment_id=dot:r1:s0:w1:verifier:root-checker | run_id=dc-1 | status=completed | independent=true | verdict=approved | verifier_for=root-reader',
+      ].join('\n')
+    );
+    fs.writeFileSync(path.join(rootDir, 'wave', 'board.md'), b, 'utf8');
+  };
+
+  // Only 1 of 2 files in "." read -> pending
+  writeDotBoard(['COVERAGE | file=src/alpha.js | lines=all | mode=full']);
+  const dotOne = buildAuditResumePlan({ cwd: rootDir, env: rootEnv, planPath: 'dot-plan.json' });
+  assert.equal(dotOne.status, 'ready_to_resume');
+  assert.equal(dotOne.remainingAgentCount, 2);
+
+  // 1 full + half of 2nd file in "." -> pending
+  writeDotBoard([
+    'COVERAGE | file=src/alpha.js | lines=all | mode=full',
+    'COVERAGE | file=src/beta.js | lines=1-1 | mode=full',
+  ]);
+  const dotHalf = buildAuditResumePlan({ cwd: rootDir, env: rootEnv, planPath: 'dot-plan.json' });
+  assert.equal(dotHalf.status, 'ready_to_resume');
+  assert.equal(dotHalf.remainingAgentCount, 2);
+
+  // Both files in "." covered in full (beta via split 1-1 + 2-2) -> completed!
+  writeDotBoard([
+    'COVERAGE | file=src/alpha.js | lines=all | mode=full',
+    'COVERAGE | file=src/beta.js | lines=1-1 | mode=full',
+    'COVERAGE | file=src/beta.js | lines=2-2 | mode=full',
+  ]);
+  const dotFull = buildAuditResumePlan({ cwd: rootDir, env: rootEnv, planPath: 'dot-plan.json' });
+  assert.equal(dotFull.status, 'completed');
+  assert.equal(dotFull.remainingAgentCount, 0);
+
+  // Empty directory owns scope fails closed (stays pending)
+  const emptyDirPlan = {
+    name: 'empty-dir-scope',
+    host: 'codex',
+    architecture: 'flat',
+    waves: [
+      {
+        wave: 1,
+        flashmob: 'dot-w1',
+        boardPath: 'wave/board.md',
+        members: [
+          { kind: 'worker', handle: 'root-reader', owns: ['empty-dir'], assignmentId: 'dot:r1:s0:w1:worker:root-reader', brief: 'Read empty-dir' },
+        ],
+      },
+    ],
+    boardPaths: ['wave/board.md'],
+  };
+  fs.writeFileSync(path.join(rootDir, 'empty-dir-plan.json'), JSON.stringify(emptyDirPlan, null, 2), 'utf8');
+  const emptyRes = buildAuditResumePlan({ cwd: rootDir, env: rootEnv, planPath: 'empty-dir-plan.json' });
+  assert.equal(emptyRes.status, 'ready_to_resume');
+  assert.equal(emptyRes.remainingAgentCount, 1);
+
+  // Explicit line-range shard target (src/beta.js:1-2) with lines=1-1 -> pending; with 1-1 + 2-2 -> completed!
+  const rangePlan = {
+    name: 'range-shard',
+    host: 'codex',
+    architecture: 'flat',
+    waves: [
+      {
+        wave: 1,
+        flashmob: 'dot-w1',
+        boardPath: 'wave/board.md',
+        members: [
+          { kind: 'worker', handle: 'root-reader', owns: ['src/beta.js:1-2'], assignmentId: 'dot:r1:s0:w1:worker:root-reader', brief: 'Read lines 1-2' },
+        ],
+      },
+    ],
+    boardPaths: ['wave/board.md'],
+  };
+  fs.writeFileSync(path.join(rootDir, 'range-plan.json'), JSON.stringify(rangePlan, null, 2), 'utf8');
+  writeDotBoard(['COVERAGE | file=src/beta.js | lines=1-1 | mode=full']);
+  const rangePartial = buildAuditResumePlan({ cwd: rootDir, env: rootEnv, planPath: 'range-plan.json' });
+  assert.equal(rangePartial.status, 'ready_to_resume');
+  assert.equal(rangePartial.remainingAgentCount, 1);
+
+  writeDotBoard([
+    'COVERAGE | file=src/beta.js | lines=1-1 | mode=full',
+    'COVERAGE | file=src/beta.js | lines=2-2 | mode=full',
+  ]);
+  const rangeDone = buildAuditResumePlan({ cwd: rootDir, env: rootEnv, planPath: 'range-plan.json' });
+  assert.equal(rangeDone.status, 'completed');
+  assert.equal(rangeDone.remainingAgentCount, 0);
+});
+
+test('Multi-wave funnel brief persistence scopes verifier briefPath per wave so reused verifier handles never overwrite earlier waves on disk', (t) => {
+  const dir = createIsolatedHome(t, 'cfm-brief-collision-');
+  const env = { HOME: dir, USERPROFILE: dir, CREW_CONFIG_DIR: path.join(dir, '.crew-cfg') };
+
+  // Create 12 distinct top-level subsystems so Stage 1 emits >= 2 waves (> MAX_WAVE_SLICES=8),
+  // each containing a reused verifier handle (`propellerhead-postmortem`).
+  for (let i = 1; i <= 12; i += 1) {
+    const subDir = path.join(dir, 'packages', `svc-${String(i).padStart(2, '0')}`);
+    fs.mkdirSync(subDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(subDir, 'index.js'),
+      `export function handler${i}(x) { return x + ${i}; }\n`.repeat(12),
+      'utf8'
+    );
+  }
+
+  const cliRes = runCli(
+    [
+      'audit-plan',
+      '--name', 'multi-wave-briefs',
+      '--host', 'codex',
+      '--architecture', 'funnel',
+      '--target', 'packages',
+      '--write-artifacts',
+      '--cwd', dir,
+      '--json',
+    ],
+    { cwd: dir, env }
+  );
+  assert.equal(cliRes.ok, true);
+
+  const savedPlan = JSON.parse(
+    fs.readFileSync(path.join(dir, '.crew/audit/multi-wave-briefs/plan.json'), 'utf8')
+  );
+  const waves = savedPlan.stage1.waves;
+  assert.ok(waves.length >= 2, `expected >= 2 stage1 waves, got ${waves.length}`);
+
+  const seenBriefPaths = new Set();
+  for (const w of waves) {
+    const waveWorkerHandles = w.members.filter((m) => m.kind === 'worker').map((m) => m.handle);
+    const waveVerifiers = w.members.filter((m) => m.kind === 'verifier');
+    assert.ok(waveVerifiers.length >= 1, `expected verifier in wave ${w.wave}`);
+    for (const v of waveVerifiers) {
+      assert.ok(v.briefPath, `verifier ${v.handle} in wave ${w.wave} must have briefPath`);
+      assert.ok(
+        v.briefPath.includes(`/${w.flashmob}/`),
+        `expected wave-scoped briefPath containing /${w.flashmob}/, got ${v.briefPath}`
+      );
+      assert.equal(
+        seenBriefPaths.has(v.briefPath),
+        false,
+        `duplicate briefPath collision across waves: ${v.briefPath}`
+      );
+      seenBriefPaths.add(v.briefPath);
+
+      const diskBrief = fs.readFileSync(path.join(dir, v.briefPath), 'utf8');
+      for (const checked of v.checks || []) {
+        assert.ok(
+          waveWorkerHandles.includes(checked),
+          `verifier checked handle ${checked} must belong to wave ${w.wave}`
+        );
+        assert.ok(
+          diskBrief.includes(checked),
+          `saved brief ${v.briefPath} must reference its own wave worker ${checked}`
+        );
+      }
+      // Verify brief does NOT reference workers from OTHER waves
+      for (const otherWave of waves) {
+        if (otherWave.wave === w.wave) continue;
+        for (const otherWorker of otherWave.members.filter((m) => m.kind === 'worker')) {
+          assert.equal(
+            diskBrief.includes(otherWorker.handle),
+            false,
+            `saved brief ${v.briefPath} must NOT be overwritten with wave ${otherWave.wave} worker ${otherWorker.handle}`
+          );
+        }
+      }
+    }
+  }
+});
+
+test('public CLI flat audit-plan --target . and ./ --no-shard own real eligible root inventory without inventing src/lib/README.md and agree across checkpoint/resume/report', (t) => {
+  const runScenarioCycle = ({ cwd, env, target, extraArgs = [], allEligibleFiles, scenarios }) => {
+    const cli = (...args) => {
+      const res = runCli([...args, '--json'], {
+        env,
+        cwd,
+        readStdin: () => {
+          throw new Error('unexpected stdin');
+        },
+      });
+      assert.equal(res.ok, true, `CLI failed for ${args.join(' ')}: ${res.stderr}`);
+      return res.data;
+    };
+
+    const auditName = 'root-cli-audit';
+    cli(
+      'audit-plan',
+      '--name',
+      auditName,
+      '--host',
+      'codex',
+      '--architecture',
+      'flat',
+      '--target',
+      target,
+      '--personas',
+      'propellerhead,neckbeard',
+      '--write-artifacts',
+      '--no-shard',
+      ...extraArgs
+    );
+
+    const planPath = `.crew/audit/${auditName}/plan.json`;
+    const cpPath = `.crew/audit/${auditName}/checkpoint.json`;
+    const plan = JSON.parse(fs.readFileSync(path.join(cwd, planPath), 'utf8'));
+    assert.equal(plan.waves.length, 1);
+    const wave = plan.waves[0];
+    const originalBoard = fs.readFileSync(path.join(cwd, wave.boardPath), 'utf8');
+    const members = wave.members.filter((m) => m.kind !== 'monitor');
+    const workers = members.filter((m) => m.kind === 'worker');
+
+    const results = [];
+    for (const sc of scenarios) {
+      let board = originalBoard;
+      let postNum = parseBoard(originalBoard).posts.length;
+      for (const m of members) {
+        const baseRec = {
+          handle: m.handle,
+          assignmentId: m.assignmentId,
+          role: m.kind,
+          hostRunId: `mock-${sc.name}-${m.handle}`,
+          status: 'completed',
+          independent: true,
+        };
+        const lines = [];
+        if (m.kind === 'worker') {
+          lines.push('NO_FINDINGS');
+          for (const covLine of sc.buildCoverage(m, allEligibleFiles)) {
+            lines.push(covLine);
+          }
+          lines.push(formatExecutionLine(baseRec));
+        } else {
+          lines.push(
+            'APPROVED',
+            ...(m.checks || []).map((verifierFor) =>
+              formatExecutionLine({ ...baseRec, verifierFor, verdict: 'approved' })
+            )
+          );
+        }
+        board = appendBoardPost(board, wave.flashmob, ++postNum, m.handle, 'coordinator', lines.join('\n'));
+      }
+      fs.writeFileSync(path.join(cwd, wave.boardPath), board, 'utf8');
+
+      const cp = cli('turn-cap', 'checkpoint', '--plan', planPath, '--name', auditName);
+      const resume = cli('audit-resume', '--plan', planPath, '--name', auditName, '--full-json');
+      const report = cli(
+        'report',
+        '--plan',
+        planPath,
+        '--checkpoint',
+        cpPath,
+        '--boards',
+        wave.boardPath,
+        '--target',
+        target,
+        '--no-remediation'
+      );
+      const pending = resume.waves.flatMap((w) => w.members.map((m) => m.handle)).sort();
+      results.push({ scenario: sc.name, cp, resume, report, pending });
+    }
+    return { plan, workers, members, originalBoard, results };
+  };
+
+  // 1. Explicit "." and "./" on src-only workspace AND workspace with files outside src/ + excluded files
+  for (const dotTarget of ['.', './']) {
+    const base = fs.realpathSync(createIsolatedHome(t, `cfm-cli-root-${dotTarget === '.' ? 'dot' : 'dotslash'}-`));
+    const cwd = path.join(base, 'repo');
+    fs.mkdirSync(cwd, { recursive: true });
+    const env = { HOME: base, USERPROFILE: base, CREW_CONFIG_DIR: path.join(base, '.crew-cfg') };
+    fs.mkdirSync(path.join(cwd, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(cwd, 'docs'), { recursive: true });
+    fs.mkdirSync(path.join(cwd, 'assets'), { recursive: true });
+    fs.mkdirSync(path.join(cwd, 'node_modules', 'dep'), { recursive: true });
+
+    const eligible = ['docs/arch.md', 'root-app.js', 'src/one.js', 'src/two.js'];
+    for (const rel of eligible) {
+      const body = rel === 'docs/arch.md'
+        ? '# Arch\n'
+        : 'export const a = 1;\nexport const b = 2;\n';
+      fs.writeFileSync(path.join(cwd, rel), body, 'utf8');
+    }
+    // Excluded by scanAuditTargetFiles (binary + node_modules)
+    fs.writeFileSync(path.join(cwd, 'assets', 'icon.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+    fs.writeFileSync(path.join(cwd, 'node_modules', 'dep', 'index.js'), 'module.exports = 1;\n', 'utf8');
+
+    const { plan, workers, members, results } = runScenarioCycle({
+      cwd,
+      env,
+      target: dotTarget,
+      allEligibleFiles: eligible,
+      scenarios: [
+        {
+          name: 'src_only_omits_outside_src',
+          buildCoverage: () => [
+            'COVERAGE | file=src/one.js | lines=all | mode=full',
+            'COVERAGE | file=src/two.js | lines=all | mode=full',
+          ],
+        },
+        {
+          name: 'partial_outside_src',
+          buildCoverage: () => [
+            'COVERAGE | file=docs/arch.md | lines=all | mode=full',
+            'COVERAGE | file=root-app.js | lines=1-1 | mode=full',
+            'COVERAGE | file=src/one.js | lines=all | mode=full',
+            'COVERAGE | file=src/two.js | lines=all | mode=full',
+          ],
+        },
+        {
+          name: 'explicit_exclusion_and_full_rest',
+          buildCoverage: () => [
+            'COVERAGE | file=docs/arch.md | lines=all | mode=excluded | reason=generated_doc',
+            'COVERAGE | file=root-app.js | lines=all | mode=full',
+            'COVERAGE | file=src/one.js | lines=all | mode=full',
+            'COVERAGE | file=src/two.js | lines=all | mode=full',
+          ],
+        },
+        {
+          name: 'complete_all_root',
+          buildCoverage: (_m, files) => files.map((f) => `COVERAGE | file=${f} | lines=all | mode=full`),
+        },
+      ],
+    });
+
+    assert.deepEqual(plan.target, ['.'], `${dotTarget}: plan.target should be ['.']`);
+    for (const w of workers) {
+      assert.equal(w.shardTargets, undefined, `${dotTarget}: --no-shard must keep shardTargets undefined`);
+      assert.deepEqual([...w.owns].sort(), eligible, `${dotTarget}: owns must match real eligible root inventory`);
+      assert.equal(w.owns.includes('lib'), false, `${dotTarget}: must not invent nonexistent lib`);
+      assert.equal(w.owns.includes('README.md'), false, `${dotTarget}: must not invent nonexistent README.md`);
+    }
+
+    const allMemberHandles = members.map((m) => m.handle).sort();
+    for (const r of results) {
+      const expectDone = r.scenario === 'complete_all_root' || r.scenario === 'explicit_exclusion_and_full_rest';
+      assert.equal(r.cp.status === 'completed', expectDone, `${dotTarget}/${r.scenario}: checkpoint=${r.cp.status}`);
+      assert.equal(r.resume.status === 'completed', expectDone, `${dotTarget}/${r.scenario}: resume=${r.resume.status}`);
+      assert.deepEqual(r.pending, expectDone ? [] : allMemberHandles, `${dotTarget}/${r.scenario}: pending handles`);
+      assert.equal(
+        r.report.completeAuditGate.completeAuditAllowed,
+        expectDone,
+        `${dotTarget}/${r.scenario}: report completeAuditAllowed`
+      );
+      assert.equal(
+        r.report.readinessScore,
+        expectDone ? 100 : null,
+        `${dotTarget}/${r.scenario}: report readinessScore`
+      );
+      if (r.scenario === 'partial_outside_src') {
+        const rootCov = (r.cp.coveredFiles || []).find((c) => c.file === 'root-app.js');
+        assert.ok(rootCov, `${dotTarget}/partial: expected root-app.js in checkpoint.coveredFiles`);
+        assert.equal(rootCov.lines, '1-1', `${dotTarget}/partial: checkpoint must preserve 1-1 range`);
+      }
+    }
+
+    // Narrower explicit --target src --no-shard on the SAME workspace must NOT broaden to root-app.js or docs/arch.md
+    if (dotTarget === '.') {
+      const narrow = runScenarioCycle({
+        cwd,
+        env,
+        target: 'src',
+        allEligibleFiles: ['src/one.js', 'src/two.js'],
+        scenarios: [
+          {
+            name: 'src_complete_without_root_files',
+            buildCoverage: () => [
+              'COVERAGE | file=src/one.js | lines=all | mode=full',
+              'COVERAGE | file=src/two.js | lines=all | mode=full',
+            ],
+          },
+        ],
+      });
+      assert.deepEqual(narrow.plan.target, ['src']);
+      assert.match(narrow.plan.coverageFormat, /mode=full\|.*excluded.*\| reason=<optional; required for excluded>/);
+      const narrowSeededByRecipient = new Map(
+        parseBoard(narrow.originalBoard).posts.map((p) => [p.to, p.body])
+      );
+      for (const m of narrow.members) {
+        assert.equal(m.coverageScope, undefined, `narrow --target src must not set coverageScope on ${m.handle}`);
+        const textsToCheck = [
+          ['plan.json brief', m.brief],
+          ['seeded board post', narrowSeededByRecipient.get(m.handle) || ''],
+        ];
+        if (m.briefPath) {
+          textsToCheck.push(['saved brief file', fs.readFileSync(path.join(cwd, m.briefPath), 'utf8')]);
+        }
+        for (const [label, text] of textsToCheck) {
+          assert.equal(
+            text.includes('Effective coverage scope:'),
+            false,
+            `narrow --target src ${label} for ${m.handle} must not emit abbreviated root-scope notice`
+          );
+          assert.equal(
+            text.includes('abbreviated bounded display list'),
+            false,
+            `narrow --target src ${label} for ${m.handle} must not claim abbreviated display list`
+          );
+          const budgetLines = text
+            .split('\n')
+            .filter((l) => l.trimStart().startsWith('Turn budget: recommendedMaxTurns='));
+          assert.equal(
+            budgetLines.length,
+            1,
+            `narrow --target src ${label} for ${m.handle} must contain exactly 1 authoritative Turn budget line, got ${budgetLines.length}`
+          );
+          assert.ok(
+            budgetLines[0].startsWith(`Turn budget: recommendedMaxTurns=${m.recommendedMaxTurns} (`),
+            `narrow --target src ${label} for ${m.handle} Turn budget must match recommendedMaxTurns=${m.recommendedMaxTurns}, got: ${budgetLines[0]}`
+          );
+          if (m.kind === 'worker') {
+            assert.match(
+              text,
+              /Coverage format: COVERAGE \| file=<repo-rel-path> \| lines=<start-end\|all> \| mode=full\|.*excluded \| reason=<optional; required for excluded>/,
+              `narrow --target src ${label} for ${m.handle} must include excluded+reason in Coverage format`
+            );
+          }
+        }
+      }
+      assert.equal(
+        narrow.originalBoard.includes('Effective coverage scope:'),
+        false,
+        'narrow --target src seeded board must not emit root coverageScope notice'
+      );
+      for (const w of narrow.workers) {
+        assert.deepEqual(w.owns, ['src'], 'narrow --target src must preserve owns=[src] without broadening');
+      }
+      const r = narrow.results[0];
+      assert.equal(r.cp.status, 'completed');
+      assert.equal(r.resume.status, 'completed');
+      assert.deepEqual(r.pending, []);
+      assert.equal(r.report.completeAuditGate.completeAuditAllowed, true);
+      assert.equal(r.report.readinessScore, 100);
+    }
+  }
+
+  // 2. Root "--target . --no-shard" with > 32 top-level root files (exceeding MAX_FLASHMOB_SLICE_OWNS)
+  const manyBase = fs.realpathSync(createIsolatedHome(t, 'cfm-cli-root-many-'));
+  const manyDir = path.join(manyBase, 'repo');
+  fs.mkdirSync(manyDir, { recursive: true });
+  fs.mkdirSync(path.join(manyDir, 'node_modules', 'pkg'), { recursive: true });
+  fs.mkdirSync(path.join(manyDir, 'assets'), { recursive: true });
+  const manyEnv = { HOME: manyBase, USERPROFILE: manyBase, CREW_CONFIG_DIR: path.join(manyBase, '.crew-cfg') };
+  const manyFiles = [];
+  for (let i = 1; i <= 36; i += 1) {
+    const name = `r${String(i).padStart(2, '0')}.js`;
+    manyFiles.push(name);
+    fs.writeFileSync(path.join(manyDir, name), `export const v${i} = ${i};\nexport const w${i} = ${i + 1};\n`, 'utf8');
+  }
+  fs.writeFileSync(path.join(manyDir, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(manyDir, 'assets', 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+
+  const manyRun = runScenarioCycle({
+    cwd: manyDir,
+    env: manyEnv,
+    target: '.',
+    allEligibleFiles: manyFiles,
+    scenarios: [
+      {
+        name: 'only_first_32_owns_covered',
+        buildCoverage: (m) => m.owns.map((f) => `COVERAGE | file=${f} | lines=all | mode=full`),
+      },
+      {
+        name: 'all_36_root_files_covered',
+        buildCoverage: (_m, files) => files.map((f) => `COVERAGE | file=${f} | lines=all | mode=full`),
+      },
+    ],
+  });
+
+  const seededPostsByRecipient = new Map(
+    parseBoard(manyRun.originalBoard).posts.map((p) => [p.to, p.body])
+  );
+  for (const w of manyRun.workers) {
+    assert.equal(w.owns.length, 32, 'owns must remain bounded at MAX_FLASHMOB_SLICE_OWNS (32)');
+    assert.deepEqual(w.coverageScope, ['.'], 'truncated root owns must attach coverageScope=["."]');
+    assert.equal(w.shardTargets, undefined);
+    const textsToCheck = [
+      ['plan.json brief', w.brief],
+      ['seeded board post', seededPostsByRecipient.get(w.handle) || ''],
+    ];
+    if (w.briefPath) {
+      textsToCheck.push(['saved brief file', fs.readFileSync(path.join(manyDir, w.briefPath), 'utf8')]);
+    }
+    for (const [label, text] of textsToCheck) {
+      assert.match(
+        text,
+        /Effective coverage scope: full eligible root inventory \(\.; all 36 eligible files — You inspect \(read-only\) above is an abbreviated bounded display list capped at 32\/36 paths, omitting 4 additional eligible file\(s\) \(e\.g\. r33\.js, r34\.js, r35\.js, r36\.js\)\)/,
+        `${w.handle} ${label} must clearly state full eligible root scope and abbreviated bounded display list`
+      );
+      assert.match(
+        text,
+        /Completion rule:.*every eligible file under \. \(all 36 files\)/,
+        `${w.handle} ${label} must state full root completion rule`
+      );
+      assert.match(
+        text,
+        /Scope exclusions:.*node_modules.*1 binary file\(s\).*mode=excluded/,
+        `${w.handle} ${label} must state automatic and explicit exclusions`
+      );
+      assert.match(
+        text,
+        /Coverage format: COVERAGE \| file=<repo-rel-path> \| lines=<start-end\|all> \| mode=full\|.*excluded \| reason=<optional; required for excluded>/,
+        `${w.handle} ${label} Coverage format must consistently include excluded with reason`
+      );
+      const budgetLines = text
+        .split('\n')
+        .filter((l) => l.trimStart().startsWith('Turn budget: recommendedMaxTurns='));
+      assert.equal(
+        budgetLines.length,
+        1,
+        `${w.handle} ${label} must have exactly 1 authoritative Turn budget line (no conflicting 170 vs ${w.recommendedMaxTurns})`
+      );
+      assert.ok(
+        budgetLines[0].startsWith(`Turn budget: recommendedMaxTurns=${w.recommendedMaxTurns} (`),
+        `${w.handle} ${label} Turn budget must match final recommendedMaxTurns=${w.recommendedMaxTurns}, got: ${budgetLines[0]}`
+      );
+    }
+  }
+  const manyVerifiers = manyRun.members.filter((m) => m.kind === 'verifier');
+  assert.ok(manyVerifiers.length >= 2, 'expected independent verifiers in 36-file plan');
+  for (const v of manyVerifiers) {
+    assert.deepEqual(v.coverageScope, ['.'], `verifier ${v.handle} must also carry coverageScope=["."]`);
+    const textsToCheck = [
+      ['plan.json brief', v.brief],
+      ['seeded board post', seededPostsByRecipient.get(v.handle) || ''],
+    ];
+    if (v.briefPath) {
+      textsToCheck.push(['saved brief file', fs.readFileSync(path.join(manyDir, v.briefPath), 'utf8')]);
+    }
+    for (const [label, text] of textsToCheck) {
+      assert.match(
+        text,
+        /Effective coverage scope: full eligible root inventory \(\.; all 36 eligible files — You check above is an abbreviated bounded display list capped at 32\/36 paths, omitting 4 additional eligible file\(s\) \(e\.g\. r33\.js, r34\.js, r35\.js, r36\.js\)\)/,
+        `verifier ${v.handle} ${label} must clearly state full eligible root scope and abbreviated You check list`
+      );
+      assert.match(
+        text,
+        new RegExp(`Verifier scope check: Confirm ${(v.checks || []).join(', ')} covered the full eligible root inventory \\(\\., all 36 eligible files\\)`),
+        `verifier ${v.handle} ${label} must instruct verifier to check full eligible root inventory`
+      );
+      assert.match(
+        text,
+        /Scope exclusions:.*node_modules.*1 binary file\(s\).*mode=excluded/,
+        `verifier ${v.handle} ${label} must state automatic and explicit exclusions`
+      );
+      const budgetLines = text
+        .split('\n')
+        .filter((l) => l.trimStart().startsWith('Turn budget: recommendedMaxTurns='));
+      assert.equal(
+        budgetLines.length,
+        1,
+        `verifier ${v.handle} ${label} must have exactly 1 authoritative Turn budget line (no conflicting 105 vs ${v.recommendedMaxTurns})`
+      );
+      assert.ok(
+        budgetLines[0].startsWith(`Turn budget: recommendedMaxTurns=${v.recommendedMaxTurns} (`),
+        `verifier ${v.handle} ${label} Turn budget must match final recommendedMaxTurns=${v.recommendedMaxTurns}, got: ${budgetLines[0]}`
+      );
+    }
+  }
+  const [only32, all36] = manyRun.results;
+  assert.notEqual(only32.cp.status, 'completed', 'reading only 32 of 36 root files must not complete checkpoint');
+  assert.notEqual(only32.resume.status, 'completed', 'reading only 32 of 36 root files must not complete resume');
+  assert.equal(only32.report.completeAuditGate.completeAuditAllowed, false);
+  assert.equal(only32.report.readinessScore, null);
+  assert.equal(all36.cp.status, 'completed', 'reading all 36 root files must complete checkpoint');
+  assert.equal(all36.resume.status, 'completed', 'reading all 36 root files must complete resume');
+  assert.deepEqual(all36.pending, []);
+  assert.equal(all36.report.completeAuditGate.completeAuditAllowed, true);
+  assert.equal(all36.report.readinessScore, 100);
+
+  // 3. Bounded sample check when omitted root files exceed the 8-item preview cap (45 root files -> +5 more)
+  for (let i = 37; i <= 45; i += 1) {
+    fs.writeFileSync(path.join(manyDir, `r${String(i).padStart(2, '0')}.js`), `export const v${i} = ${i};\n`, 'utf8');
+  }
+  const boundedPlanRes = runCli(
+    [
+      'audit-plan',
+      '--name',
+      'root-bounded-45',
+      '--host',
+      'codex',
+      '--architecture',
+      'flat',
+      '--target',
+      '.',
+      '--personas',
+      'propellerhead,neckbeard',
+      '--max-turns',
+      '120',
+      '--write-artifacts',
+      '--no-shard',
+      '--json',
+    ],
+    {
+      env: manyEnv,
+      cwd: manyDir,
+      readStdin: () => {
+        throw new Error('unexpected stdin');
+      },
+    }
+  );
+  assert.equal(boundedPlanRes.ok, true);
+  const boundedPlan = JSON.parse(fs.readFileSync(path.join(manyDir, '.crew/audit/root-bounded-45/plan.json'), 'utf8'));
+  const boundedBoard = fs.readFileSync(path.join(manyDir, boundedPlan.waves[0].boardPath), 'utf8');
+  const boundedPostsByRecipient = new Map(parseBoard(boundedBoard).posts.map((p) => [p.to, p.body]));
+  for (const m of boundedPlan.waves[0].members.filter((x) => x.kind !== 'monitor')) {
+    assert.equal(m.recommendedMaxTurns, 120, `${m.handle} must honor explicit --max-turns 120 override`);
+    assert.match(m.brief, /capped at 32\/45 paths, omitting 13 additional eligible file\(s\) \(e\.g\. r33\.js, .*r40\.js, \+5 more\)/);
+    assert.equal(m.brief.includes('r41.js'), false, `bounded brief for ${m.handle} must not dump omitted paths past sample cap`);
+    for (const text of [m.brief, boundedPostsByRecipient.get(m.handle) || '']) {
+      const budgetLines = text
+        .split('\n')
+        .filter((l) => l.trimStart().startsWith('Turn budget: recommendedMaxTurns='));
+      assert.equal(budgetLines.length, 1, `explicit --max-turns 120 for ${m.handle} must emit exactly 1 Turn budget line`);
+      assert.ok(
+        budgetLines[0].startsWith('Turn budget: recommendedMaxTurns=120 ('),
+        `explicit --max-turns 120 for ${m.handle} must use 120, got: ${budgetLines[0]}`
+      );
+    }
+  }
+  assert.match(boundedBoard, /capped at 32\/45 paths, omitting 13 additional eligible file\(s\) \(e\.g\. r33\.js, .*r40\.js, \+5 more\)/);
+  assert.equal(boundedBoard.includes('r41.js'), false, 'seeded board omitted sample must remain strictly bounded');
 });

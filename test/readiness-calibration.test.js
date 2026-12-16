@@ -315,17 +315,38 @@ test('3. Application Scale Normalization: 12 identical Medium runtime findings s
     assert.equal(largeProfile.totalFiles, 400);
     assert.equal(largeProfile.scaleFactor, 2.0);
 
-    // Identical board of 12 Medium runtime findings
+    // Identical board of 12 Medium runtime findings (with full-read COVERAGE records so scores are not suppressed)
     const twelveMediumLines = Array.from(
       { length: 12 },
       (_, idx) =>
         `FINDING | severity=medium | bucket=${EXECUTIVE_BUCKETS[idx % 4].id} | likelihood=medium | impact=medium | activation=default | sensitivity=internal | title=Unbounded Retry Backoff on Client_${idx + 1} | location=src/mod_${(idx % 10) + 1}.js:${idx + 5} | evidence=Fixed 100ms retry loop under upstream 503 | recommendation=Add exponential backoff with jitter`
     );
-    let med12Board = appendBoardPost('', 'scale-calib', 1, 'coordinator', 'all', 'Roster: @neckbeard-audit');
-    med12Board = appendBoardPost(med12Board, 'scale-calib', 2, 'neckbeard-audit', 'coordinator', twelveMediumLines.join('\n'));
+    const microCovLines = Array.from({ length: 10 }, (_, i) => `COVERAGE | file=src/mod_${i + 1}.js | lines=all | mode=full`);
+    const largeCovLines = Array.from(
+      { length: 400 },
+      (_, i) => `COVERAGE | file=src/sub_${((i + 1) % 8) + 1}/service_${i + 1}.js | lines=all | mode=full`
+    );
+    let microMed12Board = appendBoardPost('', 'scale-calib', 1, 'coordinator', 'all', 'Roster: @neckbeard-audit');
+    microMed12Board = appendBoardPost(
+      microMed12Board,
+      'scale-calib',
+      2,
+      'neckbeard-audit',
+      'coordinator',
+      [...twelveMediumLines, ...microCovLines].join('\n')
+    );
+    let largeMed12Board = appendBoardPost('', 'scale-calib', 1, 'coordinator', 'all', 'Roster: @neckbeard-audit');
+    largeMed12Board = appendBoardPost(
+      largeMed12Board,
+      'scale-calib',
+      2,
+      'neckbeard-audit',
+      'coordinator',
+      [...twelveMediumLines, ...largeCovLines].join('\n')
+    );
 
-    const microReport = aggregateCrewReport({ boards: [med12Board], cwd: microDir });
-    const largeReport = aggregateCrewReport({ boards: [med12Board], cwd: largeDir });
+    const microReport = aggregateCrewReport({ boards: [microMed12Board], cwd: microDir });
+    const largeReport = aggregateCrewReport({ boards: [largeMed12Board], cwd: largeDir });
 
     assert.equal(microReport.applicationProfile.scaleTier, 'micro');
     assert.equal(microReport.applicationProfile.scaleFactor, 0.85);
@@ -338,7 +359,7 @@ test('3. Application Scale Normalization: 12 identical Medium runtime findings s
 
     // Adding 1 confirmed default-active PII Critical STILL triggers the hard Grade D (<= 49) ceiling on the 400-file large app!
     let critOnLargeBoard = appendBoardPost(
-      med12Board,
+      largeMed12Board,
       'scale-calib',
       3,
       'tinfoil-audit',
@@ -583,7 +604,10 @@ test('6. ROI & Funnel Stage 3 Consistency: remediationRoi.projectedReadinessScor
       2,
       'tinfoil-audit',
       'coordinator',
-      'FINDING | severity=critical | bucket=security | likelihood=high | impact=critical | risk=breach | activation=default | sensitivity=regulated | title=Alleged SSN SQLi on Parameterized Endpoint | location=src/api/ssn.js:1 | evidence=Suspected raw interpolation | recommendation=Use parameterized query'
+      [
+        'FINDING | severity=critical | bucket=security | likelihood=high | impact=critical | risk=breach | activation=default | sensitivity=regulated | title=Alleged SSN SQLi on Parameterized Endpoint | location=src/api/ssn.js:1 | evidence=Suspected raw interpolation | recommendation=Use parameterized query',
+        'COVERAGE | file=src/api/ssn.js | lines=all | mode=full',
+      ].join('\n')
     );
     s2Board = appendBoardPost(
       s2Board,
@@ -591,7 +615,10 @@ test('6. ROI & Funnel Stage 3 Consistency: remediationRoi.projectedReadinessScor
       3,
       'neckbeard-audit',
       'coordinator',
-      'FINDING | severity=high | bucket=scalability | likelihood=medium | impact=high | risk=outage | activation=default | sensitivity=sensitive | title=Disputed Cache Eviction Contention Under Burst | location=src/api/cache.js:1 | evidence=Mutex contention suspected | recommendation=Shard LRU map'
+      [
+        'FINDING | severity=high | bucket=scalability | likelihood=medium | impact=high | risk=outage | activation=default | sensitivity=sensitive | title=Disputed Cache Eviction Contention Under Burst | location=src/api/cache.js:1 | evidence=Mutex contention suspected | recommendation=Shard LRU map',
+        'COVERAGE | file=src/api/cache.js | lines=all | mode=full',
+      ].join('\n')
     );
 
     let s3Board = appendBoardPost('', 'funnel-s3-w1', 1, 'coordinator', 'all', 'Roster: @edgelord-verifier');
@@ -607,8 +634,10 @@ test('6. ROI & Funnel Stage 3 Consistency: remediationRoi.projectedReadinessScor
       ].join('\n')
     );
 
-    const s2Path = path.join(tmpDir, 's2.md');
-    const s3Path = path.join(tmpDir, 's3.md');
+    const boardDir = path.join(tmpDir, '.crew', 'audit', 'funnel');
+    fs.mkdirSync(boardDir, { recursive: true });
+    const s2Path = path.join(boardDir, 's2.md');
+    const s3Path = path.join(boardDir, 's3.md');
     fs.writeFileSync(s2Path, s2Board, 'utf8');
     fs.writeFileSync(s3Path, s3Board, 'utf8');
 
