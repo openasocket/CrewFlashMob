@@ -275,6 +275,45 @@ test('2. UI workloads automatically stage hipster-verifier across flashmob-lean,
       false,
       'hasWebUi: false must suppress hipster-verifier'
     );
+
+    // (d) Pure read-only audit waves with `hasWebUi: true` do NOT spuriously fabricate `hipster-verifier`
+    // for non-hipster slices (preserving multi-wave `planFullCrewAudit` disjoint handles & lazy loading)
+    const readOnlyAuditReq = {
+      name: 'ro-audit-no-spurious-hipster',
+      host: 'claude',
+      slices: [
+        {
+          id: 'neckbeard-audit',
+          lane: 'implement',
+          summary: 'Inspect backend architecture (read-only)',
+          owns: ['dashboard'],
+          writes: false,
+          doneWhen: 'Findings posted',
+        },
+      ],
+    };
+    const roAuditPlan = planFlashmob(readOnlyAuditReq, { hasWebUi: true });
+    assert.equal(
+      roAuditPlan.members.some((m) => m.handle === 'hipster-verifier'),
+      false,
+      'pure read-only audit wave with hasWebUi: true must not auto-attach hipster-verifier'
+    );
+    assert.equal(
+      collectFlashmobRequestPersonas(readOnlyAuditReq, { hasWebUi: true }).includes('hipster'),
+      false
+    );
+    // Explicit `attachHipsterVerifier: true` still opts in even on read-only plans
+    const explicitRoHipster = planFlashmob(readOnlyAuditReq, { attachHipsterVerifier: true });
+    assert.equal(
+      explicitRoHipster.members.some((m) => m.handle === 'hipster-verifier'),
+      true,
+      'explicit attachHipsterVerifier: true must stage hipster-verifier'
+    );
+
+    // (e) CLI `--version` resolves cleanly with package version
+    const verRes = runCli(['--version'], { cwd: ws.dir, env: ws.env });
+    assert.equal(verRes.ok, true);
+    assert.match(verRes.stdout, /^crew-flashmob \d+\.\d+\.\d+/);
   } finally {
     ws.cleanup();
   }

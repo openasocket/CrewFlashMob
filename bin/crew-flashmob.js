@@ -1469,12 +1469,34 @@ function parseCommandFlags(args, spec) {
   };
 }
 
+function readCliPackageMeta() {
+  const pkgPath = path.resolve(__dirname, '..', 'package.json');
+  const raw = readRegularFileBounded(pkgPath, 64 * 1024, 'package.json');
+  const parsed = JSON.parse(raw);
+  return {
+    name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : 'crew-flashmob',
+    version: typeof parsed.version === 'string' && parsed.version.trim() ? parsed.version.trim() : '0.0.0',
+  };
+}
+
 function runCli(argv, io = {}) {
   const env = io.env || process.env;
   const readStdin = io.readStdin || readStdinBounded;
   const args = [...argv];
   if (args.length === 0 || (args.length === 1 && (args[0] === '-h' || args[0] === '--help'))) {
     return { ok: true, stdout: `${formatUsage()}\n` };
+  }
+  if (
+    (args[0] === '--version' || args[0] === '-v' || args[0] === 'version') &&
+    (args.length === 1 || (args.length === 2 && args[1] === '--json'))
+  ) {
+    const meta = readCliPackageMeta();
+    const asJson = args.includes('--json');
+    return {
+      ok: true,
+      stdout: asJson ? `${JSON.stringify(meta)}\n` : `${meta.name} ${meta.version}\n`,
+      data: meta,
+    };
   }
 
   let cmd = args.shift();
