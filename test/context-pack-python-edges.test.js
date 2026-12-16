@@ -337,6 +337,27 @@ test('1. Flask-style src/ layout: surfaces __init__.py re-exports/aliases/__all_
     assert.ok(cliPack.pythonContext.initReExports.length >= 1);
     assert.ok(cliPack.pythonContext.cycleWarnings.length >= 1);
     assert.ok(cliPack.pythonContext.docRefs.length >= 2);
+
+    // GAP-01: `context-pack` CLI alias behaves identically to `pack` (--help and --files --json)
+    const packHelpRes = runCliSubprocess(['pack', '--help'], tmp);
+    const aliasHelpRes = runCliSubprocess(['context-pack', '--help'], tmp);
+    assert.equal(packHelpRes.code, 0);
+    assert.equal(aliasHelpRes.code, 0);
+    assert.equal(aliasHelpRes.stdout, packHelpRes.stdout);
+    assert.match(aliasHelpRes.stdout, /context-pack/);
+
+    const topHelpRes = runCliSubprocess(['--help'], tmp);
+    assert.equal(topHelpRes.code, 0);
+    assert.match(topHelpRes.stdout, /context-pack \[options\]\s+Alias for `pack`/);
+
+    const aliasRes = runCliSubprocess(['context-pack', '--files', 'src/flask/helpers.py', '--cwd', tmp, '--json'], tmp);
+    assert.equal(aliasRes.code, 0, `context-pack alias failed: ${aliasRes.stderr}`);
+    assert.ok(Buffer.byteLength(aliasRes.stdout, 'utf8') <= DEFAULT_PACK_STDOUT_MAX_BYTES);
+    const aliasPack = JSON.parse(aliasRes.stdout);
+    // Strip volatile timing field before asserting identical structural output
+    delete cliPack.elapsedMs;
+    delete aliasPack.elapsedMs;
+    assert.deepEqual(aliasPack, cliPack);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

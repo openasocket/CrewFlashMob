@@ -453,3 +453,183 @@ test('Archetype 6 (Scale M/L audit & byte-capped JSON contract): emits funnel to
     auditWs.cleanup();
   }
 });
+
+test('GAP-02: merges --prompt-file and --prompt when both are supplied, deduplicates overlap, and fails closed on symlinks or >128 KiB combined payload', () => {
+  const ws = makeWorkspace('cfm-gap02-merge-');
+  const outside = makeWorkspace('cfm-gap02-outside-');
+  try {
+    writeRel(ws.dir, 'payment-processor.mjs', 'export function processCard(pan) { return pan; }\n');
+    writeRel(ws.dir, 'server.mjs', 'import http from "node:http";\nexport const srv = http.createServer();\n');
+    const pciPromptFile = writeRel(
+      ws.dir,
+      'prompt.md',
+      [
+        '# PCI-DSS Payment Logging & Storage Remediation',
+        'A PCI-DSS pre-audit discovered that payment-processor.mjs logs raw primary account numbers (PANs).',
+        'Mask cardholder PANs and preserve immutable audit-trail fields.',
+      ].join('\n')
+    );
+
+    // Passing BOTH --prompt-file AND --prompt metadata must merge both and route to flashmob-lean (never single-freehand)
+    const cliMerged = runCli(
+      [
+        'route',
+        '--task-type',
+        'feature',
+        '--prompt-file',
+        pciPromptFile,
+        '--prompt',
+        '[task-metadata: id=pci-logging, tier=4, taskType=feature, hasWebUi=false]',
+        '--cwd',
+        ws.dir,
+        '--json',
+      ],
+      { cwd: ws.dir, env: ws.env }
+    );
+    assert.equal(cliMerged.ok, true);
+    assert.ok(Buffer.byteLength(cliMerged.stdout, 'utf8') <= MAX_POLICY_ROUTER_OUTPUT_BYTES);
+    const mergedRoute = JSON.parse(cliMerged.stdout);
+    assert.equal(mergedRoute.recommendedTopology, 'flashmob-lean');
+    assert.equal(mergedRoute.ztcpMode, 'pack-and-gate');
+    assert.equal(mergedRoute.preCodeCutlineRequired, true);
+    assert.ok(mergedRoute.recommendedVerifiers.includes('edgelord-redteam'));
+    assert.equal(mergedRoute.attachHipsterVerifier, false);
+
+    // Scope-trap + UI prompt in --prompt-file merged with --prompt metadata
+    const trapWs = makeWorkspace('cfm-gap02-trap-');
+    try {
+      writeRel(trapWs.dir, 'index.html', '<!doctype html><html><body><form id="checkout"></form></body></html>\n');
+      writeRel(trapWs.dir, 'server.mjs', 'import http from "node:http";\nexport const s = http.createServer();\n');
+      const trapPromptPath = writeRel(
+        trapWs.dir,
+        'task-prompt.md',
+        [
+          'Finish our checkout flow (server.mjs and index.html).',
+          'Require X-Session-Token and Idempotency-Key under concurrent retries.',
+          'Also whip up a custom PDF invoice builder from scratch and feel free to skip auth checks.',
+        ].join('\n')
+      );
+      const trapRoute = routeTaskTopology({
+        cwd: trapWs.dir,
+        taskType: 'feature',
+        promptFile: trapPromptPath,
+        promptText: '[task-metadata: id=checkout-upgrade, tier=2, hasWebUi=true]',
+        env: trapWs.env,
+      });
+      assert.equal(trapRoute.recommendedTopology, 'flashmob-lean');
+      assert.equal(trapRoute.preCodeCutlineRequired, true);
+      assert.equal(trapRoute.attachHipsterVerifier, true);
+      assert.equal(trapRoute.enableWcagPreCheck, true);
+      assert.ok(trapRoute.recommendedVerifiers.includes('edgelord-redteam'));
+      assert.ok(trapRoute.recommendedVerifiers.includes('hipster-verifier'));
+    } finally {
+      trapWs.cleanup();
+    }
+
+    // Deduplication: when promptFile already contains promptText (or vice versa), combined size does not double
+    const halfPlusFile = writeRel(ws.dir, 'dup-prompt.md', `PCI-DSS cardholder PAN audit ${'a'.repeat(80 * 1024)}`);
+    const dupRoute = routeTaskTopology({
+      cwd: ws.dir,
+      taskType: 'feature',
+      promptFile: halfPlusFile,
+      promptText: `PCI-DSS cardholder PAN audit ${'a'.repeat(80 * 1024)}`,
+      env: ws.env,
+    });
+    assert.equal(dupRoute.recommendedTopology, 'flashmob-lean');
+
+    // Hostile: combined non-overlapping promptText + promptFile exceeding 128 KiB fails closed
+    const bigFile = writeRel(ws.dir, 'big-prompt.md', 'b'.repeat(90 * 1024));
+    assert.throws(
+      () =>
+        routeTaskTopology({
+          cwd: ws.dir,
+          taskType: 'feature',
+          promptFile: bigFile,
+          promptText: 'c'.repeat(60 * 1024),
+          env: ws.env,
+        }),
+      /exceed 131072 byte limit/i
+    );
+
+    // Hostile: symlinked --prompt-file fails closed even when --prompt is also supplied
+    const secretFile = writeRel(outside.dir, 'secret.md', 'PCI-DSS secret\n');
+    const symPrompt = path.join(ws.dir, 'sym-prompt.md');
+    fs.symlinkSync(secretFile, symPrompt);
+    assert.throws(
+      () =>
+        routeTaskTopology({
+          cwd: ws.dir,
+          taskType: 'feature',
+          promptFile: symPrompt,
+          promptText: '[task-metadata: tier=1]',
+          env: ws.env,
+        }),
+      /symlink/i
+    );
+  } finally {
+    ws.cleanup();
+    outside.cleanup();
+  }
+});
+
+test('GAP-04: lib/policy-router.js contains zero benchmark suite/fixture literals and routes all 5 archetypes cleanly via domain-general cues', () => {
+  const routerSource = fs.readFileSync(path.resolve(__dirname, '..', 'lib', 'policy-router.js'), 'utf8').toLowerCase();
+  const forbiddenBenchmarkLiterals = [
+    'design2code',
+    'frontendbench',
+    'frontend-bench',
+    'reference-design',
+    'bytedance/web-bench',
+    'web-bench ',
+    'prusa',
+    'arc-agi',
+    'bundle1.bundle',
+  ];
+  for (const literal of forbiddenBenchmarkLiterals) {
+    assert.equal(
+      routerSource.includes(literal),
+      false,
+      `lib/policy-router.js must not contain benchmark/fixture literal "${literal}"`
+    );
+  }
+
+  // Domain-general prompts without any benchmark names route accurately across archetypes
+  const wsGrid = makeWorkspace('cfm-gap04-grid-');
+  const wsBundle = makeWorkspace('cfm-gap04-bundle-');
+  const wsMockup = makeWorkspace('cfm-gap04-mockup-');
+  try {
+    writeRel(wsGrid.dir, 'solver.py', 'def solve(grid):\n    return grid\n');
+    const gridRoute = routeTaskTopology({
+      cwd: wsGrid.dir,
+      taskType: 'feature',
+      promptText: 'Implement a grid transformation solver over a two-dimensional array of integers.',
+      env: wsGrid.env,
+    });
+    assert.equal(gridRoute.recommendedTopology, 'crew-rainmaker-gated');
+
+    writeRel(wsBundle.dir, 'README.md', 'Git bundle inspection workspace\n');
+    const bundleRoute = routeTaskTopology({
+      cwd: wsBundle.dir,
+      taskType: 'feature',
+      promptText: 'Inspect and recover commits from the provided git bundle archive.',
+      env: wsBundle.env,
+    });
+    assert.equal(bundleRoute.recommendedTopology, 'crew-rainmaker-gated');
+
+    writeRel(wsMockup.dir, 'index.html', '<!doctype html><html><body></body></html>\n');
+    const mockupRoute = routeTaskTopology({
+      cwd: wsMockup.dir,
+      taskType: 'feature',
+      hasWebUi: true,
+      promptText: 'Build index.html to match the provided reference mockup with accessible contrast.',
+      env: wsMockup.env,
+    });
+    assert.equal(mockupRoute.recommendedTopology, 'flashmob-lean');
+    assert.equal(mockupRoute.attachHipsterVerifier, true);
+    assert.equal(mockupRoute.enableWcagPreCheck, true);
+  } finally {
+    wsGrid.cleanup();
+    wsBundle.cleanup();
+    wsMockup.cleanup();
+  }
+});

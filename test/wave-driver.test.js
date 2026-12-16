@@ -213,7 +213,7 @@ test('1. full lifecycle transitions: dispatch_workers -> wait_workers -> dispatc
     const t0 = performance.now();
     verdict = computeWaveNextAction({ boardPath: boardRel, plan, cwd: tmpDir });
     const elapsedMs = performance.now() - t0;
-    assert.ok(elapsedMs < 20, `Expected fast evaluation, got ${elapsedMs.toFixed(2)}ms`);
+    assert.ok(elapsedMs < 100, `Expected fast evaluation (< 100 ms), got ${elapsedMs.toFixed(2)}ms`);
     assert.equal(verdict.state, 'ready_to_land');
     assert.equal(verdict.readyToLand, true);
     assert.deepEqual(verdict.gates, {

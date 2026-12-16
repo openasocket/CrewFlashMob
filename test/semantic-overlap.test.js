@@ -712,8 +712,11 @@ test('6. CLI integration: plan --json --semantic-check and semantic-check --json
     assert.equal(hermeticPlainRes.ok, true);
     assert.deepEqual(JSON.parse(hermeticPlainRes.stdout), corePlan);
 
+    const isolatedEnv = { ...process.env, CREW_CONFIG_DIR: path.join(tmpDir, '.crew-config') };
+
     const plainRes = runCli(['plan', '--json', '--cwd', tmpDir], {
       readStdin: () => JSON.stringify(req),
+      env: isolatedEnv,
     });
     assert.equal(plainRes.ok, true);
     const plainParsed = JSON.parse(plainRes.stdout);
@@ -723,6 +726,7 @@ test('6. CLI integration: plan --json --semantic-check and semantic-check --json
     // 6b. `plan --json --semantic-check --cwd <tmpDir>` preserves all core fields and attaches semanticWarnings
     const planRes = runCli(['plan', '--json', '--semantic-check', '--cwd', tmpDir], {
       readStdin: () => JSON.stringify(req),
+      env: isolatedEnv,
     });
     assert.equal(planRes.ok, true);
     const planParsed = JSON.parse(planRes.stdout);
@@ -738,6 +742,7 @@ test('6. CLI integration: plan --json --semantic-check and semantic-check --json
     // Human output includes concise Semantic Warnings section
     const humanRes = runCli(['plan', '--semantic-check', '--cwd', tmpDir], {
       readStdin: () => JSON.stringify(req),
+      env: isolatedEnv,
     });
     assert.equal(humanRes.ok, true);
     assert.match(humanRes.stdout, /Semantic Warnings:/);

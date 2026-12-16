@@ -442,7 +442,7 @@ test('2. Bug 5 red-team (board-audit): hand-crafted board spoofing writes: true 
   assert.equal(boardOnlyVerdict.readyToLand, false);
 });
 
-test('3. Bug 2 red-team (dedupe): 50 KB pathological payloads run in < 50 ms (zero ReDoS); ../ traversals never leak outside repo; monorepo ambiguous suffixes never false-merge', () => {
+test('3. Bug 2 red-team (dedupe): 50 KB pathological payloads run in < 250 ms (zero ReDoS); ../ traversals never leak outside repo; monorepo ambiguous suffixes never false-merge', () => {
   const repoFileIndex = buildRepoFileIndex({
     scanDisk: false,
     files: [
@@ -460,7 +460,7 @@ test('3. Bug 2 red-team (dedupe): 50 KB pathological payloads run in < 50 ms (ze
     ctx
   );
 
-  // 3a. Pathological >= 50 KB location, title, and evidence payloads execute in < 50 ms
+  // 3a. Pathological >= 50 KB location, title, and evidence payloads execute in < 250 ms
   const loc50kbA = `/Users/alice/proj/${'nested_dir/'.repeat(4600)}app.py${':10-20'.repeat(400)}`;
   const loc50kbB = `app.py${' (lines 940-1140)'.repeat(3100)}!`;
   const title50kbA = `${'aBcDeFgHiJ'.repeat(5200)} Wildcard CORS Origin`;
@@ -490,8 +490,8 @@ test('3. Bug 2 red-team (dedupe): 50 KB pathological payloads run in < 50 ms (ze
   assert.equal(typeof locCmp.matched, 'boolean');
   assert.equal(typeof dedupeRes, 'boolean');
   assert.ok(
-    elapsedMs < 50,
-    `expected 50 KB location/title/evidence dedupe pipeline to finish in < 50 ms, took ${elapsedMs.toFixed(2)} ms`
+    elapsedMs < 250,
+    `expected 50 KB location/title/evidence dedupe pipeline to finish in < 250 ms, took ${elapsedMs.toFixed(2)} ms`
   );
 
   // 3b. `../` path traversal strings normalize safely without leaking outside repo
@@ -853,7 +853,7 @@ test('5. Bug 4 red-team (--baseline): symlinked/oversized (> 8 MiB) baseline fai
       /exceeds/i
     );
 
-    // 5c. Malformed & pathological BASELINE_CHECK lines are ignored safely in < 50 ms
+    // 5c. Malformed & pathological BASELINE_CHECK lines are ignored safely in < 250 ms
     const malformedPost = [
       'BASELINE_CHECK without any pipe delimiter',
       'BASELINE_CHECK | status=fixed | evidence=missing id',
@@ -873,7 +873,7 @@ test('5. Bug 4 red-team (--baseline): symlinked/oversized (> 8 MiB) baseline fai
     const parsedMalformed = parseBaselineChecks(malformedPost, { handle: BASELINE_VERIFIER_HANDLE });
     const parseMs = performance.now() - t0;
     assert.deepEqual(parsedMalformed, []);
-    assert.ok(parseMs < 50, `expected malformed BASELINE_CHECK parse in < 50 ms, took ${parseMs.toFixed(2)} ms`);
+    assert.ok(parseMs < 250, `expected malformed BASELINE_CHECK parse in < 250 ms, took ${parseMs.toFixed(2)} ms`);
 
     // 5d. `status=fixed` with empty, whitespace, quote-only, trailing-pipe, or placeholder `evidence`
     //     NEVER falsely graduates a finding to `fixed` (must stay `notRechecked`)

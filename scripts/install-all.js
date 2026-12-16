@@ -162,6 +162,24 @@ function resolveEnvDirOverride(env, key, fallbackPath) {
   return raw ? path.resolve(raw) : fallbackPath;
 }
 
+function detectIsolatedHomeWarning(env = process.env) {
+  const rawHome = env && typeof env.HOME === 'string' ? env.HOME.trim() : '';
+  if (!rawHome) return null;
+  const normalized = rawHome.split('\\').join('/');
+  if (!normalized.includes('/.crew-homes/')) return null;
+  let end = normalized.length;
+  while (end > 0 && normalized[end - 1] === '/') end -= 1;
+  const trimmed = normalized.slice(0, end);
+  const rawBase = path.posix.basename(trimmed) || 'isolated-profile';
+  let safeBase = '';
+  for (let i = 0; i < rawBase.length && safeBase.length < 128; i += 1) {
+    const code = rawBase.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f && (code < 0x80 || code > 0x9f)) safeBase += rawBase[i];
+  }
+  const profileLabel = safeBase || 'isolated-profile';
+  return `[crew-flashmob install] Notice: HOME points to an isolated profile directory (${profileLabel}). Prefix with HOME=/Users/<user> (or your real user HOME) to sync real host ~/.claude / ~/.local/bin installations.`;
+}
+
 function resolveStopDir(targetRoot, home) {
   const resolvedHome = path.resolve(home);
   const resolvedTarget = path.resolve(targetRoot);
@@ -2168,6 +2186,7 @@ function syncAllHarnesses(options = {}) {
   const personaCommands = options.personaCommands !== undefined ? resolvePersonaCommands(options, env) : undefined;
   const noDispatcher = Boolean(options.noDispatcher);
   const home = getHomeDir(env);
+  const isolatedHomeWarning = detectIsolatedHomeWarning(env);
   const antigravityMode = resolveAntigravityMode(options, env);
   const selected = normalizeSelectedHarnesses(options.harnesses);
 
@@ -2360,6 +2379,7 @@ function syncAllHarnesses(options = {}) {
     platform: `${process.platform} (${os.arch()})`,
     dryRun,
     ...(autoPullNote ? { autoPullNote } : {}),
+    ...(isolatedHomeWarning ? { isolatedHomeWarning } : {}),
     selectedHarnesses: selected ? [...selected] : null,
     antigravityMode,
     mirrorSkills,
@@ -2456,6 +2476,7 @@ module.exports = {
   syncStandaloneCliRuntime,
   installLocalBinShims,
   resolveCrewConfigDir,
+  detectIsolatedHomeWarning,
   loadAndValidatePersonaManifest,
   registerCrewPresence,
 };
@@ -2466,6 +2487,10 @@ if (require.main === module) {
     if (cliOpts.help) {
       process.stdout.write(`${formatUsage()}\n`);
       process.exit(0);
+    }
+    const isolatedHomeWarning = detectIsolatedHomeWarning(process.env);
+    if (isolatedHomeWarning && !cliOpts.json) {
+      process.stderr.write(`${isolatedHomeWarning}\n`);
     }
     if (cliOpts.withPersonas) {
       const { installPersonas, formatInstallReport, promptPersonaSelection } = require('./install-personas');
@@ -2485,6 +2510,9 @@ if (require.main === module) {
           reposDir: cliOpts.reposDir,
           includeFlashmob: true,
         });
+        if (isolatedHomeWarning && cliOpts.json && !report.isolatedHomeWarning) {
+          report.isolatedHomeWarning = isolatedHomeWarning;
+        }
         if (cliOpts.optimizeHarnesses) {
           report.harnessOptimizations = optimizeHarnesses({
             dryRun: cliOpts.dryRun,

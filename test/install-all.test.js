@@ -45,6 +45,7 @@ const {
   isEphemeralTempPath,
   resolveStandaloneCliDir,
   installLocalBinShims,
+  detectIsolatedHomeWarning,
   loadAndValidatePersonaManifest,
   registerCrewPresence,
 } = require('../scripts/install-all');
@@ -1257,4 +1258,85 @@ test('install-all run from an ephemeral os.tmpdir() clone persists standalone CL
       assert.equal(JSON.parse(execRes.stdout).installedVersion, expectedVersion);
     }
   }
+});
+
+test('detectIsolatedHomeWarning flags /.crew-homes/ profiles safely and CLI handles --json vs human stderr cleanly', (t) => {
+  // 1. Unit checks: empty/null/normal HOME -> null
+  assert.equal(detectIsolatedHomeWarning(null), null);
+  assert.equal(detectIsolatedHomeWarning({}), null);
+  assert.equal(detectIsolatedHomeWarning({ HOME: '' }), null);
+  assert.equal(detectIsolatedHomeWarning({ HOME: '   ' }), null);
+  assert.equal(detectIsolatedHomeWarning({ HOME: '/Users/alice' }), null);
+  assert.equal(detectIsolatedHomeWarning({ HOME: 'C:\\Users\\alice' }), null);
+
+  // 2. Isolated POSIX and Windows /.crew-homes/ paths emit clear non-hardcoded notice
+  const posixNotice = detectIsolatedHomeWarning({ HOME: '/Users/alice/.crew-homes/antigravity-profile/' });
+  assert.equal(
+    posixNotice,
+    '[crew-flashmob install] Notice: HOME points to an isolated profile directory (antigravity-profile). Prefix with HOME=/Users/<user> (or your real user HOME) to sync real host ~/.claude / ~/.local/bin installations.'
+  );
+  const winNotice = detectIsolatedHomeWarning({ HOME: 'C:\\Users\\alice\\.crew-homes\\win-profile\\' });
+  assert.match(winNotice, /\(win-profile\)\./);
+
+  // 3. Strips C0, DEL (0x7f), and C1 (0x80-0x9f incl. 8-bit CSI \u009b) control chars and clamps to 128 chars
+  const hostileProfile = `\x00\x1b[31m\n\r\t\x7f\u0080\u009b2J\u009f${'p'.repeat(500)}`;
+  const sanitized = detectIsolatedHomeWarning({ HOME: `/tmp/.crew-homes/${hostileProfile}` });
+  assert.ok(typeof sanitized === 'string');
+  assert.equal(/[\x00-\x1f\x7f\u0080-\u009f]/.test(sanitized), false);
+  const labelMatch = sanitized.match(/directory \(([^)]+)\)\./);
+  assert.ok(labelMatch, `expected profile label in: ${sanitized}`);
+  assert.equal(labelMatch[1].length, 128);
+  assert.equal(labelMatch[1], `[31m2J${'p'.repeat(122)}`);
+
+  // 4. Subprocess CLI checks under temp /.crew-homes/test-profile vs normal temp HOME
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flashmob-iso-home-'));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+  const isolatedHome = path.join(tmpRoot, '.crew-homes', 'test-profile');
+  const normalHome = path.join(tmpRoot, 'normal-home');
+  fs.mkdirSync(isolatedHome, { recursive: true });
+  fs.mkdirSync(normalHome, { recursive: true });
+
+  const isoEnv = { HOME: isolatedHome, USERPROFILE: isolatedHome, PATH: '' };
+  const isoJsonRes = spawnSync(process.execPath, [INSTALL_SCRIPT, '--dry-run', '--no-pull', '--json'], {
+    env: isoEnv,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(isoJsonRes.status, 0, isoJsonRes.stderr);
+  assert.equal(isoJsonRes.stderr, '');
+  const isoJsonPayload = JSON.parse(isoJsonRes.stdout);
+  assert.match(
+    isoJsonPayload.isolatedHomeWarning,
+    /^\[crew-flashmob install\] Notice: HOME points to an isolated profile directory \(test-profile\)\./
+  );
+
+  const isoHumanRes = spawnSync(process.execPath, [INSTALL_SCRIPT, '--dry-run', '--no-pull'], {
+    env: isoEnv,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(isoHumanRes.status, 0);
+  assert.match(
+    isoHumanRes.stderr,
+    /\[crew-flashmob install\] Notice: HOME points to an isolated profile directory \(test-profile\)\./
+  );
+
+  const normalEnv = { HOME: normalHome, USERPROFILE: normalHome, PATH: '' };
+  const normJsonRes = spawnSync(process.execPath, [INSTALL_SCRIPT, '--dry-run', '--no-pull', '--json'], {
+    env: normalEnv,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(normJsonRes.status, 0, normJsonRes.stderr);
+  assert.equal(normJsonRes.stderr, '');
+  const normJsonPayload = JSON.parse(normJsonRes.stdout);
+  assert.equal(Object.prototype.hasOwnProperty.call(normJsonPayload, 'isolatedHomeWarning'), false);
+
+  const normHumanRes = spawnSync(process.execPath, [INSTALL_SCRIPT, '--dry-run', '--no-pull'], {
+    env: normalEnv,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(normHumanRes.status, 0);
+  assert.equal(normHumanRes.stderr, '');
 });

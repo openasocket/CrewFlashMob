@@ -515,3 +515,75 @@ test('5. Non-blocking structural (>50 lines / complexity >12) and greenfield CSS
     }
   );
 });
+
+test('6. GAP-03: catches and bounces gitignored .venv/, .venv*/, __pycache__/, .pytest_cache/, and uv.lock without symlink flood while sparing pre-existing committed uv.lock', () => {
+  withTempGitRepo(
+    {
+      '.gitignore': ['.venv/', '.venv*/', '__pycache__/', '.pytest_cache/', 'uv.lock', ''].join('\n'),
+      'src/app.py': 'def hello():\n    return "hi"\n',
+      'tests/test_app.py': 'def test_hello():\n    assert True\n',
+    },
+    (repoDir) => {
+      // Create gitignored virtualenv (including an internal symlink like real venvs), cache dirs, and uv.lock
+      writeRel(repoDir, '.venv/pyvenv.cfg', 'home = /usr/bin\n');
+      fs.mkdirSync(path.join(repoDir, '.venv', 'bin'), { recursive: true });
+      fs.symlinkSync(process.execPath, path.join(repoDir, '.venv', 'bin', 'python'));
+      writeRel(repoDir, '.venv-py312/pyvenv.cfg', 'home = /usr/bin\n');
+      writeRel(repoDir, 'src/__pycache__/app.cpython-312.pyc', 'bytecode\n');
+      writeRel(repoDir, '.pytest_cache/v/cache/nodeids', '[]\n');
+      writeRel(repoDir, 'uv.lock', 'version = 1\n');
+
+      // Confirm git status truly ignores all of them
+      const statusOut = gitInRepo(repoDir, ['status', '--porcelain=v1', '--untracked-files=all']);
+      assert.equal(statusOut.trim(), '', 'fixture .gitignore must hide all polyglot artifacts from git status');
+
+      const verdict = evaluatePreReviewGate({ cwd: repoDir });
+      assert.equal(verdict.passed, false);
+      assert.equal(verdict.bounceToWriter, true);
+      assert.equal(verdict.checks.staticSecurity, 'failed');
+
+      const polyIssues = verdict.blockingIssues.filter((i) => i.kind === 'polyglot-cache-artifact');
+      const polyPaths = new Set(polyIssues.map((i) => i.path));
+      assert.equal(polyPaths.has('.venv/'), true);
+      assert.equal(polyPaths.has('.venv-py312/'), true);
+      assert.equal(polyPaths.has('src/__pycache__/'), true);
+      assert.equal(polyPaths.has('.pytest_cache/'), true);
+      assert.equal(polyPaths.has('uv.lock'), true);
+
+      // Must NOT recurse into .venv/ to emit symlink-in-diff noise for .venv/bin/python
+      const venvSymlinkNoise = verdict.blockingIssues.filter(
+        (i) => i.kind === 'symlink-in-diff' && String(i.path || '').startsWith('.venv/')
+      );
+      assert.equal(venvSymlinkNoise.length, 0);
+
+      // Cleaning all gitignored polyglot artifacts lets the gate pass
+      fs.rmSync(path.join(repoDir, '.venv'), { recursive: true, force: true });
+      fs.rmSync(path.join(repoDir, '.venv-py312'), { recursive: true, force: true });
+      fs.rmSync(path.join(repoDir, 'src', '__pycache__'), { recursive: true, force: true });
+      fs.rmSync(path.join(repoDir, '.pytest_cache'), { recursive: true, force: true });
+      fs.unlinkSync(path.join(repoDir, 'uv.lock'));
+
+      const cleanVerdict = evaluatePreReviewGate({ cwd: repoDir });
+      assert.equal(cleanVerdict.passed, true);
+      assert.equal(cleanVerdict.checks.staticSecurity, 'passed');
+    }
+  );
+
+  // Pre-existing committed uv.lock in HEAD must NOT be falsely flagged
+  withTempGitRepo(
+    {
+      '.gitignore': '.venv/\n__pycache__/\n',
+      'uv.lock': 'version = 1\n',
+      'src/app.py': 'def hello():\n    return "hi"\n',
+    },
+    (repoDir) => {
+      writeRel(repoDir, 'src/app.py', 'def hello():\n    return "hello"\n');
+      const verdict = evaluatePreReviewGate({ cwd: repoDir });
+      assert.equal(verdict.passed, true);
+      assert.equal(
+        verdict.blockingIssues.some((i) => i.kind === 'polyglot-cache-artifact'),
+        false
+      );
+    }
+  );
+});

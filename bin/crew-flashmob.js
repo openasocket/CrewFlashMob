@@ -1307,6 +1307,7 @@ function formatUsage() {
     '                               Deterministic sub-5ms wave state machine & next coordinator action (<= 2 KiB)',
     '  pack [--files <p1,p2>] [--plan <p> --slice <h>] [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
     '                               Pre-baked 1-hop graph callers/callees, exported signatures, optional structural matches/sinks, and matching tests (<= 8 KiB stdout, <= 16 KiB --out)',
+    '  context-pack [options]       Alias for `pack`',
     '  gate [--handle <h>] [--plan <p>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--graph-pattern <expr>] [--graph-sinks] [--jobs <n>] [--cwd <d>] [--json]',
     '                               Mechanical pre-review gate: ownership, LOC/file budget, O(N) sink scan, optional graph pattern/sinks, <=1KiB condensed test failure (<= 8 KiB)',
     '  route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--cwd <d>] [--json]',
@@ -3109,18 +3110,19 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     };
   }
 
-  if (cmd === 'pack') {
+  if (cmd === 'pack' || cmd === 'context-pack') {
     const packHelpText = [
       'Usage:',
       '  crew-flashmob pack --files <p1,p2,...> [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
       '  crew-flashmob pack --plan <plan.json> --slice <handle> [--files <p1,p2>] [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
+      '  crew-flashmob context-pack [options]   (alias for `pack`)',
     ].join('\n');
     if (args.includes('-h') || args.includes('--help')) {
       return { ok: true, exitCode: 0, stdout: `${packHelpText}\n` };
     }
 
     const flags = parseCommandFlags(args, {
-      commandName: 'pack',
+      commandName: cmd,
       booleans: ['--json', '--include-sinks'],
       values: ['--files', '--plan', '--slice', '--handle', '--graph', '--pattern', '--jobs', '--max-bytes', '--out', '--cwd'],
       allowFreeTextValues: ['--pattern'],
