@@ -138,6 +138,9 @@ test('AGENT ORDERING GATE 2: exhaustive prompt matrix across lean, guided, and s
     writeRel(dir, 'README.md', '# Workspace\n');
     writeRel(dir, 'src/auth/login.js', 'exports.login = (u) => Boolean(u);\n');
     writeRel(dir, 'src/ui/App.tsx', 'export function App() { return null; }\n');
+    writeRel(dir, 'src/patients/export.js', 'exports.exportPatients = () => [];\n');
+    writeRel(dir, 'src/audit/redactor.js', 'exports.redactPhi = (v) => String(v || "");\n');
+    writeRel(dir, 'src/api/routes.js', 'exports.routes = () => true;\n');
 
     const scenarios = [
       {
@@ -259,6 +262,32 @@ test('AGENT ORDERING GATE 2: exhaustive prompt matrix across lean, guided, and s
           `[${weight}/${sc.label}] stageOrder violated ordering gate: ${check.violations.join('; ')} (stageOrder=${JSON.stringify(res.stageOrder)})`
         );
       }
+    }
+
+    // Small <= 4-file regulated repo caps from crew-rainmaker-gated to flashmob-lean while STILL upholding canonical stage ordering
+    const { dir: smallRegDir, env: smallRegEnv } = makeTempWorkspace('cfm-order-small-reg-');
+    try {
+      writeRel(smallRegDir, 'export-service.mjs', 'export function exportBundle() { return {}; }\n');
+      writeRel(smallRegDir, 'server.mjs', 'export function start() { return true; }\n');
+      const smallReg = routeTaskTopology({
+        cwd: smallRegDir,
+        taskType: 'feature',
+        promptText: 'Add CMMC/HIPAA PHI redaction and audit log controls to export-service.mjs.',
+        model: 'claude-sonnet-4-6',
+        harness: 'claude',
+        env: smallRegEnv,
+      });
+      assert.equal(smallReg.recommendedTopology, 'flashmob-lean');
+      assert.equal(smallReg.recommendedLead.coordinator, 'headhoncho');
+      assert.equal(FORBIDDEN_INITIAL_DECOMPOSERS.includes(smallReg.recommendedLead.firstDecomposer), false);
+      const smallCheck = validateAgentStageOrder(smallReg.stageOrder, {
+        requireCoordinatorFirst: true,
+        requireRainmaker: false,
+        isBuildTask: true,
+      });
+      assert.equal(smallCheck.ok, true, `small regulated stageOrder violated ordering gate: ${smallCheck.violations.join('; ')}`);
+    } finally {
+      fs.rmSync(smallRegDir, { recursive: true, force: true });
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

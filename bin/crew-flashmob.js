@@ -3304,14 +3304,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'route') {
     const routeHelpText = [
       'Usage:',
-      '  crew-flashmob route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--host <id>] [--graph <p>] [--prompt <text>] [--prompt-file <p>] [--max-bytes <n>] [--cwd <d>] [--json]',
+      '  crew-flashmob route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--ui|--has-web-ui] [--model <id>] [--host <id>] [--graph <p>] [--prompt <text>] [--prompt-file <p>] [--max-bytes <n>] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
       return { ok: true, exitCode: 0, stdout: `${routeHelpText}\n` };
     }
     const flags = parseCommandFlags(args, {
       commandName: 'route',
-      booleans: ['--json', '--include-worktree', '-h', '--help'],
+      booleans: ['--json', '--include-worktree', '--ui', '--has-web-ui', '-h', '--help'],
       values: [
         '--task-type',
         '--files',
@@ -3384,6 +3384,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       promptText: flags.get('--prompt'),
       promptFile: promptFileTarget,
       promptWeight: flags.get('--prompt-weight'),
+      hasWebUi: flags.has('--ui') || flags.has('--has-web-ui') ? true : undefined,
       includeWorkingTree: flags.has('--include-worktree'),
       maxBytes: effectiveMaxBytes,
       env,
