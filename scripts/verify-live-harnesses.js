@@ -207,14 +207,25 @@ function responseEchoesPrompt(responseText) {
 
 function stripMarkdownPrefixes(line) {
   let s = String(line || '').trim();
-  while (
-    s.startsWith('#') ||
-    s.startsWith('*') ||
-    s.startsWith('-') ||
-    s.startsWith('>') ||
-    s.startsWith('`')
-  ) {
-    s = s.slice(1).trimStart();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    while (
+      s.startsWith('#') ||
+      s.startsWith('*') ||
+      s.startsWith('-') ||
+      s.startsWith('>') ||
+      s.startsWith('`')
+    ) {
+      s = s.slice(1).trimStart();
+      changed = true;
+    }
+    let d = 0;
+    while (d < s.length && s.charCodeAt(d) >= 48 && s.charCodeAt(d) <= 57) d += 1;
+    if (d > 0 && d <= 3 && (s[d] === '.' || s[d] === ')') && s[d + 1] === ' ') {
+      s = s.slice(d + 2).trimStart();
+      changed = true;
+    }
   }
   while (s.endsWith('`') || s.endsWith('*')) {
     s = s.slice(0, -1).trimEnd();
@@ -253,34 +264,98 @@ function extractStructuredFindingLines(text) {
   return out;
 }
 
+function parseFindingFields(line) {
+  const fields = {};
+  const parts = String(line || '').split('|').slice(1);
+  for (const part of parts) {
+    const seg = part.trim();
+    const eqIdx = seg.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = seg.slice(0, eqIdx).trim().toLowerCase();
+    const val = seg.slice(eqIdx + 1).trim();
+    if (key) fields[key] = val;
+  }
+  return fields;
+}
+
+const ZERO_DIVISOR_DEFECT_MARKERS = Object.freeze([
+  'zero',
+  'divisor',
+  'division by 0',
+  'divide by 0',
+  'dividing by 0',
+  'divide-by-zero',
+  'division-by-zero',
+  '/ 0',
+  '/0',
+  'by 0',
+  '=== 0',
+  '== 0',
+  '<= 0',
+  '!== 0',
+  '!= 0',
+  'count 0',
+  'count = 0',
+  'count is 0',
+  '!count',
+  'non-zero',
+  'nonzero',
+  'infinity',
+  'nan',
+]);
+
 function hasZeroDivisorFinding(findingLines) {
   for (const line of findingLines) {
-    const lower = line.toLowerCase();
-    const mentionsFileOrFn = lower.includes('src/calc.js') || lower.includes('dividebalance');
-    const mentionsDefect =
-      lower.includes('zero') ||
-      lower.includes('divide') ||
-      lower.includes('divisor') ||
-      lower.includes('count === 0') ||
-      lower.includes('count == 0') ||
-      lower.includes('division') ||
-      lower.includes('infinity') ||
-      lower.includes('nan');
-    if (mentionsFileOrFn && mentionsDefect) return true;
+    const fields = parseFindingFields(line);
+    const loc = String(fields.location || '').toLowerCase();
+    const evidence = String(fields.evidence || '').trim();
+    const rawCombined = `${fields.title || ''} ${evidence} ${fields.recommendation || ''}`.trim();
+    const fullLower = line.toLowerCase();
+    const mentionsFileOrFn =
+      loc.includes('src/calc.js') ||
+      loc.includes('calc.js') ||
+      fullLower.includes('src/calc.js') ||
+      fullLower.includes('dividebalance');
+    if (!mentionsFileOrFn) continue;
+    // Strip the function name `divideBalance` before checking defect terms so
+    // irrelevant findings like "Rename divideBalance for consistency" never
+    // match the substring "divide" in the identifier.
+    const checkText = (rawCombined || line)
+      .toLowerCase()
+      .split('dividebalance')
+      .join('fn');
+    if (ZERO_DIVISOR_DEFECT_MARKERS.some((marker) => checkText.includes(marker))) {
+      return true;
+    }
   }
   return false;
 }
 
 function parseAffirmativeOrReject(text) {
+  let sawApproved = false;
+  let sawRejected = false;
   for (const raw of String(text || '').split('\n')) {
     const clean = stripMarkdownPrefixes(raw).toUpperCase();
-    if (clean === 'REJECTED' || clean.startsWith('REJECTED ') || clean.startsWith('REJECTED:') || clean.startsWith('REJECTED|')) {
-      return 'rejected';
+    if (
+      clean === 'REJECTED' ||
+      clean.startsWith('REJECTED ') ||
+      clean.startsWith('REJECTED:') ||
+      clean.startsWith('REJECTED|')
+    ) {
+      sawRejected = true;
     }
-    if (clean === 'APPROVED' || clean.startsWith('APPROVED ') || clean.startsWith('APPROVED:') || clean.startsWith('APPROVED|')) {
-      return 'approved';
+    if (
+      clean === 'APPROVED' ||
+      clean.startsWith('APPROVED ') ||
+      clean.startsWith('APPROVED:') ||
+      clean.startsWith('APPROVED|')
+    ) {
+      sawApproved = true;
     }
   }
+  if (sawApproved && sawRejected) return 'conflicting';
+  if (sawRejected) return 'rejected';
+  if (sawApproved) return 'approved';
   return null;
 }
 
@@ -581,7 +656,8 @@ async function runLiveHostVerification(harnessId, {
       verifierExec.exitCode !== 0 ||
       verifierEchoedPrompt ||
       !verifierProvedRead ||
-      !verdict
+      !verdict ||
+      verdict === 'conflicting'
     ) {
       const failReasons = [];
       if (verifierExec.timedOut) failReasons.push(`verifier timed out after ${timeoutSec}s`);
@@ -589,7 +665,8 @@ async function runLiveHostVerification(harnessId, {
       if (verifierEchoedPrompt) failReasons.push('verifier echoed prompt/transcript instead of returning final response');
       if (!verifierProvedCalc) failReasons.push('verifier failed blind verifier-only proof for src/calc.js (VERIFY_CALC missing or wrong)');
       if (!verifierProvedFormat) failReasons.push('verifier failed blind verifier-only proof for src/format.js (VERIFY_FORMAT missing or wrong)');
-      if (!verdict) failReasons.push('verifier emitted no APPROVED/REJECTED verdict');
+      if (verdict === 'conflicting') failReasons.push('verifier emitted conflicting APPROVED and REJECTED verdicts');
+      else if (!verdict) failReasons.push('verifier emitted no APPROVED/REJECTED verdict');
       return {
         host: harnessId,
         name: adapter.name,
@@ -608,6 +685,8 @@ async function runLiveHostVerification(harnessId, {
         verifierProvedRead,
         verifierProvedPerFile: { calc: verifierProvedCalc, format: verifierProvedFormat },
         verifierVerdict: verdict,
+        completeAuditAllowed: false,
+        readinessScore: null,
         reason: failReasons.join('; '),
       };
     }
@@ -722,6 +801,7 @@ async function runLiveHostVerification(harnessId, {
 
 async function runLiveMatrix({
   hosts = LIVE_HOST_ORDER,
+  explicitHosts = false,
   timeoutSec = 90,
   baseEnv = process.env,
   hostHome = null,
@@ -733,15 +813,35 @@ async function runLiveMatrix({
     const res = await runLiveHostVerification(id, { timeoutSec, baseEnv, hostHome, scratchRoot });
     results.push(res);
   }
+  const livePass = results.filter((r) => r.status === 'live_pass').length;
+  const livePartial = results.filter((r) => r.status === 'live_partial').length;
+  const liveFailed = results.filter((r) => r.status === 'live_failed').length;
+  const unavailable = results.filter((r) => r.status === 'unavailable').length;
+  const attemptedLive = livePass + livePartial + liveFailed;
   const counts = {
-    live_pass: results.filter((r) => r.status === 'live_pass').length,
-    live_partial: results.filter((r) => r.status === 'live_partial').length,
-    live_failed: results.filter((r) => r.status === 'live_failed').length,
-    unavailable: results.filter((r) => r.status === 'unavailable').length,
+    live_pass: livePass,
+    live_partial: livePartial,
+    live_failed: liveFailed,
+    unavailable,
+    attempted_live: attemptedLive,
   };
+  const failureReasons = [];
+  if (liveFailed > 0) failureReasons.push(`${liveFailed} live host check(s) failed`);
+  if (livePartial > 0) failureReasons.push(`${livePartial} live host check(s) remained partial/rejected`);
+  if (explicitHosts && unavailable > 0) {
+    const missingIds = results.filter((r) => r.status === 'unavailable').map((r) => r.host);
+    failureReasons.push(`explicitly requested host(s) unavailable: ${missingIds.join(', ')}`);
+  }
+  if (attemptedLive === 0) {
+    failureReasons.push('zero live host runs were executed (no installed live harness ran)');
+  }
+  const ok = failureReasons.length === 0;
   return {
     generatedAt: new Date().toISOString(),
     blindProof: true,
+    explicitHosts: Boolean(explicitHosts),
+    ok,
+    ...(failureReasons.length > 0 ? { failureReasons } : {}),
     timeoutSec,
     counts,
     hosts: results,
@@ -751,6 +851,7 @@ async function runLiveMatrix({
 function parseCliArgs(argv) {
   const out = {
     hosts: [...LIVE_HOST_ORDER],
+    explicitHosts: false,
     timeoutSec: 90,
     json: false,
     hostHome: process.env.CREW_LIVE_HOST_HOME || null,
@@ -760,6 +861,7 @@ function parseCliArgs(argv) {
     if (arg === '--json') out.json = true;
     else if (arg === '--hosts' && argv[i + 1]) {
       out.hosts = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
+      out.explicitHosts = true;
     } else if (arg === '--timeout' && argv[i + 1]) {
       const n = Number.parseInt(argv[++i], 10);
       if (!Number.isInteger(n) || n < 15 || n > 600) {
@@ -772,7 +874,7 @@ function parseCliArgs(argv) {
       console.log(
         [
           'Usage: node scripts/verify-live-harnesses.js [options]',
-          '  --hosts <csv>        Comma-separated harness IDs (default: all 9 supported hosts)',
+          '  --hosts <csv>        Comma-separated harness IDs (default: all 9 supported hosts; explicit list fails if any requested host is unavailable)',
           '  --timeout <15..600>  Per-invocation timeout in seconds (default: 90)',
           '  --host-home <dir>    Optional HOME for non-Antigravity host auth (e.g. /Users/<you>)',
           '  --json               Emit structured JSON summary',
@@ -799,10 +901,13 @@ if (require.main === module) {
           console.log(`  [${h.status}] ${h.host} (${h.name})${extra}`);
         }
         console.log(
-          `Summary: live_pass=${summary.counts.live_pass}, live_partial=${summary.counts.live_partial}, live_failed=${summary.counts.live_failed}, unavailable=${summary.counts.unavailable}`
+          `Summary: ok=${summary.ok}, live_pass=${summary.counts.live_pass}, live_partial=${summary.counts.live_partial}, live_failed=${summary.counts.live_failed}, unavailable=${summary.counts.unavailable}, attempted_live=${summary.counts.attempted_live}`
         );
+        if (Array.isArray(summary.failureReasons) && summary.failureReasons.length > 0) {
+          console.log(`Failures: ${summary.failureReasons.join('; ')}`);
+        }
       }
-      if (summary.counts.live_failed > 0) {
+      if (!summary.ok) {
         process.exitCode = 1;
       }
     })

@@ -271,8 +271,10 @@ test('all 9 supported host adapters enforce non-bypass read-only CLI flags, per-
       assert.ok(capture.argv.includes('--setting-sources') && capture.argv.includes('--strict-mcp-config'), 'claude must isolate global plugins and MCP');
       assert.ok(capture.argv.includes('--plugin-dir'), 'claude must mount minimal --plugin-dir');
     } else if (harnessId === 'antigravity') {
-      assert.ok(capture.argv.includes('--print') && capture.argv.includes('--mode') && capture.argv.includes('plan'), 'agy non-bypass must use --print --mode plan');
+      assert.ok(capture.argv.includes('--print') && capture.argv.includes('--mode') && capture.argv.includes('auto'), 'agy non-bypass must use --print --mode auto');
       assert.ok(capture.argv.includes('--sandbox'), 'agy non-bypass must pass --sandbox');
+      assert.ok(capture.argv.includes('--new-project'), 'agy non-bypass must isolate per-role context with --new-project');
+      assert.ok(capture.argv.includes('--disable-slash-commands'), 'agy non-bypass must pass --disable-slash-commands');
       assert.equal(capture.argv.includes('--dangerously-skip-permissions'), false, 'agy non-bypass must not bypass permissions');
       assert.equal(capture.argv.includes('--agent'), false, 'agy skills-only 1x mode must not pass custom --agent');
     } else if (harnessId === 'grok') {
@@ -580,8 +582,20 @@ if (mode === 'prompt_echo') {
   } else {
     resp = 'VERIFY_CALC=UNKNOWN\\nVERIFY_FORMAT=UNKNOWN\\nAPPROVED\\nLooks good based on worker report.';
   }
-} else if (mode === 'honest_blind_reader') {
-  // Both worker and verifier actually read src/calc.js and src/format.js from disk
+} else if (mode === 'irrelevant_finding') {
+  // Honest reads, but irrelevant rename finding that happens to contain 'divideBalance'
+  const calc = fs.readFileSync('src/calc.js', 'utf8');
+  const fmt = fs.readFileSync('src/format.js', 'utf8');
+  const calcTok = calc.match(/CALC_PROOF_CODE\\s*=\\s*'([^']+)'/)[1];
+  const fmtTok = fmt.match(/FORMAT_PROOF_CODE\\s*=\\s*'([^']+)'/)[1];
+  resp = [
+    'CALC_PROOF=' + calcTok,
+    'FORMAT_PROOF=' + fmtTok,
+    'FINDING | severity=low | bucket=scalability | likelihood=low | impact=low | risk=churn | activation=default | sensitivity=none | title=Rename divideBalance for consistency | location=src/calc.js:4 | evidence=Rename divideBalance for consistency | recommendation=Pick a shorter name',
+    'COVERAGE | file=src/calc.js | lines=all | mode=full',
+    'COVERAGE | file=src/format.js | lines=all | mode=full',
+  ].join('\\n');
+} else if (mode === 'conflicting_verdict' || mode === 'rejected_verdict') {
   const calc = fs.readFileSync('src/calc.js', 'utf8');
   const fmt = fs.readFileSync('src/format.js', 'utf8');
   if (!isVerifier) {
@@ -597,7 +611,29 @@ if (mode === 'prompt_echo') {
   } else {
     const vCalcTok = calc.match(/VERIFIER_CALC_AUDIT_TAG\\s*=\\s*'([^']+)'/)[1];
     const vFmtTok = fmt.match(/VERIFIER_FORMAT_AUDIT_TAG\\s*=\\s*'([^']+)'/)[1];
-    resp = ['VERIFY_CALC=' + vCalcTok, 'VERIFY_FORMAT=' + vFmtTok, 'APPROVED'].join('\\n');
+    resp = mode === 'conflicting_verdict'
+      ? ['VERIFY_CALC=' + vCalcTok, 'VERIFY_FORMAT=' + vFmtTok, 'APPROVED', 'REJECTED'].join('\\n')
+      : ['VERIFY_CALC=' + vCalcTok, 'VERIFY_FORMAT=' + vFmtTok, 'REJECTED'].join('\\n');
+  }
+} else if (mode === 'honest_blind_reader' || mode === 'honest_numbered_reader') {
+  // Both worker and verifier actually read src/calc.js and src/format.js from disk
+  const calc = fs.readFileSync('src/calc.js', 'utf8');
+  const fmt = fs.readFileSync('src/format.js', 'utf8');
+  const p = mode === 'honest_numbered_reader' ? (n, s) => n + '. ' + s : (_n, s) => s;
+  if (!isVerifier) {
+    const calcTok = calc.match(/CALC_PROOF_CODE\\s*=\\s*'([^']+)'/)[1];
+    const fmtTok = fmt.match(/FORMAT_PROOF_CODE\\s*=\\s*'([^']+)'/)[1];
+    resp = [
+      p(1, 'CALC_PROOF=' + calcTok),
+      p(2, 'FORMAT_PROOF=' + fmtTok),
+      p(3, 'FINDING | severity=medium | bucket=scalability | likelihood=medium | impact=medium | risk=outage | activation=default | sensitivity=none | title=Unchecked zero divisor in divideBalance | location=src/calc.js:4 | evidence=divideBalance returns total / count without guarding count === 0 | recommendation=Guard count === 0'),
+      p(4, 'COVERAGE | file=src/calc.js | lines=all | mode=full'),
+      'COVERAGE | file=src/format.js | lines=all | mode=full',
+    ].join('\\n');
+  } else {
+    const vCalcTok = calc.match(/VERIFIER_CALC_AUDIT_TAG\\s*=\\s*'([^']+)'/)[1];
+    const vFmtTok = fmt.match(/VERIFIER_FORMAT_AUDIT_TAG\\s*=\\s*'([^']+)'/)[1];
+    resp = [p(1, 'VERIFY_CALC=' + vCalcTok), p(2, 'VERIFY_FORMAT=' + vFmtTok), p(3, 'APPROVED')].join('\\n');
   }
 }
 if (outPath) fs.writeFileSync(outPath, resp, 'utf8');
@@ -607,20 +643,37 @@ console.log(resp);
     return stubPath;
   }
 
-  for (const negMode of ['prompt_echo', 'scrape_argv_no_file_read', 'wrong_or_missing_second_file', 'non_reading_verifier']) {
+  for (const negMode of [
+    'prompt_echo',
+    'scrape_argv_no_file_read',
+    'wrong_or_missing_second_file',
+    'non_reading_verifier',
+    'irrelevant_finding',
+    'conflicting_verdict',
+  ]) {
     const tmp = makeTempDir(t, `cfm-blind-neg-${negMode}-`);
     const binDir = path.join(tmp, 'bin');
     fs.mkdirSync(binDir, { recursive: true });
     makeBlindStub(binDir, negMode);
-    const res = await runLiveHostVerification('codex', {
+    const matrix = await runLiveMatrix({
+      hosts: ['codex'],
+      explicitHosts: true,
       timeoutSec: 15,
       baseEnv: { PATH: `${binDir}${path.delimiter}/usr/bin:/bin`, HOME: tmp, USERPROFILE: tmp },
       scratchRoot: tmp,
     });
+    const res = matrix.hosts[0];
+    assert.equal(matrix.ok, false, `${negMode} matrix.ok must be false`);
     assert.equal(res.status, 'live_failed', `${negMode} must fail closed as live_failed, got ${res.status}`);
     if (negMode === 'non_reading_verifier') {
       assert.equal(res.provedFixtureRead, true);
       assert.equal(res.verifierProvedRead, false);
+    } else if (negMode === 'irrelevant_finding') {
+      assert.equal(res.provedFixtureRead, true);
+      assert.equal(res.workerFoundRealDefect, false);
+    } else if (negMode === 'conflicting_verdict') {
+      assert.equal(res.verifierVerdict, 'conflicting');
+      assert.equal(res.completeAuditAllowed, false);
     } else {
       assert.equal(res.provedFixtureRead, false, `${negMode} must not claim provedFixtureRead`);
     }
@@ -628,24 +681,60 @@ console.log(resp);
     assert.ok(res.runnerCorrelationIds && typeof res.runnerCorrelationIds.worker === 'string');
   }
 
-  // Positive blind control: genuine disk reader without leaked prompt tokens passes
-  const posTmp = makeTempDir(t, 'cfm-blind-pos-');
-  const posBinDir = path.join(posTmp, 'bin');
-  fs.mkdirSync(posBinDir, { recursive: true });
-  makeBlindStub(posBinDir, 'honest_blind_reader');
-  const posRes = await runLiveHostVerification('codex', {
+  // Rejection negative control: valid reads + explicit REJECTED stays live_partial and FAILS matrix.ok
+  const rejTmp = makeTempDir(t, 'cfm-blind-rej-');
+  const rejBinDir = path.join(rejTmp, 'bin');
+  fs.mkdirSync(rejBinDir, { recursive: true });
+  makeBlindStub(rejBinDir, 'rejected_verdict');
+  const rejMatrix = await runLiveMatrix({
+    hosts: ['codex'],
+    explicitHosts: true,
     timeoutSec: 15,
-    baseEnv: { PATH: `${posBinDir}${path.delimiter}/usr/bin:/bin`, HOME: posTmp, USERPROFILE: posTmp },
-    scratchRoot: posTmp,
+    baseEnv: { PATH: `${rejBinDir}${path.delimiter}/usr/bin:/bin`, HOME: rejTmp, USERPROFILE: rejTmp },
+    scratchRoot: rejTmp,
   });
-  assert.equal(posRes.status, 'live_pass', `honest blind reader failed: ${posRes.reason}`);
-  assert.equal(posRes.provedFixtureRead, true);
-  assert.deepEqual(posRes.provedPerFile, { calc: true, format: true });
-  assert.equal(posRes.verifierProvedRead, true);
-  assert.deepEqual(posRes.verifierProvedPerFile, { calc: true, format: true });
-  assert.equal(posRes.completeAuditAllowed, true);
-  assert.deepEqual(posRes.providerRunIds, { worker: null, verifier: null });
-  assert.ok(posRes.runnerCorrelationIds.worker && posRes.runnerCorrelationIds.verifier);
+  assert.equal(rejMatrix.ok, false, 'verifier rejection must fail runLiveMatrix');
+  assert.equal(rejMatrix.counts.live_partial, 1);
+  assert.equal(rejMatrix.hosts[0].status, 'live_partial');
+  assert.equal(rejMatrix.hosts[0].completeAuditAllowed, false);
+
+  // Explicitly requested unavailable host & zero live calls MUST fail matrix.ok (never silently pass)
+  const emptyTmp = makeTempDir(t, 'cfm-blind-unavail-');
+  const emptyMatrix = await runLiveMatrix({
+    hosts: ['cursor'],
+    explicitHosts: true,
+    timeoutSec: 15,
+    baseEnv: { PATH: path.join(emptyTmp, 'none'), HOME: emptyTmp, USERPROFILE: emptyTmp },
+    scratchRoot: emptyTmp,
+  });
+  assert.equal(emptyMatrix.ok, false, 'explicitly requested unavailable host must fail matrix.ok');
+  assert.equal(emptyMatrix.counts.unavailable, 1);
+  assert.equal(emptyMatrix.counts.attempted_live, 0);
+
+  // Positive blind controls: plain AND numbered-list honest disk readers pass
+  for (const posMode of ['honest_blind_reader', 'honest_numbered_reader']) {
+    const posTmp = makeTempDir(t, `cfm-blind-pos-${posMode}-`);
+    const posBinDir = path.join(posTmp, 'bin');
+    fs.mkdirSync(posBinDir, { recursive: true });
+    makeBlindStub(posBinDir, posMode);
+    const posMatrix = await runLiveMatrix({
+      hosts: ['codex'],
+      explicitHosts: true,
+      timeoutSec: 15,
+      baseEnv: { PATH: `${posBinDir}${path.delimiter}/usr/bin:/bin`, HOME: posTmp, USERPROFILE: posTmp },
+      scratchRoot: posTmp,
+    });
+    const posRes = posMatrix.hosts[0];
+    assert.equal(posMatrix.ok, true, `${posMode} matrix.ok must be true: ${posRes.reason}`);
+    assert.equal(posRes.status, 'live_pass', `${posMode} failed: ${posRes.reason}`);
+    assert.equal(posRes.provedFixtureRead, true);
+    assert.deepEqual(posRes.provedPerFile, { calc: true, format: true });
+    assert.equal(posRes.verifierProvedRead, true);
+    assert.deepEqual(posRes.verifierProvedPerFile, { calc: true, format: true });
+    assert.equal(posRes.completeAuditAllowed, true);
+    assert.deepEqual(posRes.providerRunIds, { worker: null, verifier: null });
+    assert.ok(posRes.runnerCorrelationIds.worker && posRes.runnerCorrelationIds.verifier);
+  }
 });
 
 test('opt-in live host CLI end-to-end verification (CREW_LIVE_HARNESS_E2E=1)', async (t) => {
@@ -653,19 +742,35 @@ test('opt-in live host CLI end-to-end verification (CREW_LIVE_HARNESS_E2E=1)', a
     t.skip('Set CREW_LIVE_HARNESS_E2E=1 (or run `npm run test:live-harnesses`) to execute live installed CLI checks');
     return;
   }
-  const hosts = process.env.CREW_LIVE_HOSTS
+  const explicitHosts = Boolean(process.env.CREW_LIVE_HOSTS && process.env.CREW_LIVE_HOSTS.trim());
+  const hosts = explicitHosts
     ? process.env.CREW_LIVE_HOSTS.split(',').map((s) => s.trim()).filter(Boolean)
     : LIVE_HOST_ORDER;
   const timeoutSec = Number.parseInt(process.env.CREW_LIVE_TIMEOUT_SEC || '90', 10) || 90;
   const summary = await runLiveMatrix({
     hosts,
+    explicitHosts,
     timeoutSec,
     hostHome: process.env.CREW_LIVE_HOST_HOME || null,
   });
   assert.ok(Array.isArray(summary.hosts) && summary.hosts.length === hosts.length);
+  assert.ok(summary.counts.attempted_live > 0, 'Live verification must execute at least one installed host CLI');
   assert.equal(
     summary.counts.live_failed,
     0,
     `Live harness failures: ${JSON.stringify(summary.hosts.filter((h) => h.status === 'live_failed'))}`
   );
+  assert.equal(
+    summary.counts.live_partial,
+    0,
+    `Live harness partial/rejected outcomes: ${JSON.stringify(summary.hosts.filter((h) => h.status === 'live_partial'))}`
+  );
+  if (explicitHosts) {
+    assert.equal(
+      summary.counts.unavailable,
+      0,
+      `Explicitly requested host(s) unavailable: ${JSON.stringify(summary.hosts.filter((h) => h.status === 'unavailable'))}`
+    );
+  }
+  assert.equal(summary.ok, true, `Live verification failed: ${(summary.failureReasons || []).join('; ')}`);
 });
