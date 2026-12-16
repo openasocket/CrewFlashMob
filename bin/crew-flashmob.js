@@ -1076,7 +1076,7 @@ function formatTelemetryRecommendHuman(report) {
   return lines.join('\n');
 }
 
-function resolveSkillPathsForRequest(req, env) {
+function resolveSkillPathsForRequest(req, env, planOpts = undefined) {
   if (
     !req ||
     typeof req !== 'object' ||
@@ -1086,13 +1086,13 @@ function resolveSkillPathsForRequest(req, env) {
   ) {
     return {};
   }
-  const skills = collectFlashmobRequestSkills(req);
+  const skills = collectFlashmobRequestSkills(req, planOpts);
   if (skills.length === 0) return {};
   const { resolvePersonaSkillPaths } = loadCrewInfra();
   return resolvePersonaSkillPaths(env, req.host, skills);
 }
 
-function resolvePluginDirsForRequest(req, env) {
+function resolvePluginDirsForRequest(req, env, planOpts = undefined) {
   if (
     !req ||
     typeof req !== 'object' ||
@@ -1102,7 +1102,7 @@ function resolvePluginDirsForRequest(req, env) {
   ) {
     return {};
   }
-  const personas = collectFlashmobRequestPersonas(req);
+  const personas = collectFlashmobRequestPersonas(req, planOpts);
   if (personas.length === 0) return {};
   const { resolvePersonaPluginDirs } = loadCrewInfra();
   return resolvePersonaPluginDirs(env, req.host, personas);
@@ -1212,6 +1212,11 @@ function formatPlanHuman(plan) {
   ];
   if (plan.gitTrailer) {
     lines.push(`Git trailer: ${plan.gitTrailer}`);
+  }
+  if (plan.ztcp && typeof plan.ztcp === 'object') {
+    lines.push(
+      `ZTCP: mode=${plan.ztcp.mode} (pack=${Boolean(plan.ztcp.packEnabled)}, gate=${Boolean(plan.ztcp.gateEnabled)}${plan.ztcp.preVerifierGateCommand ? `, preVerifierGate="${plan.ztcp.preVerifierGateCommand}"` : ''})`
+    );
   }
   lines.push('Members:');
   for (const m of plan.members) {
@@ -1514,14 +1519,64 @@ function runCli(argv, io = {}) {
   if (cmd === 'plan') {
     const flags = parseCommandFlags(args, {
       commandName: 'plan',
-      booleans: ['--json', '--semantic-check', '--write-artifacts', '--write-templates', '--no-lessons'],
-      values: ['--host', '--model', '--prompt-weight', '--max-turns', '--graph', '--cwd', '--out', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
-      numericValues: ['--max-turns', '--timeout-ms', '--max-files', '--max-total-bytes', '--max-file-bytes', '--max-depth'],
+      booleans: [
+        '--json',
+        '--semantic-check',
+        '--write-artifacts',
+        '--write-templates',
+        '--no-lessons',
+        '--ui',
+        '--has-web-ui',
+        '--no-ui',
+        '--attach-hipster-verifier',
+        '--wcag-precheck',
+        '--pack-and-gate',
+        '--gated',
+      ],
+      values: [
+        '--host',
+        '--model',
+        '--prompt-weight',
+        '--topology',
+        '--ztcp-mode',
+        '--max-added-lines',
+        '--max-changed-files',
+        '--max-turns',
+        '--graph',
+        '--cwd',
+        '--out',
+        '--timeout-ms',
+        '--max-files',
+        '--max-total-bytes',
+        '--max-file-bytes',
+        '--max-depth',
+      ],
+      numericValues: [
+        '--max-added-lines',
+        '--max-changed-files',
+        '--max-turns',
+        '--timeout-ms',
+        '--max-files',
+        '--max-total-bytes',
+        '--max-file-bytes',
+        '--max-depth',
+      ],
     });
     const asJson = flags.has('--json');
     const writeArtifacts = flags.has('--write-artifacts');
     const writeTemplates = flags.has('--write-templates');
     const noLessons = flags.has('--no-lessons');
+    const cliHasWebUi = flags.has('--no-ui')
+      ? false
+      : flags.has('--ui') || flags.has('--has-web-ui')
+        ? true
+        : undefined;
+    const cliAttachHipsterVerifier = flags.has('--attach-hipster-verifier') ? true : undefined;
+    const cliEnableWcagPreCheck = flags.has('--wcag-precheck') ? true : undefined;
+    const cliTopology = flags.get('--topology') ?? (flags.has('--gated') ? 'crew-rainmaker-gated' : null);
+    const cliZtcpMode = flags.get('--ztcp-mode') ?? (flags.has('--pack-and-gate') ? 'pack-and-gate' : null);
+    const cliMaxAddedLines = parseOptionalPositiveIntFlag(flags, '--max-added-lines');
+    const cliMaxChangedFiles = parseOptionalPositiveIntFlag(flags, '--max-changed-files');
     const cliHost = flags.get('--host') ?? null;
     const cliModel = flags.get('--model') ?? null;
     const cliPromptWeight = flags.get('--prompt-weight') ?? null;
@@ -1575,17 +1630,83 @@ function runCli(argv, io = {}) {
       }
       req = { ...req, host: detected.host };
     }
-    const skillPaths = resolveSkillPathsForRequest(req, env);
-    const pluginDirs = resolvePluginDirsForRequest(req, env);
+    const explicitCwdFlag = flags.get('--cwd');
+    if (explicitCwdFlag !== undefined && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+      throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+    }
+    const { resolvedCwd: planResolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+    const planLookupOpts = {
+      ...(cliHasWebUi !== undefined ? { hasWebUi: cliHasWebUi } : {}),
+      ...(cliAttachHipsterVerifier !== undefined ? { attachHipsterVerifier: cliAttachHipsterVerifier } : {}),
+      ...(cliTopology !== null ? { topology: cliTopology } : {}),
+    };
+    const skillPaths = resolveSkillPathsForRequest(req, env, planLookupOpts);
+    const pluginDirs = resolvePluginDirsForRequest(req, env, planLookupOpts);
     const { createUserStyleResolver } = loadUserStyle();
     const lessonsResolver = !noLessons && env.CREW_LESSONS !== '0'
-      ? loadLessonsStore().createLessonsDirectiveResolver(cwd, env)
+      ? loadLessonsStore().createLessonsDirectiveResolver(planResolvedCwd, env)
       : null;
+
+    const reqHasRainmakerSlice =
+      req &&
+      Array.isArray(req.slices) &&
+      req.slices.some(
+        (s) =>
+          s &&
+          (s.lane === 'value' ||
+            (s.persona && typeof s.persona === 'object' && s.persona.basis === 'rainmaker'))
+      );
+    const reqHasWritableSlice =
+      req && Array.isArray(req.slices) && req.slices.some((s) => s && s.writes === true);
+    const willGenerateZtcpPack =
+      cliZtcpMode === 'pack-only' ||
+      cliZtcpMode === 'pack-and-gate' ||
+      cliZtcpMode === 'pack-gate-autofix' ||
+      (cliZtcpMode === null &&
+        (cliTopology === 'crew-rainmaker-gated' || (reqHasRainmakerSlice && reqHasWritableSlice)));
+
+    const contextPackResolver = willGenerateZtcpPack
+      ? (sliceHandle, owns) => {
+          try {
+            const { buildContextPack } = loadContextPack();
+            const outRel =
+              writeArtifacts && req && typeof req.name === 'string' && slugOk(req.name)
+                ? path.posix.join('.crew', 'flashmob', req.name, 'packs', `${sliceHandle}.json`)
+                : undefined;
+            if (outRel) {
+              const packsDir = path.resolve(planResolvedCwd, '.crew', 'flashmob', req.name, 'packs');
+              assertNoAncestorSymlinks(packsDir, 'flashmob context packs dir', planResolvedCwd);
+              fs.mkdirSync(packsDir, { recursive: true, mode: 0o700 });
+            }
+            return buildContextPack({
+              cwd: planResolvedCwd,
+              files: owns,
+              allowMissing: true,
+              ...(outRel ? { outPath: outRel, enforceCwdContainment: true } : {}),
+              env,
+            });
+          } catch (err) {
+            if (err && /Refusing symlink|PathTraversal/i.test(String(err.message || err.code || ''))) {
+              throw err;
+            }
+            return null;
+          }
+        }
+      : null;
+
     const plan = planFlashmob(req, {
       skillPaths,
       pluginDirs,
       userStyleResolver: createUserStyleResolver(env),
       ...(lessonsResolver ? { lessonsResolver } : {}),
+      ...(cliHasWebUi !== undefined ? { hasWebUi: cliHasWebUi } : {}),
+      ...(cliAttachHipsterVerifier !== undefined ? { attachHipsterVerifier: cliAttachHipsterVerifier } : {}),
+      ...(cliEnableWcagPreCheck !== undefined ? { enableWcagPreCheck: cliEnableWcagPreCheck } : {}),
+      ...(cliTopology !== null ? { topology: cliTopology } : {}),
+      ...(cliZtcpMode !== null ? { ztcpMode: cliZtcpMode } : {}),
+      ...(contextPackResolver ? { contextPackResolver } : {}),
+      ...(cliMaxAddedLines !== undefined ? { maxAddedLines: cliMaxAddedLines } : {}),
+      ...(cliMaxChangedFiles !== undefined ? { maxChangedFiles: cliMaxChangedFiles } : {}),
       ...(cliMaxTurns !== null ? { maxTurns: cliMaxTurns } : {}),
     });
     let outputPlan = shouldRunSemanticCheck
@@ -1622,11 +1743,7 @@ function runCli(argv, io = {}) {
       };
     }
     if (writeArtifacts) {
-      const explicitCwdFlag = flags.get('--cwd');
-      if (explicitCwdFlag !== undefined && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
-        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
-      }
-      const { resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+      const resolvedCwd = planResolvedCwd;
       const fmRelDir = path.join('.crew', 'flashmob', outputPlan.name);
       const fmAbsDir = path.resolve(resolvedCwd, fmRelDir);
       const planAbs = path.join(fmAbsDir, 'plan.json');
@@ -1678,9 +1795,7 @@ function runCli(argv, io = {}) {
         ...(templatesWritten ? { templatesDir: templatesWritten } : {}),
       };
     } else if (writeTemplates) {
-      const explicitCwdFlag = flags.get('--cwd');
-      const { resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
-      const tmplRes = loadLessonsStore().writeFlashmobTemplates(resolvedCwd, { overwrite: false });
+      const tmplRes = loadLessonsStore().writeFlashmobTemplates(planResolvedCwd, { overwrite: false });
       outputPlan = {
         ...outputPlan,
         templatesDir: tmplRes.templatesDir,
@@ -2529,7 +2644,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     if (sub === 'next') {
       const flags = parseCommandFlags(args, {
         commandName: 'wave next',
-        booleans: ['--json', '--no-canary', '--canary-verified'],
+        booleans: ['--json', '--no-canary', '--canary-verified', '--gate-passed'],
         values: [
           '--file',
           '--plan',
@@ -2548,6 +2663,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       const asJson = flags.has('--json');
       const noCanary = flags.has('--no-canary');
       const canaryVerified = flags.has('--canary-verified');
+      const gatePassed = flags.has('--gate-passed');
       const fileFlag = flags.get('--file');
       const planFlag = flags.get('--plan');
       const harnessFlag = flags.get('--harness');
@@ -2653,6 +2769,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         maxReviewRounds,
         noCanary,
         canaryVerified,
+        gatePassed,
         harness: harnessFlag,
         claimsPath: claimsTarget,
         repairBudget,
