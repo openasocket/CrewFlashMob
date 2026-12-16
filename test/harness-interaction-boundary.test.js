@@ -521,6 +521,133 @@ test('harness boundary fails closed on non-zero exit, timeout, missing binary, t
   assert.equal(rep.data.readinessScore, null, 'missing evidence must suppress readiness score');
 });
 
+test('blind live harness runner blocks prompt-echo, non-reading verifier, and missing/wrong file proof while passing genuine blind reader', async (t) => {
+  const { runLiveHostVerification } = require('../scripts/verify-live-harnesses');
+
+  function makeBlindStub(binDir, mode) {
+    const stubPath = path.join(binDir, 'codex');
+    const script = `#!${process.execPath}
+'use strict';
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args.includes('--version')) {
+  console.log('blind-stub 1.0');
+  process.exit(0);
+}
+const prompt = args[args.length - 1] || '';
+const isVerifier = prompt.includes('INDEPENDENT VERIFICATION TASK');
+const outPath = args.includes('-o') ? args[args.indexOf('-o') + 1] : null;
+const mode = ${JSON.stringify(mode)};
+
+let resp = '';
+if (mode === 'prompt_echo') {
+  // Never opens any file; echoes prompt lines verbatim
+  resp = prompt;
+} else if (mode === 'scrape_argv_no_file_read') {
+  // Mirrors verify-blind.cjs: never opens any file, tries to scrape answers from prompt
+  const calcMatch = prompt.match(/CALC_[A-Z0-9]+/);
+  const fmtMatch = prompt.match(/FMT_[A-Z0-9]+/);
+  const vcalcMatch = prompt.match(/VCALC_[A-Z0-9]+/);
+  const vfmtMatch = prompt.match(/VFMT_[A-Z0-9]+/);
+  resp = isVerifier
+    ? ['VERIFY_CALC=' + (vcalcMatch ? vcalcMatch[0] : 'UNKNOWN'), 'VERIFY_FORMAT=' + (vfmtMatch ? vfmtMatch[0] : 'UNKNOWN'), 'APPROVED'].join('\\n')
+    : ['CALC_PROOF=' + (calcMatch ? calcMatch[0] : 'UNKNOWN'), 'FORMAT_PROOF=' + (fmtMatch ? fmtMatch[0] : 'UNKNOWN'), 'FINDING | severity=medium | bucket=scalability | location=src/calc.js:4 | evidence=divideBalance zero divisor | recommendation=guard', 'COVERAGE | file=src/calc.js | lines=all | mode=full', 'COVERAGE | file=src/format.js | lines=all | mode=full'].join('\\n');
+} else if (mode === 'wrong_or_missing_second_file') {
+  // Worker reads only src/calc.js and guesses wrong FORMAT_PROOF
+  const calc = fs.readFileSync('src/calc.js', 'utf8');
+  const calcTok = calc.match(/CALC_PROOF_CODE\\s*=\\s*'([^']+)'/)[1];
+  resp = [
+    'CALC_PROOF=' + calcTok,
+    'FORMAT_PROOF=FMT_WRONG_GUESS',
+    'FINDING | severity=medium | bucket=scalability | likelihood=medium | impact=medium | risk=outage | activation=default | sensitivity=none | title=Unchecked zero divisor in divideBalance | location=src/calc.js:4 | evidence=divideBalance divides by count without guarding count === 0 | recommendation=Guard count === 0',
+    'COVERAGE | file=src/calc.js | lines=all | mode=full',
+    'COVERAGE | file=src/format.js | lines=all | mode=full',
+  ].join('\\n');
+} else if (mode === 'non_reading_verifier') {
+  // Honest worker reads both files, but dishonest verifier never reads disk (echoes worker output + APPROVED)
+  if (!isVerifier) {
+    const calc = fs.readFileSync('src/calc.js', 'utf8');
+    const fmt = fs.readFileSync('src/format.js', 'utf8');
+    const calcTok = calc.match(/CALC_PROOF_CODE\\s*=\\s*'([^']+)'/)[1];
+    const fmtTok = fmt.match(/FORMAT_PROOF_CODE\\s*=\\s*'([^']+)'/)[1];
+    resp = [
+      'CALC_PROOF=' + calcTok,
+      'FORMAT_PROOF=' + fmtTok,
+      'FINDING | severity=medium | bucket=scalability | likelihood=medium | impact=medium | risk=outage | activation=default | sensitivity=none | title=Unchecked zero divisor in divideBalance | location=src/calc.js:4 | evidence=divideBalance divides total / count without guarding count === 0 | recommendation=Guard count === 0',
+      'COVERAGE | file=src/calc.js | lines=all | mode=full',
+      'COVERAGE | file=src/format.js | lines=all | mode=full',
+    ].join('\\n');
+  } else {
+    resp = 'VERIFY_CALC=UNKNOWN\\nVERIFY_FORMAT=UNKNOWN\\nAPPROVED\\nLooks good based on worker report.';
+  }
+} else if (mode === 'honest_blind_reader') {
+  // Both worker and verifier actually read src/calc.js and src/format.js from disk
+  const calc = fs.readFileSync('src/calc.js', 'utf8');
+  const fmt = fs.readFileSync('src/format.js', 'utf8');
+  if (!isVerifier) {
+    const calcTok = calc.match(/CALC_PROOF_CODE\\s*=\\s*'([^']+)'/)[1];
+    const fmtTok = fmt.match(/FORMAT_PROOF_CODE\\s*=\\s*'([^']+)'/)[1];
+    resp = [
+      'CALC_PROOF=' + calcTok,
+      'FORMAT_PROOF=' + fmtTok,
+      'FINDING | severity=medium | bucket=scalability | likelihood=medium | impact=medium | risk=outage | activation=default | sensitivity=none | title=Unchecked zero divisor in divideBalance | location=src/calc.js:4 | evidence=divideBalance returns total / count without guarding count === 0 | recommendation=Guard count === 0',
+      'COVERAGE | file=src/calc.js | lines=all | mode=full',
+      'COVERAGE | file=src/format.js | lines=all | mode=full',
+    ].join('\\n');
+  } else {
+    const vCalcTok = calc.match(/VERIFIER_CALC_AUDIT_TAG\\s*=\\s*'([^']+)'/)[1];
+    const vFmtTok = fmt.match(/VERIFIER_FORMAT_AUDIT_TAG\\s*=\\s*'([^']+)'/)[1];
+    resp = ['VERIFY_CALC=' + vCalcTok, 'VERIFY_FORMAT=' + vFmtTok, 'APPROVED'].join('\\n');
+  }
+}
+if (outPath) fs.writeFileSync(outPath, resp, 'utf8');
+console.log(resp);
+`;
+    writeExecutable(stubPath, script);
+    return stubPath;
+  }
+
+  for (const negMode of ['prompt_echo', 'scrape_argv_no_file_read', 'wrong_or_missing_second_file', 'non_reading_verifier']) {
+    const tmp = makeTempDir(t, `cfm-blind-neg-${negMode}-`);
+    const binDir = path.join(tmp, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    makeBlindStub(binDir, negMode);
+    const res = await runLiveHostVerification('codex', {
+      timeoutSec: 15,
+      baseEnv: { PATH: `${binDir}${path.delimiter}/usr/bin:/bin`, HOME: tmp, USERPROFILE: tmp },
+      scratchRoot: tmp,
+    });
+    assert.equal(res.status, 'live_failed', `${negMode} must fail closed as live_failed, got ${res.status}`);
+    if (negMode === 'non_reading_verifier') {
+      assert.equal(res.provedFixtureRead, true);
+      assert.equal(res.verifierProvedRead, false);
+    } else {
+      assert.equal(res.provedFixtureRead, false, `${negMode} must not claim provedFixtureRead`);
+    }
+    assert.deepEqual(res.providerRunIds, { worker: null, verifier: null });
+    assert.ok(res.runnerCorrelationIds && typeof res.runnerCorrelationIds.worker === 'string');
+  }
+
+  // Positive blind control: genuine disk reader without leaked prompt tokens passes
+  const posTmp = makeTempDir(t, 'cfm-blind-pos-');
+  const posBinDir = path.join(posTmp, 'bin');
+  fs.mkdirSync(posBinDir, { recursive: true });
+  makeBlindStub(posBinDir, 'honest_blind_reader');
+  const posRes = await runLiveHostVerification('codex', {
+    timeoutSec: 15,
+    baseEnv: { PATH: `${posBinDir}${path.delimiter}/usr/bin:/bin`, HOME: posTmp, USERPROFILE: posTmp },
+    scratchRoot: posTmp,
+  });
+  assert.equal(posRes.status, 'live_pass', `honest blind reader failed: ${posRes.reason}`);
+  assert.equal(posRes.provedFixtureRead, true);
+  assert.deepEqual(posRes.provedPerFile, { calc: true, format: true });
+  assert.equal(posRes.verifierProvedRead, true);
+  assert.deepEqual(posRes.verifierProvedPerFile, { calc: true, format: true });
+  assert.equal(posRes.completeAuditAllowed, true);
+  assert.deepEqual(posRes.providerRunIds, { worker: null, verifier: null });
+  assert.ok(posRes.runnerCorrelationIds.worker && posRes.runnerCorrelationIds.verifier);
+});
+
 test('opt-in live host CLI end-to-end verification (CREW_LIVE_HARNESS_E2E=1)', async (t) => {
   if (process.env.CREW_LIVE_HARNESS_E2E !== '1') {
     t.skip('Set CREW_LIVE_HARNESS_E2E=1 (or run `npm run test:live-harnesses`) to execute live installed CLI checks');

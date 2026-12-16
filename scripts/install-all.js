@@ -561,8 +561,10 @@ function copyHarnessBundle(srcDir, destDir, harnessId, stopDir = null) {
     for (const item of bundleItemsForHarness(harnessId)) {
       const srcPath = path.join(srcDir, item);
       if (!lstatExists(srcPath)) continue;
+      assertNoAncestorSymlinks(srcPath, `${harnessId} bundle source ${item}`, srcDir);
       assertNoSymlinksInTree(srcPath, `${harnessId} bundle source ${item}`);
       const stageItemPath = path.join(stageDir, item);
+      fs.mkdirSync(path.dirname(stageItemPath), { recursive: true });
       fs.cpSync(srcPath, stageItemPath, {
         recursive: true,
         force: false,

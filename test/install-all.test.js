@@ -1340,3 +1340,43 @@ test('detectIsolatedHomeWarning flags /.crew-homes/ profiles safely and CLI hand
   assert.equal(normHumanRes.status, 0);
   assert.equal(normHumanRes.stderr, '');
 });
+
+test('isolated Codex plugin install bundles scripts/install-tools.js so cached SKILL.md tool checks execute cleanly', (t) => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-flashmob-codex-tools-'));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+  const home = path.join(tmpRoot, 'home');
+  const codexHome = path.join(home, '.codex');
+  const cfgDir = path.join(tmpRoot, 'crew-cfg');
+  fs.mkdirSync(codexHome, { recursive: true });
+  fs.mkdirSync(cfgDir, { recursive: true });
+
+  const env = {
+    HOME: home,
+    USERPROFILE: home,
+    CODEX_HOME: codexHome,
+    CREW_CONFIG_DIR: cfgDir,
+    PATH: '/usr/bin:/bin',
+  };
+  const installRes = spawnSync(
+    process.execPath,
+    [INSTALL_SCRIPT, '--harness', 'codex', '--no-pull', '--no-bin-link', '--json'],
+    { env, encoding: 'utf8', timeout: 20000 }
+  );
+  assert.equal(installRes.status, 0, `Codex install failed: ${installRes.stderr}`);
+
+  const version = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8')).version;
+  const cachedPluginDir = path.join(codexHome, 'plugins', 'cache', 'crew-flashmob', 'crew-flashmob', version);
+  const cachedInstallTools = path.join(cachedPluginDir, 'scripts', 'install-tools.js');
+  assert.equal(fs.existsSync(cachedInstallTools), true, `Expected ${cachedInstallTools} in cached Codex plugin`);
+
+  const checkRes = spawnSync(process.execPath, [cachedInstallTools, '--check', '--json'], {
+    cwd: cachedPluginDir,
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(checkRes.status, 0, `Cached install-tools.js --check failed: ${checkRes.stderr}`);
+  const parsed = JSON.parse(checkRes.stdout);
+  assert.equal(parsed.checkOnly, true);
+  assert.ok(Array.isArray(parsed.results) && parsed.results.length >= 4);
+});

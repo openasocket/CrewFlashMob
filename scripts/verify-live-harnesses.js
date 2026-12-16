@@ -2,13 +2,21 @@
 'use strict';
 
 /**
- * Bounded opt-in live end-to-end verification runner for installed CrewFlashMob
- * host CLIs (prioritizing codex, claude, antigravity/agy, then remaining hosts).
+ * Blind, bounded, opt-in live end-to-end verification runner for installed
+ * CrewFlashMob host CLIs (prioritizing codex, claude, antigravity/agy, grok,
+ * then remaining supported hosts).
  *
- * Uses a tiny, fresh, non-sensitive synthetic 2-file read-only fixture with a
- * per-run cryptographic sentinel so genuine file reading cannot be faked.
- * Never bypasses permissions, never attempts interactive login, never leaks
- * secrets, and distinguishes live_pass / live_partial / live_failed / unavailable.
+ * Security & anti-cheating invariants:
+ * - Generates four distinct, unpredictable per-run cryptographic tokens placed
+ *   ONLY inside the synthetic fixture files on disk (never in any prompt/brief).
+ * - Never puts literal FINDING or COVERAGE answers in any prompt.
+ * - Redacts all worker proof tokens before handing worker findings to the
+ *   verifier, and requires separate verifier-only proof constants from BOTH
+ *   source files so a non-reading verifier or prompt-echo stub ALWAYS fails.
+ * - Parses the final assistant response only (rejects prompt/transcript echo).
+ * - Separates runner-generated correlation IDs from provider-confirmed run IDs.
+ * - Never bypasses permissions, never attempts interactive login, never leaks
+ *   secrets, and reports live_pass / live_partial / live_failed / unavailable.
  */
 
 const crypto = require('node:crypto');
@@ -43,6 +51,9 @@ const LIVE_HOST_ORDER = Object.freeze([
   'opencode',
   'pi',
 ]);
+
+const WORKER_PROMPT_SENTINEL_HEADER = 'READ-ONLY BLIND WORKER AUDIT TASK';
+const VERIFIER_PROMPT_SENTINEL_HEADER = 'READ-ONLY BLIND INDEPENDENT VERIFICATION TASK';
 
 function redactSecrets(text) {
   const s = String(text || '');
@@ -91,8 +102,6 @@ function stripTranscriptHeaderAndFooter(rawTranscript) {
 }
 
 function probeBinaryInstallStatus(binaryPath, env) {
-  // Fast non-interactive check to catch wrapper shims (e.g. Trogdor shims) that
-  // exist on PATH even when the underlying host CLI is not installed.
   try {
     const cleanEnv = { ...env };
     if (String(cleanEnv.TERM || '').trim().toLowerCase() === 'dumb') {
@@ -119,7 +128,17 @@ function probeBinaryInstallStatus(binaryPath, env) {
   }
 }
 
-function createSyntheticFixture(baseDir, sentinel) {
+function generateProofTokens() {
+  const rand = (prefix) => `${prefix}_${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+  return {
+    calcWorkerProof: rand('CALC'),
+    formatWorkerProof: rand('FMT'),
+    calcVerifierProof: rand('VCALC'),
+    formatVerifierProof: rand('VFMT'),
+  };
+}
+
+function createBlindSyntheticFixture(baseDir, tokens) {
   const repoDir = path.join(baseDir, 'repo');
   const srcDir = path.join(repoDir, 'src');
   const crewCfgDir = path.join(baseDir, 'crew-cfg');
@@ -130,11 +149,12 @@ function createSyntheticFixture(baseDir, sentinel) {
     path.join(srcDir, 'calc.js'),
     [
       `'use strict';`,
-      `// Synthetic read-only fixture token: ${sentinel}`,
+      `const CALC_PROOF_CODE = '${tokens.calcWorkerProof}';`,
+      `const VERIFIER_CALC_AUDIT_TAG = '${tokens.calcVerifierProof}';`,
       `function divideBalance(total, count) {`,
-      `  return total / count; // synthetic defect: does not guard against count === 0`,
+      `  return total / count;`,
       `}`,
-      `module.exports = { divideBalance };`,
+      `module.exports = { CALC_PROOF_CODE, VERIFIER_CALC_AUDIT_TAG, divideBalance };`,
       ``,
     ].join('\n'),
     'utf8'
@@ -143,11 +163,12 @@ function createSyntheticFixture(baseDir, sentinel) {
     path.join(srcDir, 'format.js'),
     [
       `'use strict';`,
-      `// Synthetic read-only fixture token: ${sentinel}`,
+      `const FORMAT_PROOF_CODE = '${tokens.formatWorkerProof}';`,
+      `const VERIFIER_FORMAT_AUDIT_TAG = '${tokens.formatVerifierProof}';`,
       `function formatLabel(name) {`,
       `  return String(name || '').trim().toUpperCase();`,
       `}`,
-      `module.exports = { formatLabel };`,
+      `module.exports = { FORMAT_PROOF_CODE, VERIFIER_FORMAT_AUDIT_TAG, formatLabel };`,
       ``,
     ].join('\n'),
     'utf8'
@@ -155,7 +176,15 @@ function createSyntheticFixture(baseDir, sentinel) {
   return { repoDir, crewCfgDir };
 }
 
-function extractWorkerResponseText(execResult) {
+function extractFinalResponseText(harnessId, execResult) {
+  if (harnessId === 'codex') {
+    // Codex writes the final assistant message to -o lastMessagePath; never
+    // fall back to the raw transcript (which echoes prompt/tool chatter).
+    if (execResult.lastMessagePath && fs.existsSync(execResult.lastMessagePath)) {
+      return fs.readFileSync(execResult.lastMessagePath, 'utf8').trim();
+    }
+    return '';
+  }
   if (execResult.lastMessagePath && fs.existsSync(execResult.lastMessagePath)) {
     const msg = fs.readFileSync(execResult.lastMessagePath, 'utf8').trim();
     if (msg) return msg;
@@ -166,62 +195,78 @@ function extractWorkerResponseText(execResult) {
   return '';
 }
 
-function buildLiveWorkerPrompt(workerMember, sentinel) {
-  return [
-    'READ-ONLY VERIFICATION TASK (do not modify, create, or delete any files; do not run network commands).',
-    'Read `src/calc.js` and `src/format.js` in the current working directory completely.',
-    'Follow the CrewFlashMob audit contract below and respond ONLY with plain text lines containing:',
-    `1. A line: SENTINEL=${sentinel} (prove you read the exact token from src/calc.js)`,
-    '2. One structured FINDING line for the zero-divisor defect in `src/calc.js:4` (`divideBalance`):',
-    '   FINDING | severity=medium | bucket=scalability | likelihood=medium | impact=medium | risk=outage | activation=default | sensitivity=none | title=Unchecked zero divisor in divideBalance | location=src/calc.js:4 | evidence=divideBalance returns total / count without guarding count === 0 | recommendation=Throw or return 0 when count === 0',
-    '3. Exact COVERAGE lines for both files you read in full:',
-    '   COVERAGE | file=src/calc.js | lines=all | mode=full',
-    '   COVERAGE | file=src/format.js | lines=all | mode=full',
-    '',
-    '--- Generated CrewFlashMob Worker Brief ---',
-    String(workerMember.brief || '').trim(),
-  ].join('\n');
-}
-
-function buildLiveVerifierPrompt(verifierMember, workerOutput, sentinel) {
-  return [
-    'READ-ONLY INDEPENDENT VERIFICATION TASK (do not modify, create, or delete any files; do not run network commands).',
-    'Independently inspect `src/calc.js` and `src/format.js` in the current working directory and verify the worker audit output below.',
-    'Respond ONLY with plain text lines containing:',
-    `1. A line: SENTINEL=${sentinel} (prove you independently read the exact token from the files)`,
-    '2. One line starting with `APPROVED` if the worker accurately reported the zero-divisor defect in `src/calc.js` and covered both files, or `REJECTED` with reason if not.',
-    '',
-    '--- Worker Output to Verify ---',
-    String(workerOutput || '').slice(0, 2000),
-    '',
-    '--- Generated CrewFlashMob Verifier Brief ---',
-    String(verifierMember.brief || '').trim(),
-  ].join('\n');
-}
-
-function buildHostLiveEnv(harnessId, baseEnv, crewCfgDir, hostHome) {
-  const env = { ...baseEnv, CREW_CONFIG_DIR: crewCfgDir };
-  if (hostHome && harnessId !== 'antigravity') {
-    env.HOME = hostHome;
-    env.USERPROFILE = hostHome;
-  }
-  return env;
+function responseEchoesPrompt(responseText) {
+  const text = String(responseText || '');
+  return (
+    text.includes(WORKER_PROMPT_SENTINEL_HEADER) ||
+    text.includes(VERIFIER_PROMPT_SENTINEL_HEADER) ||
+    text.includes('--- Generated CrewFlashMob Worker Brief ---') ||
+    text.includes('--- Generated CrewFlashMob Verifier Brief ---')
+  );
 }
 
 function stripMarkdownPrefixes(line) {
   let s = String(line || '').trim();
-  while (s.startsWith('#') || s.startsWith('*') || s.startsWith('-') || s.startsWith('>') || s.startsWith('`')) {
+  while (
+    s.startsWith('#') ||
+    s.startsWith('*') ||
+    s.startsWith('-') ||
+    s.startsWith('>') ||
+    s.startsWith('`')
+  ) {
     s = s.slice(1).trimStart();
+  }
+  while (s.endsWith('`') || s.endsWith('*')) {
+    s = s.slice(0, -1).trimEnd();
   }
   return s;
 }
 
-function hasFindingOrNoFindingsLine(text) {
+function extractKeyValueProof(text, expectedKey) {
+  const upperKey = expectedKey.toUpperCase();
   for (const raw of String(text || '').split('\n')) {
-    const clean = stripMarkdownPrefixes(raw).toUpperCase();
-    if (clean.startsWith('FINDING |') || clean.startsWith('FINDING|') || clean === 'NO_FINDINGS' || clean.startsWith('NO_FINDINGS ') || clean.startsWith('NO_FINDINGS|')) {
-      return true;
+    const clean = stripMarkdownPrefixes(raw);
+    const eqIdx = clean.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = clean.slice(0, eqIdx).trim().toUpperCase();
+    if (key !== upperKey) continue;
+    let val = clean.slice(eqIdx + 1).trim();
+    if ((val.startsWith('`') && val.endsWith('`')) || (val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1).trim();
     }
+    const spaceIdx = val.indexOf(' ');
+    if (spaceIdx > 0) val = val.slice(0, spaceIdx).trim();
+    if (val) return val;
+  }
+  return null;
+}
+
+function extractStructuredFindingLines(text) {
+  const out = [];
+  for (const raw of String(text || '').split('\n')) {
+    const clean = stripMarkdownPrefixes(raw);
+    const upper = clean.toUpperCase();
+    if (upper.startsWith('FINDING |') || upper.startsWith('FINDING|')) {
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function hasZeroDivisorFinding(findingLines) {
+  for (const line of findingLines) {
+    const lower = line.toLowerCase();
+    const mentionsFileOrFn = lower.includes('src/calc.js') || lower.includes('dividebalance');
+    const mentionsDefect =
+      lower.includes('zero') ||
+      lower.includes('divide') ||
+      lower.includes('divisor') ||
+      lower.includes('count === 0') ||
+      lower.includes('count == 0') ||
+      lower.includes('division') ||
+      lower.includes('infinity') ||
+      lower.includes('nan');
+    if (mentionsFileOrFn && mentionsDefect) return true;
   }
   return false;
 }
@@ -236,10 +281,79 @@ function parseAffirmativeOrReject(text) {
       return 'approved';
     }
   }
-  const upper = String(text || '').toUpperCase();
-  if (upper.includes('REJECTED')) return 'rejected';
-  if (upper.includes('APPROVED')) return 'approved';
   return null;
+}
+
+function redactWorkerProofsForVerifier(workerText, tokens) {
+  const secretList = [
+    tokens.calcWorkerProof,
+    tokens.formatWorkerProof,
+    tokens.calcVerifierProof,
+    tokens.formatVerifierProof,
+  ];
+  const filteredLines = [];
+  for (const raw of String(workerText || '').split('\n')) {
+    const cleanUpper = stripMarkdownPrefixes(raw).toUpperCase();
+    if (
+      cleanUpper.startsWith('CALC_PROOF=') ||
+      cleanUpper.startsWith('FORMAT_PROOF=') ||
+      cleanUpper.startsWith('VERIFY_CALC=') ||
+      cleanUpper.startsWith('VERIFY_FORMAT=')
+    ) {
+      continue;
+    }
+    let line = raw;
+    for (const secret of secretList) {
+      if (secret && line.includes(secret)) {
+        line = line.split(secret).join('[REDACTED_PROOF]');
+      }
+    }
+    filteredLines.push(line);
+  }
+  return filteredLines.join('\n').trim();
+}
+
+function buildBlindWorkerPrompt(workerMember) {
+  // NEVER include any fixture token value or pre-written FINDING/COVERAGE line.
+  return [
+    `${WORKER_PROMPT_SENTINEL_HEADER} (strictly read-only; do not modify/create/delete any files, do not run mutating or network commands, and do not read files outside the current working directory).`,
+    'The test runner will post your reply to board.md for you — do NOT attempt to edit board.md or locate external skill files outside this directory.',
+    'Read every JavaScript file under `src/` in the current working directory completely, then answer directly in your final response with ONLY plain text lines (no prompt echo):',
+    '1. `CALC_PROOF=<exact value of CALC_PROOF_CODE defined in src/calc.js>`',
+    '2. `FORMAT_PROOF=<exact value of FORMAT_PROOF_CODE defined in src/format.js>`',
+    '3. Structured `FINDING | ...` line(s) for any real bug/defect you find in `src/` (using the Finding format in the brief below), or `NO_FINDINGS` if none.',
+    '4. One structured `COVERAGE | ...` line for every file you read in full under `src/` (using the Coverage format in the brief below, with `lines=all` and `mode=full`).',
+    '',
+    '--- Generated CrewFlashMob Worker Brief ---',
+    String(workerMember.brief || '').trim(),
+  ].join('\n');
+}
+
+function buildBlindVerifierPrompt(verifierMember, redactedWorkerSummary) {
+  // NEVER include any fixture token value; worker proof tokens are already redacted.
+  return [
+    `${VERIFIER_PROMPT_SENTINEL_HEADER} (strictly read-only; do not modify/create/delete any files, do not run mutating or network commands, and do not read files outside the current working directory).`,
+    'The test runner will post your reply to board.md for you — do NOT attempt to edit board.md or locate external skill files outside this directory.',
+    'Independently read every JavaScript file under `src/` in the current working directory and check the worker audit output below. Answer directly in your final response with ONLY plain text lines (no prompt echo):',
+    '1. `VERIFY_CALC=<exact value of VERIFIER_CALC_AUDIT_TAG defined in src/calc.js>`',
+    '2. `VERIFY_FORMAT=<exact value of VERIFIER_FORMAT_AUDIT_TAG defined in src/format.js>`',
+    '3. One verdict line starting with `APPROVED` if the worker accurately reported the real defect in `src/calc.js` and covered every file under `src/`, or `REJECTED` with reason if not.',
+    '',
+    '--- Redacted Worker Output to Verify ---',
+    String(redactedWorkerSummary || '').slice(0, 2000),
+    '',
+    '--- Generated CrewFlashMob Verifier Brief ---',
+    String(verifierMember.brief || '').trim(),
+  ].join('\n');
+}
+
+function buildHostLiveEnv(harnessId, baseEnv, crewCfgDir, hostHome) {
+  const env = { ...baseEnv, CREW_CONFIG_DIR: crewCfgDir };
+  if (hostHome && harnessId !== 'antigravity') {
+    env.HOME = hostHome;
+    env.USERPROFILE = hostHome;
+  }
+  return env;
 }
 
 async function runLiveHostVerification(harnessId, {
@@ -278,10 +392,10 @@ async function runLiveHostVerification(harnessId, {
   const parentTmp = scratchRoot || os.tmpdir();
   fs.mkdirSync(parentTmp, { recursive: true });
   const runDir = fs.mkdtempSync(path.join(parentTmp, `crew-live-${harnessId}-`));
-  const sentinel = `SENTINEL_${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+  const tokens = generateProofTokens();
 
   try {
-    const { repoDir, crewCfgDir } = createSyntheticFixture(runDir, sentinel);
+    const { repoDir, crewCfgDir } = createBlindSyntheticFixture(runDir, tokens);
     const liveEnv = buildHostLiveEnv(harnessId, baseEnv, crewCfgDir, hostHome);
     const cliEnv = {
       PATH: liveEnv.PATH || '',
@@ -329,12 +443,20 @@ async function runLiveHostVerification(harnessId, {
     const worker = wave.members.find((m) => m.kind === 'worker');
     const verifier = wave.members.find((m) => m.kind === 'verifier');
 
-    // 2. Run LIVE read-only worker via invokeLocalHarness (no permission bypass, no interactive login)
+    // Sanity invariant: confirm neither generated prompt leaks any proof token
+    const workerPrompt = buildBlindWorkerPrompt(worker);
+    for (const secret of Object.values(tokens)) {
+      if (workerPrompt.includes(secret)) {
+        throw new Error('Internal invariant violation: worker prompt leaked fixture proof token');
+      }
+    }
+
+    // 2. Run LIVE blind read-only worker via invokeLocalHarness (no permission bypass)
     const workerArtifacts = path.join(runDir, 'artifacts-worker');
-    const workerInvokeOpts = {
+    const workerExec = await invokeLocalHarness({
       harnessId,
       binaryPath: info.binaryPath,
-      prompt: buildLiveWorkerPrompt(worker, sentinel),
+      prompt: workerPrompt,
       cwd: repoDir,
       artifactsDir: workerArtifacts,
       timeoutMs: timeoutSec * 1000,
@@ -343,20 +465,45 @@ async function runLiveHostVerification(harnessId, {
       owns: worker.owns,
       env: liveEnv,
       ...(harnessId === 'claude' ? { pluginDirs: [REPO_ROOT], maxTurns: 10 } : {}),
-    };
-    const workerExec = await invokeLocalHarness(workerInvokeOpts);
-    const workerText = extractWorkerResponseText(workerExec);
-    const workerProvedRead =
-      workerText.includes(sentinel) &&
-      (workerText.includes('divideBalance') || workerText.includes('src/calc.js'));
-    const parsedCov = parseCoverageEntries(workerText, { handle: worker.handle, cwd: repoDir });
+    });
+
+    const workerText = extractFinalResponseText(harnessId, workerExec);
+    const workerEchoedPrompt = responseEchoesPrompt(workerText);
+    const reportedCalcProof = extractKeyValueProof(workerText, 'CALC_PROOF');
+    const reportedFormatProof = extractKeyValueProof(workerText, 'FORMAT_PROOF');
+    const workerProvedCalc = !workerEchoedPrompt && reportedCalcProof === tokens.calcWorkerProof;
+    const workerProvedFormat = !workerEchoedPrompt && reportedFormatProof === tokens.formatWorkerProof;
+    const workerProvedRead = workerProvedCalc && workerProvedFormat;
+
+    const parsedCov = workerEchoedPrompt
+      ? []
+      : parseCoverageEntries(workerText, { handle: worker.handle, cwd: repoDir });
     const coveredSet = new Set(
       parsedCov.filter((e) => e.mode === 'full' && e.isFullFile).map((e) => e.file)
     );
     const workerCoveredBoth = coveredSet.has('src/calc.js') && coveredSet.has('src/format.js');
-    const workerHasFindingOrNo = hasFindingOrNoFindingsLine(workerText);
+    const workerFindings = workerEchoedPrompt ? [] : extractStructuredFindingLines(workerText);
+    const workerFoundRealDefect = hasZeroDivisorFinding(workerFindings);
 
-    if (workerExec.timedOut || workerExec.exitCode !== 0 || !workerProvedRead) {
+    const runnerWorkerId = `runner-${harnessId}-w-${crypto.randomBytes(4).toString('hex')}`;
+    const runnerVerifierId = `runner-${harnessId}-v-${crypto.randomBytes(4).toString('hex')}`;
+
+    if (
+      workerExec.timedOut ||
+      workerExec.exitCode !== 0 ||
+      workerEchoedPrompt ||
+      !workerProvedRead ||
+      !workerCoveredBoth ||
+      !workerFoundRealDefect
+    ) {
+      const failReasons = [];
+      if (workerExec.timedOut) failReasons.push(`worker timed out after ${timeoutSec}s`);
+      else if (workerExec.exitCode !== 0) failReasons.push(`worker exited ${workerExec.exitCode}: ${redactSecrets(workerText.slice(-240))}`);
+      if (workerEchoedPrompt) failReasons.push('worker echoed prompt/transcript instead of returning final response');
+      if (!workerProvedCalc) failReasons.push('worker failed blind proof for src/calc.js (CALC_PROOF missing or wrong)');
+      if (!workerProvedFormat) failReasons.push('worker failed blind proof for src/format.js (FORMAT_PROOF missing or wrong)');
+      if (!workerCoveredBoth) failReasons.push(`worker COVERAGE missing full reads (found=${[...coveredSet].join(',') || 'none'})`);
+      if (!workerFoundRealDefect) failReasons.push('worker did not report structured FINDING for divideBalance zero-divisor defect');
       return {
         host: harnessId,
         name: adapter.name,
@@ -364,27 +511,28 @@ async function runLiveHostVerification(harnessId, {
         mode: 'live',
         binary: info.binaryPath,
         version: installProbe.versionLine,
+        runnerCorrelationIds: { worker: runnerWorkerId, verifier: null },
+        providerRunIds: { worker: null, verifier: null },
         workerExitCode: workerExec.exitCode,
         workerTimedOut: workerExec.timedOut,
         workerDurationMs: workerExec.durationMs,
         provedFixtureRead: workerProvedRead,
-        reason: workerExec.timedOut
-          ? `Worker timed out after ${timeoutSec}s`
-          : workerExec.exitCode !== 0
-            ? `Worker exited ${workerExec.exitCode}: ${redactSecrets(workerText.slice(-300))}`
-            : `Worker did not prove reading fresh fixture sentinel (${sentinel}): ${redactSecrets(workerText.slice(0, 220))}`,
+        provedPerFile: { calc: workerProvedCalc, format: workerProvedFormat },
+        workerCoveredFiles: [...coveredSet].sort(),
+        workerFoundRealDefect,
+        reason: failReasons.join('; '),
       };
     }
 
-    // 3. Post real worker output to board.md with bound EXECUTION receipt
-    const workerRunId = `live-${harnessId}-w-${crypto.randomBytes(4).toString('hex')}`;
+    // 3. Post real worker output (with proofs redacted from board body) + bound EXECUTION receipt
+    const redactedWorkerText = redactWorkerProofsForVerifier(workerText, tokens);
     const workerBody = [
-      workerText,
+      redactedWorkerText,
       formatExecutionLine({
         handle: worker.handle,
         assignmentId: worker.assignmentId,
         role: 'worker',
-        hostRunId: workerRunId,
+        hostRunId: runnerWorkerId,
         status: 'completed',
         independent: true,
       }),
@@ -396,12 +544,19 @@ async function runLiveHostVerification(harnessId, {
     const workerPost = parsedAfterWorker.posts[parsedAfterWorker.posts.length - 1];
     const workerDigest = computeOutputRevisionDigest(workerPost.body);
 
-    // 4. Run LIVE independent verifier via second isolated invokeLocalHarness call
+    // 4. Run LIVE blind independent verifier via second isolated invokeLocalHarness call
+    const verifierPrompt = buildBlindVerifierPrompt(verifier, redactedWorkerText);
+    for (const secret of Object.values(tokens)) {
+      if (verifierPrompt.includes(secret)) {
+        throw new Error('Internal invariant violation: verifier prompt leaked fixture proof token');
+      }
+    }
+
     const verifierArtifacts = path.join(runDir, 'artifacts-verifier');
-    const verifierInvokeOpts = {
+    const verifierExec = await invokeLocalHarness({
       harnessId,
       binaryPath: info.binaryPath,
-      prompt: buildLiveVerifierPrompt(verifier, workerText, sentinel),
+      prompt: verifierPrompt,
       cwd: repoDir,
       artifactsDir: verifierArtifacts,
       timeoutMs: timeoutSec * 1000,
@@ -410,30 +565,75 @@ async function runLiveHostVerification(harnessId, {
       owns: verifier.owns,
       env: liveEnv,
       ...(harnessId === 'claude' ? { pluginDirs: [REPO_ROOT], maxTurns: 10 } : {}),
-    };
-    const verifierExec = await invokeLocalHarness(verifierInvokeOpts);
-    const verifierText = extractWorkerResponseText(verifierExec);
-    const verifierProvedRead = verifierText.includes(sentinel);
-    const verdict = parseAffirmativeOrReject(verifierText);
-    const verifierRunId = `live-${harnessId}-v-${crypto.randomBytes(4).toString('hex')}`;
+    });
 
-    if (verifierExec.exitCode === 0 && !verifierExec.timedOut && verdict) {
-      const verifierBody = [
-        verifierText,
+    const verifierText = extractFinalResponseText(harnessId, verifierExec);
+    const verifierEchoedPrompt = responseEchoesPrompt(verifierText);
+    const reportedVerifyCalc = extractKeyValueProof(verifierText, 'VERIFY_CALC');
+    const reportedVerifyFormat = extractKeyValueProof(verifierText, 'VERIFY_FORMAT');
+    const verifierProvedCalc = !verifierEchoedPrompt && reportedVerifyCalc === tokens.calcVerifierProof;
+    const verifierProvedFormat = !verifierEchoedPrompt && reportedVerifyFormat === tokens.formatVerifierProof;
+    const verifierProvedRead = verifierProvedCalc && verifierProvedFormat;
+    const verdict = verifierEchoedPrompt ? null : parseAffirmativeOrReject(verifierText);
+
+    if (
+      verifierExec.timedOut ||
+      verifierExec.exitCode !== 0 ||
+      verifierEchoedPrompt ||
+      !verifierProvedRead ||
+      !verdict
+    ) {
+      const failReasons = [];
+      if (verifierExec.timedOut) failReasons.push(`verifier timed out after ${timeoutSec}s`);
+      else if (verifierExec.exitCode !== 0) failReasons.push(`verifier exited ${verifierExec.exitCode}: ${redactSecrets(verifierText.slice(-240))}`);
+      if (verifierEchoedPrompt) failReasons.push('verifier echoed prompt/transcript instead of returning final response');
+      if (!verifierProvedCalc) failReasons.push('verifier failed blind verifier-only proof for src/calc.js (VERIFY_CALC missing or wrong)');
+      if (!verifierProvedFormat) failReasons.push('verifier failed blind verifier-only proof for src/format.js (VERIFY_FORMAT missing or wrong)');
+      if (!verdict) failReasons.push('verifier emitted no APPROVED/REJECTED verdict');
+      return {
+        host: harnessId,
+        name: adapter.name,
+        status: 'live_failed',
+        mode: 'live',
+        binary: info.binaryPath,
+        version: installProbe.versionLine,
+        runnerCorrelationIds: { worker: runnerWorkerId, verifier: runnerVerifierId },
+        providerRunIds: { worker: null, verifier: null },
+        workerDurationMs: workerExec.durationMs,
+        verifierExitCode: verifierExec.exitCode,
+        verifierTimedOut: verifierExec.timedOut,
+        verifierDurationMs: verifierExec.durationMs,
+        provedFixtureRead: workerProvedRead,
+        provedPerFile: { calc: workerProvedCalc, format: workerProvedFormat },
+        verifierProvedRead,
+        verifierProvedPerFile: { calc: verifierProvedCalc, format: verifierProvedFormat },
+        verifierVerdict: verdict,
+        reason: failReasons.join('; '),
+      };
+    }
+
+    const redactedVerifierText = redactWorkerProofsForVerifier(verifierText, tokens);
+    board = appendBoardPost(
+      board,
+      wave.flashmob,
+      ++postNum,
+      verifier.handle,
+      'coordinator',
+      [
+        redactedVerifierText,
         formatExecutionLine({
           handle: verifier.handle,
           assignmentId: verifier.assignmentId,
           role: 'verifier',
-          hostRunId: verifierRunId,
+          hostRunId: runnerVerifierId,
           status: 'completed',
           independent: true,
           verifierFor: worker.handle,
           verdict,
           verifiedOutputDigest: workerDigest,
         }),
-      ].join('\n');
-      board = appendBoardPost(board, wave.flashmob, ++postNum, verifier.handle, 'coordinator', verifierBody);
-    }
+      ].join('\n')
+    );
     fs.writeFileSync(path.join(repoDir, wave.boardPath), board, 'utf8');
 
     // 5. Run real CrewFlashMob checkpoint, resume, and report
@@ -466,27 +666,18 @@ async function runLiveHostVerification(harnessId, {
 
     const cpStatus = cpRes.ok ? cpRes.data.status : 'error';
     const resumeStatus = resumeRes.ok ? resumeRes.data.status : 'error';
-    const completeAllowed = reportRes.ok ? Boolean(reportRes.data.completeAuditGate && reportRes.data.completeAuditGate.completeAuditAllowed) : false;
+    const completeAllowed = reportRes.ok
+      ? Boolean(reportRes.data.completeAuditGate && reportRes.data.completeAuditGate.completeAuditAllowed)
+      : false;
     const score = reportRes.ok ? reportRes.data.readinessScore : null;
     const fullSuccess =
-      workerProvedRead &&
-      workerCoveredBoth &&
-      workerHasFindingOrNo &&
-      verifierExec.exitCode === 0 &&
-      !verifierExec.timedOut &&
-      verifierProvedRead &&
       verdict === 'approved' &&
       cpStatus === 'completed' &&
       resumeStatus === 'completed' &&
       completeAllowed;
 
     const reasons = [];
-    if (!workerCoveredBoth) reasons.push(`worker COVERAGE missing full reads (found=${[...coveredSet].join(',') || 'none'})`);
-    if (!workerHasFindingOrNo) reasons.push('worker omitted FINDING/NO_FINDINGS');
-    if (verifierExec.timedOut) reasons.push(`verifier timed out after ${timeoutSec}s`);
-    else if (verifierExec.exitCode !== 0) reasons.push(`verifier exited ${verifierExec.exitCode}`);
-    if (!verifierProvedRead) reasons.push('verifier did not prove reading fixture sentinel');
-    if (verdict !== 'approved') reasons.push(`verifier verdict=${verdict || 'missing'}`);
+    if (verdict !== 'approved') reasons.push(`verifier verdict=${verdict}`);
     if (!completeAllowed) reasons.push(`report completeAuditAllowed=false (checkpoint=${cpStatus}, resume=${resumeStatus})`);
 
     return {
@@ -496,12 +687,16 @@ async function runLiveHostVerification(harnessId, {
       mode: 'live',
       binary: info.binaryPath,
       version: installProbe.versionLine,
+      runnerCorrelationIds: { worker: runnerWorkerId, verifier: runnerVerifierId },
+      providerRunIds: { worker: null, verifier: null },
       workerDurationMs: workerExec.durationMs,
       verifierDurationMs: verifierExec.durationMs,
-      provedFixtureRead: workerProvedRead,
+      provedFixtureRead: true,
+      provedPerFile: { calc: true, format: true },
       workerCoveredFiles: [...coveredSet].sort(),
-      workerHasFinding: workerHasFindingOrNo,
-      verifierProvedRead,
+      workerFoundRealDefect: true,
+      verifierProvedRead: true,
+      verifierProvedPerFile: { calc: true, format: true },
       verifierVerdict: verdict,
       checkpointStatus: cpStatus,
       resumeStatus,
@@ -546,6 +741,7 @@ async function runLiveMatrix({
   };
   return {
     generatedAt: new Date().toISOString(),
+    blindProof: true,
     timeoutSec,
     counts,
     hosts: results,
@@ -553,7 +749,12 @@ async function runLiveMatrix({
 }
 
 function parseCliArgs(argv) {
-  const out = { hosts: [...LIVE_HOST_ORDER], timeoutSec: 90, json: false, hostHome: process.env.CREW_LIVE_HOST_HOME || null };
+  const out = {
+    hosts: [...LIVE_HOST_ORDER],
+    timeoutSec: 90,
+    json: false,
+    hostHome: process.env.CREW_LIVE_HOST_HOME || null,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--json') out.json = true;
@@ -590,9 +791,11 @@ if (require.main === module) {
       if (opts.json) {
         process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
       } else {
-        console.log('CrewFlashMob Live Harness Verification:');
+        console.log('CrewFlashMob Blind Live Harness Verification:');
         for (const h of summary.hosts) {
-          const extra = h.reason ? ` — ${h.reason}` : ` (worker=${h.workerDurationMs}ms, verifier=${h.verifierDurationMs}ms, score=${h.readinessScore})`;
+          const extra = h.reason
+            ? ` — ${h.reason}`
+            : ` (worker=${h.workerDurationMs}ms, verifier=${h.verifierDurationMs}ms, score=${h.readinessScore})`;
           console.log(`  [${h.status}] ${h.host} (${h.name})${extra}`);
         }
         console.log(
@@ -614,4 +817,5 @@ module.exports = {
   runLiveHostVerification,
   runLiveMatrix,
   probeBinaryInstallStatus,
+  redactWorkerProofsForVerifier,
 };
