@@ -99,6 +99,20 @@ function hasControlChars(str) {
   return false;
 }
 
+const SEPARATOR_CHARS = new Set(['—', '–', '-', ':', '|', '/', '•', '·']);
+
+function isEdgeSeparator(ch) {
+  return ch.trim() === '' || SEPARATOR_CHARS.has(ch);
+}
+
+function stripEdgeSeparators(str) {
+  let start = 0;
+  let end = str.length;
+  while (start < end && isEdgeSeparator(str[start])) start += 1;
+  while (end > start && isEdgeSeparator(str[end - 1])) end -= 1;
+  return str.slice(start, end);
+}
+
 function extractHeadlineFromTitle(title, version) {
   let rest = title.trim();
   // Remove leading product label ("CrewFlashMob", "crew-flashmob", "Crew Flashmob")
@@ -110,9 +124,8 @@ function extractHeadlineFromTitle(title, version) {
   } else {
     rest = rest.replace(/\bv?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\b/g, '').trim();
   }
-  // Strip leading/trailing punctuation separators (em-dash, en-dash, hyphen, colon, pipe, slash)
-  rest = rest.replace(/^[\s—–\-:|/•·]+/, '').replace(/[\s—–\-:|/•·]+$/, '').trim();
-  return rest;
+  // Strictly O(N) strip of leading/trailing punctuation separators (ReDoS-safe)
+  return stripEdgeSeparators(rest);
 }
 
 function countMeaningfulWords(text) {
