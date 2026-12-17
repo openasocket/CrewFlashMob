@@ -245,6 +245,14 @@ function loadResourceLimits() {
   return resourceLimitsMod;
 }
 
+let promptCompilerMod = null;
+function loadPromptCompiler() {
+  if (!promptCompilerMod) {
+    promptCompilerMod = require('../lib/prompt-compiler');
+  }
+  return promptCompilerMod;
+}
+
 function formatResourceLimitsHuman(res) {
   const hw = res.hardware || {};
   const ag = res.agents || {};
@@ -1350,8 +1358,10 @@ function formatUsage() {
     '  context-pack [options]       Alias for `pack`',
     '  gate [--handle <h>] [--plan <p>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--graph-pattern <expr>] [--graph-sinks] [--jobs <n>] [--cwd <d>] [--json]',
     '                               Mechanical pre-review gate: ownership, LOC/file budget, O(N) sink scan, optional graph pattern/sinks, <=1KiB condensed test failure (<= 8 KiB)',
-    '  route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--cwd <d>] [--json]',
+    '  route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--cwd <d>] [--json]',
     '                               Deterministic <10ms $0 topology router: graph blast radius + trust boundaries + SQLite model_runs (<= 8 KiB)',
+    '  prompt-compile --persona <id> [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--board-ceremony <off|minimal|full>] [--ztcp-mode <m>] [--guidance <text>] [--out <p>] [--cwd <d>] [--json]',
+    '                               $0 deterministic persona prompt compiler across 4 weights x 4 framing styles x 3 board ceremonies (<= 8 KiB JSON)',
     '  autofix [--files <p1,p2>] [--in-blast-radius <file>] [--plan <p> --handle <h>] [--dry-run] [--check-manifests] [--enclave] [--cwd <d>] [--json]',
     '                               Slice-bounded deterministic local formatter & Crew manifest lockstep check (<= 8 KiB)',
     '  graph <status|build|refresh|claim|match|paths|batch> [--jobs <n>] [--paths-only|-0] [--cwd <d>] [--json]',
@@ -1376,8 +1386,10 @@ function formatUsage() {
     '                               Atomically export full untruncated model efficacy dataset to --out',
     '  models recommend [--model <m>] [--task-type <t>] [--apply] [--json]',
     '                               Derive evidence-backed harness tuning recommendations from passing A/B runs',
-    '  models profile <show|set|reset|list> [--model <m>] [--harness <h>] [--json]',
+    '  models profile <show|set|reset|list> [--model <m>] [--harness <h>] [--prompt-weight <w>] [--prompt-style <s>] [--json]',
     '                               Inspect or customize per-model harness tuning overrides',
+    '  models import-calibration <file> [--force] [--no-seed-runs] [--cwd <d>] [--json]',
+    '                               Validate & import crew-bench calibrate-model profile artifact (fail-closed vetoes + Day-0 benchmark seeding, <= 8 KiB)',
     '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--architecture flat|funnel|auto] [--max-shard-kb <n>] [--max-subsystem-kb <n>] [--max-turns <n>] [--write-artifacts] [--no-cache] [--no-shard] [--cwd <d>] [--json]',
     '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave; auto/funnel uses 3-Stage Graph-Guided Funnel)',
     '  audit-resume [--name <slug>] [--plan <p>] [--boards <p1,p2,...>] [--max-turns <n>] [--full-json] [--cwd <d>] [--json]',
@@ -1600,6 +1612,8 @@ function runCli(argv, io = {}) {
         '--host',
         '--model',
         '--prompt-weight',
+        '--prompt-style',
+        '--board-ceremony',
         '--topology',
         '--ztcp-mode',
         '--max-added-lines',
@@ -1643,6 +1657,8 @@ function runCli(argv, io = {}) {
     const cliHost = flags.get('--host') ?? null;
     const cliModel = flags.get('--model') ?? null;
     const cliPromptWeight = flags.get('--prompt-weight') ?? null;
+    const cliPromptStyle = flags.get('--prompt-style') ?? null;
+    const cliBoardCeremony = flags.get('--board-ceremony') ?? null;
     let cliMaxTurns = null;
     const planMaxTurnsRaw = flags.get('--max-turns');
     if (planMaxTurnsRaw !== undefined) {
@@ -1757,6 +1773,58 @@ function runCli(argv, io = {}) {
         }
       : null;
 
+    let preResolvedModelProfile = null;
+    if (cliModel !== null || cliPromptWeight !== null || cliPromptStyle !== null) {
+      const { VALID_PROMPT_WEIGHTS: MP_WEIGHTS, VALID_PROMPT_STYLES: MP_STYLES, resolveEffectiveModelProfile } = loadModelProfiles();
+      if (cliPromptWeight !== null && !MP_WEIGHTS.includes(String(cliPromptWeight).trim().toLowerCase())) {
+        throw new Error(`Invalid --prompt-weight "${cliPromptWeight}": expected one of ${MP_WEIGHTS.join(', ')}`);
+      }
+      if (cliPromptStyle !== null && !MP_STYLES.includes(String(cliPromptStyle).trim().toLowerCase())) {
+        throw new Error(`Invalid --prompt-style "${cliPromptStyle}": expected one of ${MP_STYLES.join(', ')}`);
+      }
+      const normCliPw = cliPromptWeight !== null ? String(cliPromptWeight).trim().toLowerCase() : null;
+      const normCliPs = cliPromptStyle !== null ? String(cliPromptStyle).trim().toLowerCase() : null;
+      const reqWriterCount =
+        req && Array.isArray(req.slices)
+          ? req.slices.filter((s) => s && s.writes === true).length
+          : 1;
+      preResolvedModelProfile = resolveEffectiveModelProfile({
+        env,
+        model: cliModel || '',
+        harness: req.host,
+        promptWeight: normCliPw && normCliPw !== 'auto' ? normCliPw : undefined,
+        promptStyle: normCliPs && normCliPs !== 'auto' ? normCliPs : undefined,
+        sliceCount: Math.max(1, reqWriterCount),
+      });
+    }
+
+    const resolvedProfileWeight = preResolvedModelProfile
+      ? preResolvedModelProfile.profile.promptWeight
+      : null;
+    const resolvedProfileStyle = preResolvedModelProfile
+      ? preResolvedModelProfile.profile.promptStyle
+      : null;
+    const explicitConcreteStyleRequested =
+      cliPromptStyle !== null && String(cliPromptStyle).trim().toLowerCase() !== 'auto';
+    const profileActivatesCompiler = Boolean(
+      resolvedProfileWeight === 'ultra-lean' ||
+        (resolvedProfileStyle && resolvedProfileStyle !== 'invariant-contract')
+    );
+    const shouldActivatePlanCompiler = explicitConcreteStyleRequested || profileActivatesCompiler;
+
+    const effectivePlanPromptWeight = shouldActivatePlanCompiler ? resolvedProfileWeight : null;
+    const effectivePlanPromptStyle = shouldActivatePlanCompiler ? resolvedProfileStyle : null;
+    const effectivePlanBoardCeremony =
+      cliBoardCeremony !== null
+        ? cliBoardCeremony
+        : preResolvedModelProfile && shouldActivatePlanCompiler
+          ? preResolvedModelProfile.profile.boardCeremony
+          : null;
+    const effectivePlanGuidance =
+      preResolvedModelProfile && shouldActivatePlanCompiler && preResolvedModelProfile.profile.customGuidance
+        ? preResolvedModelProfile.profile.customGuidance
+        : '';
+
     const codexPolicyOpts = resolveCodexPlanPolicyOptions(req.host, env, planResolvedCwd);
     const plan = planFlashmob(req, {
       skillPaths,
@@ -1773,6 +1841,10 @@ function runCli(argv, io = {}) {
       ...(cliMaxAddedLines !== undefined ? { maxAddedLines: cliMaxAddedLines } : {}),
       ...(cliMaxChangedFiles !== undefined ? { maxChangedFiles: cliMaxChangedFiles } : {}),
       ...(cliMaxTurns !== null ? { maxTurns: cliMaxTurns } : {}),
+      ...(effectivePlanPromptWeight !== null ? { promptWeight: effectivePlanPromptWeight } : {}),
+      ...(effectivePlanPromptStyle !== null ? { promptStyle: effectivePlanPromptStyle } : {}),
+      ...(effectivePlanBoardCeremony !== null ? { boardCeremony: effectivePlanBoardCeremony } : {}),
+      ...(effectivePlanGuidance ? { customGuidance: effectivePlanGuidance } : {}),
     });
     let outputPlan = shouldRunSemanticCheck
       ? {
@@ -1791,8 +1863,10 @@ function runCli(argv, io = {}) {
           }),
         }
       : plan;
-    if (cliModel !== null || cliPromptWeight !== null) {
+    if (cliModel !== null || cliPromptWeight !== null || cliPromptStyle !== null) {
       const { resolveEffectiveModelProfile } = loadModelProfiles();
+      const normOutPw = cliPromptWeight !== null ? String(cliPromptWeight).trim().toLowerCase() : null;
+      const normOutPs = cliPromptStyle !== null ? String(cliPromptStyle).trim().toLowerCase() : null;
       const writerCount = Array.isArray(plan.members)
         ? plan.members.filter((m) => m && m.kind === 'worker' && m.writes).length
         : 0;
@@ -1802,7 +1876,8 @@ function runCli(argv, io = {}) {
           env,
           model: cliModel || '',
           harness: plan.host,
-          promptWeight: cliPromptWeight || undefined,
+          promptWeight: normOutPw && normOutPw !== 'auto' ? normOutPw : undefined,
+          promptStyle: normOutPs && normOutPs !== 'auto' ? normOutPs : undefined,
           sliceCount: Math.max(1, writerCount),
         }),
       };
@@ -3484,10 +3559,131 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     };
   }
 
+  if (cmd === 'prompt-compile') {
+    const promptCompileHelpText = [
+      'Usage:',
+      '  crew-flashmob prompt-compile --persona <id> [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--board-ceremony <off|minimal|full>] [--ztcp-mode <mode>] [--guidance <text>] [--out <path>] [--max-bytes <n>] [--cwd <dir>] [--json]',
+    ].join('\n');
+    if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
+      return { ok: true, exitCode: 0, stdout: `${promptCompileHelpText}\n` };
+    }
+    const flags = parseCommandFlags(args, {
+      commandName: 'prompt-compile',
+      booleans: ['--json', '-h', '--help'],
+      values: [
+        '--persona',
+        '--prompt-weight',
+        '--prompt-style',
+        '--board-ceremony',
+        '--ztcp-mode',
+        '--guidance',
+        '--custom-guidance',
+        '--out',
+        '--max-bytes',
+        '--cwd',
+      ],
+      allowFreeTextValues: ['--guidance', '--custom-guidance'],
+      numericValues: ['--max-bytes'],
+    });
+    if (flags.has('-h') || flags.has('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${promptCompileHelpText}\n` };
+    }
+    const asJson = flags.has('--json');
+    const personaFlag = flags.get('--persona');
+    if (!personaFlag || !String(personaFlag).trim()) {
+      throw new Error('prompt-compile requires --persona <id>');
+    }
+    const explicitCwdFlag = flags.get('--cwd');
+    if (typeof explicitCwdFlag === 'string' && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+      throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+    }
+    const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+
+    const {
+      MAX_PROMPT_COMPILE_OUTPUT_BYTES,
+      compilePersonaPrompt,
+      capPromptCompileOutput,
+    } = loadPromptCompiler();
+
+    const maxBytesRaw = flags.get('--max-bytes');
+    let parsedMaxBytes;
+    if (maxBytesRaw !== undefined) {
+      if (!/^\d+$/.test(maxBytesRaw)) {
+        throw new Error(`Invalid --max-bytes "${maxBytesRaw}": expected integer between 512 and ${MAX_PROMPT_COMPILE_OUTPUT_BYTES}`);
+      }
+      parsedMaxBytes = Number.parseInt(maxBytesRaw, 10);
+      if (
+        !Number.isSafeInteger(parsedMaxBytes) ||
+        parsedMaxBytes < 512 ||
+        parsedMaxBytes > MAX_PROMPT_COMPILE_OUTPUT_BYTES
+      ) {
+        throw new Error(`Invalid --max-bytes "${maxBytesRaw}": expected integer between 512 and ${MAX_PROMPT_COMPILE_OUTPUT_BYTES}`);
+      }
+    }
+
+    const guidanceRaw =
+      flags.get('--custom-guidance') !== undefined
+        ? flags.get('--custom-guidance')
+        : flags.get('--guidance') || '';
+
+    const compiled = compilePersonaPrompt({
+      persona: personaFlag,
+      promptWeight: flags.get('--prompt-weight'),
+      promptStyle: flags.get('--prompt-style'),
+      boardCeremony: flags.get('--board-ceremony'),
+      ztcpMode: flags.get('--ztcp-mode'),
+      customGuidance: guidanceRaw,
+    });
+
+    const outFlag = flags.get('--out');
+    let resolvedOutPath = null;
+    if (outFlag !== undefined) {
+      if (typeof outFlag !== 'string' || !outFlag.trim() || outFlag.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing empty or path-traversal ("..") --out: ${String(outFlag)}`);
+      }
+      const outTargetForCheck = resolveOptionalCwdPath(outFlag, hasExplicitCwd, rawCwd);
+      resolvedOutPath = path.resolve(resolvedCwd, outFlag.trim());
+      assertNoAncestorSymlinks(outTargetForCheck, 'prompt-compile --out');
+      const outSt = assertNotSymlinkIfExists(resolvedOutPath, 'prompt-compile --out');
+      if (outSt && !outSt.isFile()) {
+        throw new Error(`Invalid prompt-compile --out path: must be a regular file (${resolvedOutPath})`);
+      }
+      fs.mkdirSync(path.dirname(resolvedOutPath), { recursive: true, mode: 0o700 });
+      writeAtomicNoFollow(outTargetForCheck, `${compiled.text}\n`, 'prompt-compile --out', 0o600);
+    }
+
+    if (asJson) {
+      const requestedBudget =
+        parsedMaxBytes !== undefined ? parsedMaxBytes : MAX_PROMPT_COMPILE_OUTPUT_BYTES;
+      const effectiveMaxBytes = Math.max(512, requestedBudget - 1);
+      const envelope = capPromptCompileOutput(compiled, {
+        maxBytes: effectiveMaxBytes,
+        ...(resolvedOutPath ? { outputPath: resolvedOutPath } : {}),
+      });
+      const jsonStdout = `${JSON.stringify(envelope)}\n`;
+      if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_PROMPT_COMPILE_OUTPUT_BYTES) {
+        throw new Error(`prompt-compile JSON exceeds ${MAX_PROMPT_COMPILE_OUTPUT_BYTES} byte stdout limit`);
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: jsonStdout,
+        data: envelope,
+      };
+    }
+
+    return {
+      ok: true,
+      exitCode: 0,
+      stdout: `${compiled.text}\n`,
+      data: compiled,
+    };
+  }
+
   if (cmd === 'route') {
     const routeHelpText = [
       'Usage:',
-      '  crew-flashmob route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--ui|--has-web-ui] [--model <id>] [--host <id>] [--graph <p>] [--prompt <text>] [--prompt-file <p>] [--max-bytes <n>] [--cwd <d>] [--json]',
+      '  crew-flashmob route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--ui|--has-web-ui] [--model <id>] [--host <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--graph <p>] [--prompt <text>] [--prompt-file <p>] [--max-bytes <n>] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
       return { ok: true, exitCode: 0, stdout: `${routeHelpText}\n` };
@@ -3506,6 +3702,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--prompt',
         '--prompt-file',
         '--prompt-weight',
+        '--prompt-style',
         '--max-bytes',
         '--cwd',
       ],
@@ -3567,6 +3764,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       promptText: flags.get('--prompt'),
       promptFile: promptFileTarget,
       promptWeight: flags.get('--prompt-weight'),
+      promptStyle: flags.get('--prompt-style'),
       hasWebUi: flags.has('--ui') || flags.has('--has-web-ui') ? true : undefined,
       includeWorkingTree: flags.has('--include-worktree'),
       maxBytes: effectiveMaxBytes,
@@ -6313,10 +6511,24 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   }
 
   if (cmd === 'models') {
+    const modelsHelpText = [
+      'Usage:',
+      '  crew-flashmob models stats [--model <m>] [--task-type <t>] [--work-domain <d>] [--topology <t>] [--persona <p>] [--outcome <o>] [--group-by-version] [--limit <n>] [--offset <n>] [--json]',
+      '  crew-flashmob models record [--model <m>] [--harness <h>] [--task-type <t>] [--topology <t>] [--prompt-weight <w>] [--score <n>] [--json]',
+      '  crew-flashmob models export --out <path> [--format json|ndjson] [--model <m>] [--cwd <d>] [--json]',
+      '  crew-flashmob models recommend [--model <m>] [--task-type <t>] [--apply] [--json]',
+      '  crew-flashmob models profile <show|set|reset|list> [--model <m>] [--harness <h>] [--prompt-weight <w>] [--prompt-style <s>] [--json]',
+      '  crew-flashmob models import-calibration <file> [--force] [--no-seed-runs] [--cwd <d>] [--json]',
+    ].join('\n');
+    if (args.length === 1 && (args[0] === '-h' || args[0] === '--help' || args[0] === 'help')) {
+      return { ok: true, exitCode: 0, stdout: `${modelsHelpText}\n` };
+    }
     const sub = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : 'stats';
     const subArgs = args[0] && !args[0].startsWith('-') ? args.slice(1) : args;
-    if (!['stats', 'record', 'profile', 'recommend', 'export'].includes(sub)) {
-      throw new Error(`Unknown models subcommand: ${sub} (expected: stats, record, profile, recommend, export)`);
+    if (!['stats', 'record', 'profile', 'recommend', 'export', 'import-calibration'].includes(sub)) {
+      throw new Error(
+        `Unknown models subcommand: ${sub} (expected: stats, record, profile, recommend, export, import-calibration)`
+      );
     }
     const {
       MAX_MODEL_OUTPUT_BYTES,
@@ -6324,10 +6536,85 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       saveUserModelProfile,
       resetUserModelProfile,
       resolveEffectiveModelProfile,
+      importCalibrationProfile,
       recordModelRun,
       summarizeModelPerformance,
       exportModelPerformance,
     } = loadModelProfiles();
+
+    if (sub === 'import-calibration') {
+      const importHelpText = [
+        'Usage:',
+        '  crew-flashmob models import-calibration <file> [--force] [--no-seed-runs] [--cwd <d>] [--json]',
+      ].join('\n');
+      if (subArgs.includes('-h') || subArgs.includes('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${importHelpText}\n` };
+      }
+      const positionals = [];
+      const flagOnlyArgs = [];
+      const valueFlags = new Set(['--file', '--cwd']);
+      for (let i = 0; i < subArgs.length; i += 1) {
+        const tok = subArgs[i];
+        if (typeof tok === 'string' && valueFlags.has(tok)) {
+          flagOnlyArgs.push(tok);
+          if (i + 1 < subArgs.length) {
+            flagOnlyArgs.push(subArgs[i + 1]);
+            i += 1;
+          }
+        } else if (typeof tok === 'string' && tok.startsWith('-')) {
+          flagOnlyArgs.push(tok);
+        } else {
+          positionals.push(tok);
+        }
+      }
+      if (positionals.length > 1) {
+        throw new Error(`Unexpected extra argument for models import-calibration: ${positionals[1]}`);
+      }
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'models import-calibration',
+        booleans: ['--json', '--force', '--no-seed-runs', '-h', '--help'],
+        values: ['--file', '--cwd'],
+      });
+      if (positionals.length === 1 && flags.get('--file') !== undefined) {
+        throw new Error('Specify calibration file either positionally or via --file, not both');
+      }
+      const rawCalFile = positionals[0] || flags.get('--file');
+      if (!rawCalFile || typeof rawCalFile !== 'string' || !rawCalFile.trim()) {
+        throw new Error('models import-calibration requires <file> path');
+      }
+      const explicitCwdFlag = flags.get('--cwd');
+      if (typeof explicitCwdFlag === 'string' && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+      }
+      const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
+      const trimmedCalFile = rawCalFile.trim();
+      const asJson = flags.has('--json');
+      const receipt = importCalibrationProfile(trimmedCalFile, {
+        force: flags.has('--force'),
+        noSeedRuns: flags.has('--no-seed-runs'),
+        cwd: hasExplicitCwd ? rawCwd : resolvedCwd,
+        env,
+      });
+      if (asJson) {
+        const jsonStdout = `${JSON.stringify(receipt)}\n`;
+        if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_MODEL_OUTPUT_BYTES) {
+          throw new Error(`models import-calibration JSON exceeds ${MAX_MODEL_OUTPUT_BYTES} byte stdout limit`);
+        }
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: jsonStdout,
+          data: receipt,
+        };
+      }
+      const forcedTag = receipt.forced ? ' [FORCED VETO OVERRIDE]' : '';
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `Imported calibrated profile for '${receipt.modelId}' -> ${receipt.profilesPath}${forcedTag} (weight=${receipt.profile.promptWeight || 'auto'}, style=${receipt.profile.promptStyle || 'invariant-contract'}, FUI=${receipt.fuiScorePct}%, defectCatch=${receipt.seededDefectCatchPct ?? 'n/a'}%, seededRuns=${receipt.seededRunsCount})\n`,
+        data: receipt,
+      };
+    }
 
     if (sub === 'export') {
       const flags = parseCommandFlags(subArgs, {
@@ -6449,7 +6736,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         commandName: `models profile ${action}`,
         booleans: ['--json'],
         values: [
-          '--model', '--harness', '--slices', '--prompt-weight',
+          '--model', '--harness', '--slices', '--prompt-weight', '--prompt-style',
           '--prefer-single-below', '--board-ceremony', '--mcp-tools',
           '--verifier-ratio', '--preferred-verifier', '--max-slices',
           '--effort', '--guidance',
@@ -6488,6 +6775,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         if (!modelKey) throw new Error('models profile set requires --model <id>');
         const patch = {};
         if (flags.get('--prompt-weight') !== undefined) patch.promptWeight = flags.get('--prompt-weight');
+        if (flags.get('--prompt-style') !== undefined) patch.promptStyle = flags.get('--prompt-style');
         if (flags.get('--prefer-single-below') !== undefined) patch.preferSingleBelowSlices = Number(flags.get('--prefer-single-below'));
         if (flags.get('--board-ceremony') !== undefined) patch.boardCeremony = flags.get('--board-ceremony');
         if (flags.get('--mcp-tools') !== undefined) patch.mcpTools = flags.get('--mcp-tools');
@@ -6497,7 +6785,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         if (flags.get('--effort') !== undefined) patch.effort = flags.get('--effort');
         if (flags.get('--guidance') !== undefined) patch.customGuidance = flags.get('--guidance');
         if (Object.keys(patch).length === 0) {
-          throw new Error('models profile set requires at least one tuning flag (--prompt-weight, --prefer-single-below, --board-ceremony, --mcp-tools, --verifier-ratio, --preferred-verifier, --max-slices, --effort, --guidance)');
+          throw new Error('models profile set requires at least one tuning flag (--prompt-weight, --prompt-style, --prefer-single-below, --board-ceremony, --mcp-tools, --verifier-ratio, --preferred-verifier, --max-slices, --effort, --guidance)');
         }
         const res = saveUserModelProfile(modelKey, patch, { env });
         return {
@@ -6512,11 +6800,12 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         model: flags.get('--model') || '',
         harness: flags.get('--harness') || '',
         promptWeight: flags.get('--prompt-weight') || undefined,
+        promptStyle: flags.get('--prompt-style') || undefined,
         sliceCount: flags.get('--slices') ? Number(flags.get('--slices')) : undefined,
       });
       const lines = [
         `Model Profile: ${resolved.identity.modelId} (family=${resolved.identity.modelFamily}, version=${resolved.identity.modelVersion}, tier=${resolved.identity.tier}, source=${resolved.source})`,
-        `  promptWeight=${resolved.profile.promptWeight}, preferSingleBelowSlices=${resolved.profile.preferSingleBelowSlices}, boardCeremony=${resolved.profile.boardCeremony}, mcpTools=${resolved.profile.mcpTools}`,
+        `  promptWeight=${resolved.profile.promptWeight}, promptStyle=${resolved.profile.promptStyle}, preferSingleBelowSlices=${resolved.profile.preferSingleBelowSlices}, boardCeremony=${resolved.profile.boardCeremony}, mcpTools=${resolved.profile.mcpTools}`,
         `  verifierRatio=1:${resolved.profile.verifierRatio}, preferredVerifier=${resolved.profile.preferredVerifierProvider}, maxSlicesPerWave=${resolved.profile.maxSlicesPerWave}`,
         ...(resolved.recommendedTopology ? [`  recommendedTopology=${resolved.recommendedTopology}`] : []),
       ];
