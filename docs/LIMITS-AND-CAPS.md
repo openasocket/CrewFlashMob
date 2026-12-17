@@ -1,6 +1,6 @@
 # CrewFlashMob — Limits, Caps & Budget Calculation Guide
 
-This document is the canonical memory and engineering contract for **all byte limits, turn budgets, count ceilings, and timeouts** in CrewFlashMob. Read this before introducing or modifying any `MAX_*` or `DEFAULT_*` constant.
+This document is the canonical memory and engineering contract for **all byte limits, turn budgets, count ceilings, and timeouts** in CrewFlashMob (paired with [[BRAINSTORM-MICROSPARK-CONTRACT]] in `docs/BRAINSTORM-MICROSPARK-CONTRACT.md` for Brainstorm & Micro-Spark wire parity). Read this before introducing or modifying any `MAX_*` or `DEFAULT_*` constant.
 
 ---
 
@@ -25,8 +25,8 @@ Always import or mirror these canonical constants rather than inventing new ad-h
 
 | Surface | Canonical Constant | Value | Canonical File |
 | --- | --- | ---: | --- |
-| All CLI `--json` stdout payloads | `MAX_*_OUTPUT_BYTES` / `MAX_CLI_JSON_BYTES` / `MAX_RESOURCE_LIMITS_CLI_BYTES` / `MAX_LESSONS_OUTPUT_BYTES` | **8,192 B (8 KiB)** | `lib/report-aggregate.js`, `lib/wave-driver.js`, `lib/claim-ledger.js`, `lib/evidence-bundle.js`, `lib/turn-cap-control.js`, `lib/resource-limits.js`, `lib/hq-telemetry.js`, `lib/wave-telemetry.js`, `lib/lessons-store.js`, `lib/policy-router.js`, `lib/pre-review-gate.js`, `lib/semantic-overlap.js`, `lib/slice-audit.js`, `lib/board-audit.js`, `lib/board-feed.js`, `lib/context-pack.js` |
-| Closed-loop lessons brief directive | `MAX_LESSONS_DIRECTIVE_BYTES` | **512 B** (`0 B` when empty) | `lib/lessons-store.js` |
+| All CLI `--json` stdout payloads | `MAX_*_OUTPUT_BYTES` / `MAX_CLI_JSON_BYTES` / `MAX_RESOURCE_LIMITS_CLI_BYTES` / `MAX_LESSONS_OUTPUT_BYTES` / `MAX_BRAINSTORM_OUTPUT_BYTES` | **8,192 B (8 KiB)** | `lib/report-aggregate.js`, `lib/wave-driver.js`, `lib/claim-ledger.js`, `lib/evidence-bundle.js`, `lib/turn-cap-control.js`, `lib/resource-limits.js`, `lib/hq-telemetry.js`, `lib/wave-telemetry.js`, `lib/lessons-store.js`, `lib/policy-router.js`, `lib/pre-review-gate.js`, `lib/semantic-overlap.js`, `lib/slice-audit.js`, `lib/board-audit.js`, `lib/board-feed.js`, `lib/context-pack.js`, `lib/brainstorm.js` |
+| Closed-loop lessons & Micro-Spark brief directives | `MAX_LESSONS_DIRECTIVE_BYTES` / `MAX_MICROSPARK_DIRECTIVE_BYTES` | **512 B** (`0 B` when empty/disabled) | `lib/lessons-store.js`, `lib/brainstorm.js` |
 | `wave next` verdict envelope | `MAX_WAVE_NEXT_OUTPUT_BYTES` | **2,048 B (2 KiB)** | `lib/wave-driver.js` |
 | `wave ingest-output` receipt | `MAX_WAVE_INGEST_OUTPUT_BYTES` | **1,024 B (1 KiB)** | `lib/wave-driver.js` |
 | `board feed` default page | `DEFAULT_FEED_MAX_BYTES` | **4,096 B (4 KiB)** | `lib/board-feed.js` |
@@ -37,11 +37,12 @@ Always import or mirror these canonical constants rather than inventing new ad-h
 
 | Surface | Canonical Constant | Value | Canonical File & Mirror Rule |
 | --- | --- | ---: | --- |
-| Small config / lock / pointer JSON | `MAX_CONFIG_FILE_BYTES` / `MAX_STATE_FILE_BYTES` / `MAX_RESOURCE_CONFIG_BYTES` | **16 KiB** (`MAX_LOCK_BYTES = 4 KiB`) | `lib/turn-cap-control.js`, `lib/auto-update.js`, `lib/resource-limits.js`, `lib/fs-safe.js` |
+| Small config / lock / pointer JSON | `MAX_CONFIG_FILE_BYTES` / `MAX_STATE_FILE_BYTES` / `MAX_RESOURCE_CONFIG_BYTES` / `MAX_MICROSPARK_CONFIG_BYTES` | **16 KiB** (`MAX_LOCK_BYTES = 4 KiB`) | `lib/turn-cap-control.js`, `lib/auto-update.js`, `lib/resource-limits.js`, `lib/brainstorm.js`, `lib/fs-safe.js` |
 | Tail output inspection (telemetry & canary) | `MAX_TELEMETRY_OUTPUT_TAIL_BYTES` / `MAX_CANARY_OUTPUT_INSPECT_BYTES` | **32 KiB** | `lib/agent-runner.js` (canary MUST mirror telemetry tail) |
 | Single board post body | `MAX_POST_BODY_BYTES` | **64 KiB** (ceiling `256 KiB`) | `lib/wave-driver.js` |
-| Flashmob `board.md`, `claims.md` & `lessons.jsonl` | `MAX_BOARD_FILE_BYTES` / `MAX_BOARD_TEXT_BYTES` / `MAX_CLAIMS_FILE_BYTES` / `MAX_LESSONS_FILE_BYTES` | **4 MiB** (`MAX_LESSON_LINE_BYTES = 4 KiB`) | `lib/board-audit.js`, `lib/turn-cap-control.js`, `lib/hq-telemetry.js`, `lib/claim-ledger.js`, `lib/lessons-store.js` (`claims.md` & `lessons.jsonl` MUST mirror `board.md`) |
-| Finding / Claim / Lesson count ceiling | `MAX_TOTAL_FINDINGS` / `MAX_CLAIMS_COUNT` / `MAX_LESSONS_COUNT` | **1,000** | `lib/report-aggregate.js`, `lib/claim-ledger.js`, `lib/lessons-store.js` (`claims` & `lessons` counts MUST mirror `MAX_TOTAL_FINDINGS`) |
+| Checkpoint & brainstorm session JSON | `MAX_CHECKPOINT_FILE_BYTES` / `MAX_BRAINSTORM_SESSION_BYTES` | **1 MiB (1,048,576 B)** | `lib/turn-cap-control.js`, `lib/brainstorm.js` (`session.json` MUST mirror `MAX_CHECKPOINT_FILE_BYTES`) |
+| Flashmob `board.md`, `claims.md`, `lessons.jsonl` & brainstorm `board.md` | `MAX_BOARD_FILE_BYTES` / `MAX_BOARD_TEXT_BYTES` / `MAX_CLAIMS_FILE_BYTES` / `MAX_LESSONS_FILE_BYTES` / `MAX_BRAINSTORM_BOARD_BYTES` | **4 MiB** (`MAX_LESSON_LINE_BYTES = 4 KiB`) | `lib/board-audit.js`, `lib/turn-cap-control.js`, `lib/hq-telemetry.js`, `lib/claim-ledger.js`, `lib/lessons-store.js`, `lib/brainstorm.js` (`claims.md`, `lessons.jsonl` & brainstorm boards MUST mirror `board.md`) |
+| Finding / Claim / Lesson / Brainstorm idea count ceiling | `MAX_TOTAL_FINDINGS` / `MAX_CLAIMS_COUNT` / `MAX_LESSONS_COUNT` / `MAX_BRAINSTORM_IDEAS` | **1,000** | `lib/report-aggregate.js`, `lib/claim-ledger.js`, `lib/lessons-store.js`, `lib/brainstorm.js` (`claims`, `lessons` & brainstorm ideas MUST mirror `MAX_TOTAL_FINDINGS`) |
 | Audit `plan.json`, baselines, transcripts, single-file reads | `MAX_PLAN_FILE_BYTES` / `MAX_BASELINE_BYTES` / `MAX_TRANSCRIPT_READ_BYTES` / `DEFAULT_MAX_SINGLE_FILE_READ_BYTES` | **8 MiB** | `lib/turn-cap-control.js`, `lib/report-aggregate.js`, `lib/hq-telemetry.js`, `lib/audit-coverage.js` |
 | Git diffs, wins JSONL, model runs | `MAX_GIT_DIFF_BYTES` / `MAX_WINS_FILE_BYTES` / `MAX_RUNS_JSON_BYTES` | **16 MiB** | `lib/pre-review-gate.js`, `lib/slice-audit.js`, `lib/hq-telemetry.js`, `lib/model-profiles.js` |
 | Code graphs, single export inputs, loopback HTTP ZIP export | `MAX_GRAPH_BYTES` / `MAX_SOURCE_FILE_BYTES` / `MAX_HTTP_EXPORT_BYTES` | **64 MiB** | `lib/funnel-audit.js`, `lib/evidence-bundle.js`, `lib/hq-server.js` |

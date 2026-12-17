@@ -29,7 +29,8 @@
     "crew",
     "crew-plan",
     "crew-flashmob",
-    "crew-mob"
+    "crew-mob",
+    "crew-brainstorm"
   ],
   "memoryNamespace": "memory/agents/flashmob",
   "enclaveAware": true,
@@ -49,7 +50,8 @@
         "lib/slice-audit.js",
         "lib/wave-telemetry.js",
         "lib/board-audit.js",
-        "lib/crew-infra.js"
+        "lib/crew-infra.js",
+        "lib/brainstorm.js"
       ],
       "maxOutputBytes": 8192
     },

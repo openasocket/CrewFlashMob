@@ -1,0 +1,5 @@
+interface:
+  display_name: "Crew Brainstorm"
+  short_description: "First-principles multi-lens Crew brainstorm and toggleable Micro-Spark sub-method."
+policy:
+  allow_implicit_invocation: false

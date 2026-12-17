@@ -70,6 +70,16 @@ const {
   MAX_AUTOFIX_OUTPUT_BYTES,
   capAutofixOutput,
 } = require('../lib/autofix-hook');
+const {
+  MAX_BRAINSTORM_OUTPUT_BYTES,
+  MAX_MICROSPARK_DIRECTIVE_BYTES,
+  MAX_MICROSPARK_CONFIG_BYTES,
+  MAX_BRAINSTORM_BOARD_BYTES,
+  MAX_BRAINSTORM_SESSION_BYTES,
+  MAX_BRAINSTORM_IDEAS,
+  capBrainstormOutput,
+} = require('../lib/brainstorm');
+const { MAX_MODEL_OUTPUT_BYTES } = require('../lib/model-profiles');
 const { buildAntigravityDiscoveryBridgeBody } = require('../scripts/antigravity-mode');
 const { runCli } = require('../bin/crew-flashmob');
 
@@ -306,7 +316,7 @@ test('all skills/*/SKILL.md and sibling openai.yaml satisfy minimal standby cont
   }
   skillNames.sort();
 
-  assert.deepEqual(skillNames, ['crew', 'crew-flashmob', 'crew-mob', 'crew-plan']);
+  assert.deepEqual(skillNames, ['crew', 'crew-brainstorm', 'crew-flashmob', 'crew-mob', 'crew-plan']);
 
   for (const skillName of skillNames) {
     const skillDir = path.join(skillsDir, skillName);
@@ -764,6 +774,9 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
   assert.equal(MAX_FUNNEL_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(MAX_POLICY_ROUTER_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(MAX_AUTOFIX_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_BRAINSTORM_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_MODEL_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_MICROSPARK_DIRECTIVE_BYTES, 512);
 
   // Stress-test every runtime capper using its authentic report schema (> 25 KiB -> <= 8 KiB)
   const bloatedSemantic = capSemanticReport({
@@ -1060,12 +1073,98 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
   assert.equal(typeof capFunnelPlanOutput, 'function');
   assert.equal(typeof capPrPlanOutput, 'function');
 
+  const bloatedFunnelPlan = capFunnelPlanOutput({
+    schemaVersion: 1,
+    stage: 2,
+    name: 'stress-funnel-stage2',
+    host: 'codex',
+    waveCount: 40,
+    microSpark: {
+      enabled: true,
+      active: true,
+      mode: 'auto',
+      triggerStage: 'stage1_to_stage2',
+      recommendedLenses: ['propellerhead', 'rainmaker', 'tinfoil'],
+      reason: 'Cross-subsystem trust boundary seam',
+    },
+    waves: Array.from({ length: 40 }, (_, i) => ({
+      wave: i + 1,
+      flashmob: `stress-funnel-stage2-w${i + 1}`,
+      bucket: 'architecture-and-security',
+      subsystems: [`src-sub-${i}`],
+      plan: {
+        name: `stress-funnel-stage2-w${i + 1}`,
+        members: Array.from({ length: 6 }, (__, j) => ({
+          handle: `specialist-${i}-${j}`,
+          personaId: 'propellerhead',
+          kind: 'worker',
+          writes: false,
+          owns: [`src/sub_${i}/file_${j}_${'x'.repeat(40)}.js`],
+          brief: `Inspect subsystem ${i} file ${j}: ${'b'.repeat(220)}`,
+        })),
+      },
+    })),
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(bloatedFunnelPlan), 'utf8') <= MAX_DEFAULT_JSON_BYTES);
+  assert.ok(bloatedFunnelPlan.microSpark && bloatedFunnelPlan.microSpark.active === true);
+
+  const bloatedPrPlan = capPrPlanOutput({
+    schemaVersion: 1,
+    stage: 'pr-plan',
+    mode: 'incremental-pr-review',
+    name: 'stress-pr-plan',
+    host: 'codex',
+    baseRef: 'HEAD~1',
+    hasWebUi: false,
+    microSpark: {
+      enabled: true,
+      active: true,
+      mode: 'auto',
+      triggerStage: 'stage1_to_stage2',
+      recommendedLenses: ['propellerhead', 'rainmaker', 'tinfoil'],
+    },
+    prScope: {
+      changedFileCount: 90,
+      changedFiles: Array.from({ length: 90 }, (_, i) => `src/sub_${i}/changed_${i}_${'c'.repeat(28)}.js`),
+      mutatedSubsystems: Array.from({ length: 50 }, (_, i) => `src-sub-${i}`),
+      neighborSubsystems: Array.from({ length: 40 }, (_, i) => `src-neighbor-${i}`),
+      impactedSubsystems: Array.from({ length: 90 }, (_, i) => `src-impact-${i}`),
+      affectedChainCount: 0,
+      affectedChains: [],
+    },
+    stage1: { stage: 1, waveCount: 12, waves: [] },
+    stage2: {
+      stage: 2,
+      waveCount: 12,
+      microSpark: {
+        enabled: true,
+        active: true,
+        mode: 'auto',
+        triggerStage: 'stage1_to_stage2',
+        recommendedLenses: ['propellerhead', 'rainmaker', 'tinfoil'],
+      },
+      waves: [],
+    },
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(bloatedPrPlan), 'utf8') <= MAX_DEFAULT_JSON_BYTES);
+  assert.ok(bloatedPrPlan.microSpark && bloatedPrPlan.microSpark.active === true);
+  assert.ok(bloatedPrPlan.stage2 && bloatedPrPlan.stage2.microSpark && bloatedPrPlan.stage2.microSpark.active === true);
+
   const bloatedRoute = capPolicyRouteOutput({
     schemaVersion: 1,
     ok: true,
     taskType: 'feature',
     recommendedTopology: 'flashmob-lean',
     recommendedModelTier: 'frontier',
+    microSpark: {
+      enabled: true,
+      active: true,
+      mode: 'auto',
+      triggerStage: 'post_rainmaker_cutline',
+      recommendedLenses: ['rainmaker', 'propellerhead'],
+      directiveBytes: 420,
+      estimatedTokens: 105,
+    },
     reasons: Array.from({ length: 140 }, (_, i) => `Routing signal ${i}: ${'s'.repeat(90)}`),
     metrics: {
       targetFileCount: 100,
@@ -1074,6 +1173,26 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
     },
   });
   assert.ok(Buffer.byteLength(JSON.stringify(bloatedRoute), 'utf8') <= MAX_DEFAULT_JSON_BYTES);
+  assert.ok(bloatedRoute.microSpark);
+  assert.equal(bloatedRoute.microSpark.directiveBytes, 420);
+  assert.equal(bloatedRoute.microSpark.estimatedTokens, 105);
+
+  const bloatedBrainstorm = capBrainstormOutput({
+    schema: 'crew.brainstorm.v1',
+    name: 'stress-brainstorm',
+    scoringDisabled: true,
+    readinessScore: null,
+    rankedIdeas: Array.from({ length: 120 }, (_, i) => ({
+      id: `IDEA-${String(i + 1).padStart(2, '0')}`,
+      kind: 'first_principles',
+      breaksAssumptions: ['A1', 'A2'],
+      title: `High-resonance reframe ${i}: ${'r'.repeat(80)}`,
+      pitch: `Detailed pitch ${i}: ${'p'.repeat(160)}`,
+      effort: 'med',
+      resonanceCount: 120 - i,
+    })),
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(bloatedBrainstorm), 'utf8') <= MAX_DEFAULT_JSON_BYTES);
 
   const bloatedAutofix = capAutofixOutput({
     schemaVersion: 1,
@@ -1147,6 +1266,13 @@ test('docs/LIMITS-AND-CAPS.md + AGENTS.md enforce two-axis cap discipline and pr
 
   // Axis B: Disk/export/ledger/turn caps mirror canonical CrewFlashMob constants (no silent shrink regressions)
   assert.equal(MAX_RESOURCE_CONFIG_BYTES, 16 * 1024);
+  assert.equal(MAX_MICROSPARK_CONFIG_BYTES, 16 * 1024);
+  assert.equal(MAX_BRAINSTORM_SESSION_BYTES, 1024 * 1024);
+  assert.ok(
+    MAX_BRAINSTORM_BOARD_BYTES >= 4 * 1024 * 1024 && MAX_BRAINSTORM_BOARD_BYTES >= WAVE_BOARD_BYTES,
+    `MAX_BRAINSTORM_BOARD_BYTES (${MAX_BRAINSTORM_BOARD_BYTES}) must mirror 4 MiB canonical board ceiling`
+  );
+  assert.ok(MAX_BRAINSTORM_IDEAS >= 1000, 'MAX_BRAINSTORM_IDEAS must mirror MAX_TOTAL_FINDINGS (1000)');
   assert.ok(
     MAX_CLAIMS_FILE_BYTES >= 4 * 1024 * 1024 && MAX_CLAIMS_FILE_BYTES >= WAVE_BOARD_BYTES,
     `MAX_CLAIMS_FILE_BYTES (${MAX_CLAIMS_FILE_BYTES}) must mirror 4 MiB canonical board ceiling`

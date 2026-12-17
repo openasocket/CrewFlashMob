@@ -30,7 +30,7 @@ test('crew-persona.json satisfies Crew Universe schema v1 invariants and version
   assert.ok(['dual-adaptive', 'dark-only', 'multi-theme'].includes(persona.themePosture));
   assert.ok(Array.isArray(persona.alterEgos) && persona.alterEgos.length >= 1 && persona.alterEgos.length <= 8);
   assert.ok(Array.isArray(persona.gates) && persona.gates.length >= 1 && persona.gates.length <= 8);
-  assert.deepEqual(persona.skills, ['crew', 'crew-plan', 'crew-flashmob', 'crew-mob']);
+  assert.deepEqual(persona.skills, ['crew', 'crew-plan', 'crew-flashmob', 'crew-mob', 'crew-brainstorm']);
   assert.equal(fs.existsSync(path.join(ROOT, persona.installerScript)), true);
   assert.deepEqual(persona.installerTargets, {
     schemaVersion: 1,
@@ -91,6 +91,7 @@ test('crew-persona.json tooling metadata declares strictly repo-contained relati
     'lib/wave-telemetry.js',
     'lib/board-audit.js',
     'lib/crew-infra.js',
+    'lib/brainstorm.js',
   ]);
   const seenModules = new Set();
   for (const modPath of engine.modules) {

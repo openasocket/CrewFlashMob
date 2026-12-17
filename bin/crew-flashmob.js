@@ -245,6 +245,27 @@ function loadResourceLimits() {
   return resourceLimitsMod;
 }
 
+let brainstormMod = null;
+function loadBrainstorm() {
+  if (!brainstormMod) {
+    brainstormMod = require('../lib/brainstorm');
+  }
+  return brainstormMod;
+}
+
+function parseOptionalSparkFlag(rawFlag) {
+  if (rawFlag === undefined || rawFlag === null) return undefined;
+  const { VALID_SPARK_MODES } = loadBrainstorm();
+  if (typeof rawFlag !== 'string' || !rawFlag.trim()) {
+    throw new Error(`Invalid --spark: expected one of ${VALID_SPARK_MODES.join(', ')}`);
+  }
+  const normalized = rawFlag.trim().toLowerCase();
+  if (!VALID_SPARK_MODES.includes(normalized)) {
+    throw new Error(`Invalid --spark "${rawFlag}": expected one of ${VALID_SPARK_MODES.join(', ')}`);
+  }
+  return normalized;
+}
+
 let promptCompilerMod = null;
 function loadPromptCompiler() {
   if (!promptCompilerMod) {
@@ -659,15 +680,27 @@ function loadCrewInfra() {
   return crewInfraMod;
 }
 
-function resolveCommandCwd(cwdFlag, ioCwd) {
+function resolveCommandCwd(cwdFlag, ioCwd, cmdEnv = process.env) {
   const hasExplicitCwd = Boolean(cwdFlag || ioCwd);
   const rawCwd = cwdFlag || ioCwd || process.cwd();
   if (typeof rawCwd !== 'string' || !rawCwd.trim() || rawCwd.includes('\0')) {
     throw new Error('Invalid --cwd path');
   }
   const trimmedCwd = rawCwd.trim();
-  if (hasExplicitCwd) {
-    assertNoAncestorSymlinks(trimmedCwd, 'working directory');
+  assertNoAncestorSymlinks(trimmedCwd, 'working directory');
+  assertNotSymlinkIfExists(trimmedCwd, 'working directory');
+  if (!hasExplicitCwd && cmdEnv && typeof cmdEnv.PWD === 'string' && cmdEnv.PWD.trim() && !cmdEnv.PWD.includes('\0')) {
+    const logicalPwd = cmdEnv.PWD.trim();
+    let matchesCurrent = false;
+    try {
+      matchesCurrent = fs.realpathSync(logicalPwd) === fs.realpathSync(trimmedCwd);
+    } catch {
+      matchesCurrent = false;
+    }
+    if (matchesCurrent) {
+      assertNoAncestorSymlinks(logicalPwd, 'working directory');
+      assertNotSymlinkIfExists(logicalPwd, 'working directory');
+    }
   }
   return {
     hasExplicitCwd,
@@ -1358,10 +1391,14 @@ function formatUsage() {
     '  context-pack [options]       Alias for `pack`',
     '  gate [--handle <h>] [--plan <p>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--graph-pattern <expr>] [--graph-sinks] [--jobs <n>] [--cwd <d>] [--json]',
     '                               Mechanical pre-review gate: ownership, LOC/file budget, O(N) sink scan, optional graph pattern/sinks, <=1KiB condensed test failure (<= 8 KiB)',
-    '  route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--cwd <d>] [--json]',
-    '                               Deterministic <10ms $0 topology router: graph blast radius + trust boundaries + SQLite model_runs (<= 8 KiB)',
+    '  route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--spark auto|on|off] [--cwd <d>] [--json]',
+    '                               Deterministic <10ms $0 topology router: graph blast radius + trust boundaries + SQLite model_runs + Micro-Spark gating (<= 8 KiB)',
     '  prompt-compile --persona <id> [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--board-ceremony <off|minimal|full>] [--ztcp-mode <m>] [--guidance <text>] [--out <p>] [--cwd <d>] [--json]',
     '                               $0 deterministic persona prompt compiler across 4 weights x 4 framing styles x 3 board ceremonies (<= 8 KiB JSON)',
+    '  brainstorm <plan|synthesize|deepen|promote> [--name <slug>] [--prompt <text>] [--mode balanced|refine|first-principles] [--depth fast|standard|deep] [--with-critique] [--personas <csv>] [--picks <IDEA-01,...>] [--steer <text>] [--target <dir>] [--write-artifacts] [--out <p>] [--cwd <d>] [--json]',
+    '                               First-principles multi-lens brainstorm: Stage 0 strip-down, Wave 1 blind divergence, Wave 2 remix/sharpen, interactive deepen, and /crew-plan promotion (<= 8 KiB)',
+    '  microspark <status|enable|disable|toggle|plan|persona-contract|reset> [--persona <id|csv|all>] [--mode auto|on|off] [--lens-mode balanced|refine|first-principles] [--standalone|--no-standalone] [--context audit|testing|architecture|repair|pr-review|standalone|general] [--prompt <text>] [--cwd <d>] [--json]',
+    '                               Toggleable 1-shot first-principles Micro-Spark sub-method across standalone Crew personas, /crew, and CrewFlashMob waves (<= 8 KiB)',
     '  autofix [--files <p1,p2>] [--in-blast-radius <file>] [--plan <p> --handle <h>] [--dry-run] [--check-manifests] [--enclave] [--cwd <d>] [--json]',
     '                               Slice-bounded deterministic local formatter & Crew manifest lockstep check (<= 8 KiB)',
     '  graph <status|build|refresh|claim|match|paths|batch> [--jobs <n>] [--paths-only|-0] [--cwd <d>] [--json]',
@@ -1380,7 +1417,7 @@ function formatUsage() {
     '                               Durable repo (.crew/lessons.jsonl) + global lessons store & closed-loop brief directive preview (<= 8 KiB)',
     '  models stats [--model <m>] [--task-type <t>] [--work-domain <d>] [--topology <t>] [--persona <p>] [--outcome <o>] [--group-by-version] [--limit <n>] [--offset <n>] [--json]',
     '                               Summarize per-model, per-work-domain, per-task-type, per-persona, and per-topology efficacy (<= 8 KiB)',
-    '  models record [--model <m>] [--harness <h>] [--task-type <t>] [--work-domain <d>] [--task-label <l>] [--persona <p>] [--lane <l>] [--outcome <o>] [--timed-out] [--cost-usd <n>] [--json]',
+    '  models record [--model <m>] [--harness <h>] [--task-type <t>] [--work-domain <d>] [--task-label <l>] [--persona <p>] [--lane <l>] [--outcome <o>] [--timed-out] [--cost-usd <n>] [--spark-mode <off|auto|on>] [--spark-active <true|false>] [--spark-stage <stage>] [--spark-hypotheses <n>] [--json]',
     '                               Record a model run from CLI flags or stdin JSON into SQLite',
     '  models export --out <p> [--format json|ndjson] [--model <m>] [--task-type <t>] [--work-domain <d>] [--topology <t>] [--persona <p>] [--outcome <o>] [--group-by-version] [--cwd <d>] [--json]',
     '                               Atomically export full untruncated model efficacy dataset to --out',
@@ -1402,9 +1439,9 @@ function formatUsage() {
     '                               $0 stylometric user writing/thinking style trainer, per-agent/all-agent profile manager, and $0 drift linter',
     '  funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json]',
     '                               Stage 0 deterministic full-repo sweep: cohesive subsystems, treeHash cache diff, and Source->Sink chains (<= 8 KiB JSON)',
-    '  funnel plan [--stage 1|2|3|all] [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--max-turns <n>] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
+    '  funnel plan [--stage 1|2|3|all] [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--max-turns <n>] [--spark auto|on|off] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
     '                               Generate Stage 1 (Subsystem Readers), Stage 2 (Pull-Based Specialists), or Stage 3 (Adversarial Verifier) waves',
-    '  funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--personas <list>] [--max-turns <n>] [--write-artifacts] [--cwd <d>] [--json]',
+    '  funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--personas <list>] [--max-turns <n>] [--spark auto|on|off] [--write-artifacts] [--cwd <d>] [--json]',
     '                               Incremental PR review funnel: treeHash cache hits + mutated Stage 1 + 1-hop Stage 2 blast radius (<= 8 KiB JSON)',
     '  funnel ingest --boards <p1,p2,...> [--name <slug>] [--target <paths>] [--graph <p>] [--cwd <d>] [--json]',
     '                               Ingest Stage 1 DOSSIER/EDGE_ASSUMPTION/ANOMALY/COVERAGE lines into treeHash-keyed dossier cache',
@@ -1619,6 +1656,7 @@ function runCli(argv, io = {}) {
         '--max-added-lines',
         '--max-changed-files',
         '--max-turns',
+        '--spark',
         '--graph',
         '--cwd',
         '--out',
@@ -1773,6 +1811,65 @@ function runCli(argv, io = {}) {
         }
       : null;
 
+    const cliSparkRaw = flags.get('--spark');
+    let microSparkResolver = null;
+    if (cliSparkRaw !== undefined) {
+      const normalizedSpark = parseOptionalSparkFlag(cliSparkRaw);
+      if (normalizedSpark === 'on') {
+        const { createMicroSparkResolver } = loadBrainstorm();
+        microSparkResolver = createMicroSparkResolver({
+          env,
+          contextKind: reqHasWritableSlice ? 'architecture' : 'general',
+          sparkFlag: 'on',
+        });
+      } else if (normalizedSpark === 'auto') {
+        const { evaluateMicroSparkDecision, createMicroSparkResolver } = loadBrainstorm();
+        const reqSlices = Array.isArray(req && req.slices) ? req.slices : [];
+        const writerSlices = reqSlices.filter((s) => s && s.writes !== false);
+        const hasValueCutline = reqSlices.some((s) => s && s.lane === 'value');
+        const promptJoined = reqSlices
+          .map((s) => [s && s.summary, s && s.doneWhen].filter(Boolean).join(' '))
+          .join(' | ');
+        const inferredTopology =
+          cliTopology ||
+          (hasValueCutline
+            ? 'crew-rainmaker-gated'
+            : writerSlices.length >= 2 || reqSlices.length >= 3
+              ? 'flashmob-lean'
+              : 'single-freehand');
+        const sparkDecision = evaluateMicroSparkDecision({
+          taskType: reqHasWritableSlice ? 'feature' : 'audit',
+          topology: inferredTopology,
+          crossSubsystemEdges: writerSlices.length >= 2 ? writerSlices.length - 1 : 0,
+          hasScopeTrapSignal: hasValueCutline,
+          hasTrustBoundary: /\b(auth|token|crypto|jwt|oauth|rbac|permission|secret|symlink|sql|sandbox|trust)\b/i.test(
+            promptJoined
+          ),
+          hasConcurrencySignal: /\b(lock|mutex|race|concurrent|atomic|retry|idempoten)\b/i.test(promptJoined),
+          prompt: promptJoined,
+          sparkFlag: 'auto',
+          env,
+        });
+        if (sparkDecision && sparkDecision.active) {
+          microSparkResolver = createMicroSparkResolver({
+            env,
+            contextKind: reqHasWritableSlice ? 'architecture' : 'general',
+            sparkFlag: 'auto',
+          });
+        }
+      }
+    } else {
+      const { readMicroSparkConfig, createMicroSparkResolver } = loadBrainstorm();
+      const msCfg = readMicroSparkConfig(env);
+      if (msCfg.enabled && msCfg.defaultMode === 'on') {
+        microSparkResolver = createMicroSparkResolver({
+          env,
+          contextKind: reqHasWritableSlice ? 'architecture' : 'general',
+          sparkFlag: 'on',
+        });
+      }
+    }
+
     let preResolvedModelProfile = null;
     if (cliModel !== null || cliPromptWeight !== null || cliPromptStyle !== null) {
       const { VALID_PROMPT_WEIGHTS: MP_WEIGHTS, VALID_PROMPT_STYLES: MP_STYLES, resolveEffectiveModelProfile } = loadModelProfiles();
@@ -1832,6 +1929,7 @@ function runCli(argv, io = {}) {
       userStyleResolver: createUserStyleResolver(env),
       ...codexPolicyOpts,
       ...(lessonsResolver ? { lessonsResolver } : {}),
+      ...(microSparkResolver ? { microSparkResolver } : {}),
       ...(cliHasWebUi !== undefined ? { hasWebUi: cliHasWebUi } : {}),
       ...(cliAttachHipsterVerifier !== undefined ? { attachHipsterVerifier: cliAttachHipsterVerifier } : {}),
       ...(cliEnableWcagPreCheck !== undefined ? { enableWcagPreCheck: cliEnableWcagPreCheck } : {}),
@@ -2582,7 +2680,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       'Usage:',
       '  crew-flashmob wave init --file <board.md> (--plan <plan.json> | --flashmob <slug>) [--cwd <d>] [--json]',
       '  crew-flashmob wave ingest-output --file <board.md> --plan <plan.json> --from <handle> [--to <handle>] [--body <text> | stdin] [--cwd <d>] [--json]',
-      '  crew-flashmob wave next --file <board.md> --plan <plan.json> [--max-rounds <n>] [--cwd <d>] [--json]',
+      '  crew-flashmob wave next --file <board.md> --plan <plan.json> [--max-rounds <n>] [--spark auto|on|off] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
       return { ok: true, exitCode: 0, stdout: `${waveHelpText}\n` };
@@ -2797,6 +2895,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           '--repair-max-wall-sec',
           '--repair-targets',
           '--failed-checks',
+          '--spark',
         ],
         numericValues: ['--max-rounds'],
       });
@@ -2896,6 +2995,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
               .filter(Boolean)
           : undefined;
 
+      const waveSparkMode = parseOptionalSparkFlag(flags.get('--spark'));
       const {
         MAX_WAVE_NEXT_OUTPUT_BYTES,
         MAX_WAVE_CLI_OUTPUT_BYTES,
@@ -2914,6 +3014,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         claimsPath: claimsTarget,
         repairBudget,
         failedChecks,
+        spark: waveSparkMode,
+        env: waveSparkMode ? { ...env, CREW_MICROSPARK: waveSparkMode === 'off' ? '' : waveSparkMode } : env,
         maxBytes: asJson ? MAX_WAVE_NEXT_OUTPUT_BYTES - 1 : MAX_WAVE_NEXT_OUTPUT_BYTES,
       });
 
@@ -3683,7 +3785,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'route') {
     const routeHelpText = [
       'Usage:',
-      '  crew-flashmob route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--ui|--has-web-ui] [--model <id>] [--host <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--graph <p>] [--prompt <text>] [--prompt-file <p>] [--max-bytes <n>] [--cwd <d>] [--json]',
+      '  crew-flashmob route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--ui|--has-web-ui] [--model <id>] [--host <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--spark auto|on|off] [--graph <p>] [--prompt <text>] [--prompt-file <p>] [--max-bytes <n>] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
       return { ok: true, exitCode: 0, stdout: `${routeHelpText}\n` };
@@ -3703,6 +3805,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--prompt-file',
         '--prompt-weight',
         '--prompt-style',
+        '--spark',
         '--max-bytes',
         '--cwd',
       ],
@@ -3751,7 +3854,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
 
     const requestedBudget =
       parsedMaxBytes !== undefined ? parsedMaxBytes : MAX_POLICY_ROUTER_OUTPUT_BYTES;
-    const effectiveMaxBytes = asJson ? Math.max(512, requestedBudget - 1) : requestedBudget;
+    const effectiveMaxBytes = asJson ? Math.max(511, requestedBudget - 1) : requestedBudget;
+    const routeSparkMode = parseOptionalSparkFlag(flags.get('--spark'));
 
     const routeReport = routeTaskTopology({
       cwd: rawCwd,
@@ -3765,6 +3869,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       promptFile: promptFileTarget,
       promptWeight: flags.get('--prompt-weight'),
       promptStyle: flags.get('--prompt-style'),
+      spark: routeSparkMode,
       hasWebUi: flags.has('--ui') || flags.has('--has-web-ui') ? true : undefined,
       includeWorkingTree: flags.has('--include-worktree'),
       maxBytes: effectiveMaxBytes,
@@ -3773,8 +3878,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
 
     if (asJson) {
       const jsonStdout = `${JSON.stringify(routeReport)}\n`;
-      if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_POLICY_ROUTER_OUTPUT_BYTES) {
-        throw new Error(`route JSON exceeds ${MAX_POLICY_ROUTER_OUTPUT_BYTES} byte stdout limit`);
+      if (Buffer.byteLength(jsonStdout, 'utf8') > requestedBudget) {
+        throw new Error(`route JSON exceeds ${requestedBudget} byte stdout limit`);
       }
       return {
         ok: true,
@@ -4140,7 +4245,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         allowFreeTextValues: ['--title', '--lesson'],
       });
       const asJson = flags.has('--json');
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const titleFlag = flags.get('--title');
       const lessonFlag = flags.get('--lesson');
       let payload;
@@ -4190,7 +4295,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         values: ['--scope', '--category', '--persona', '--cwd'],
       });
       const asJson = flags.has('--json');
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const report = listLessons({
         cwd: resolvedCwd,
         env,
@@ -4219,7 +4324,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         values: ['--dir', '--boards', '--cwd'],
       });
       const asJson = flags.has('--json');
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const boardsFlag = flags.get('--boards');
       const boards = boardsFlag
         ? boardsFlag.split(',').map((s) => s.trim()).filter(Boolean)
@@ -4250,7 +4355,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         values: ['--persona', '--kind', '--cwd'],
       });
       const asJson = flags.has('--json');
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const directive = buildLessonsBriefDirective({
         cwd: resolvedCwd,
         env,
@@ -4289,6 +4394,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--architecture',
         '--max-subsystem-kb',
         '--max-turns',
+        '--spark',
         '--graph',
       ],
       numericValues: ['--max-shard-kb', '--max-subsystem-kb', '--max-turns'],
@@ -4364,6 +4470,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       ? resolvePersonaPluginDirs(env, effectiveHost, allAuditPersonas)
       : {};
 
+    const auditSparkMode = parseOptionalSparkFlag(flags.get('--spark'));
+
     const buildFunnelAuditPlan = (decisionReason) => {
       const {
         runStage0Index,
@@ -4400,13 +4508,16 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         maxTurns,
         skillPaths,
         pluginDirs,
+        sparkMode: auditSparkMode,
         env,
       });
       const {
         MAX_FUNNEL_OUTPUT_BYTES,
+        summarizeCompactMicroSpark,
         capFunnelPlanOutput,
       } = loadFunnelAudit();
       const cappedStage1 = capFunnelPlanOutput(stage1, Math.floor(MAX_FUNNEL_OUTPUT_BYTES * 0.6));
+      const compactStage2Spark = summarizeCompactMicroSpark(stage2Preview.microSpark);
       const funnelPlan = {
         schemaVersion: 1,
         mode: 'funnel-3-stage-read-only-audit',
@@ -4431,6 +4542,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         stage2Preview: {
           tier: stage2Preview.tier,
           feedMode: stage2Preview.feedMode,
+          ...(compactStage2Spark ? { microSpark: compactStage2Spark } : {}),
           totalAgents: stage2Preview.totalAgents,
           waveCount: stage2Preview.waveCount,
           activePersonas: stage2Preview.activePersonas || [],
@@ -4661,7 +4773,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       let scannedFiles = [];
       let hasTrustBoundary = flags.has('--trust-boundary');
       if (explicitBytes === null && explicitFiles === null) {
-        const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+        const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
         const { scanAuditTargetFiles, loadTrustBoundaryFiles } = require('../lib/audit-coverage');
         const targetRaw = flags.get('--target');
         const targets = targetRaw
@@ -4710,7 +4822,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         allowFreeTextValues: ['--reason'],
       });
       const asJson = flags.has('--json');
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const boardsRaw = flags.get('--boards');
       const boardPaths = typeof boardsRaw === 'string' && boardsRaw.trim()
         ? boardsRaw.split(',').map((s) => s.trim()).filter(Boolean)
@@ -4748,7 +4860,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       const asJson = flags.has('--json');
       const name = flags.get('--name');
       if (!name) throw new Error('turn-cap status requires --name <slug>');
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const checkpoint = loadAuditCheckpoint(resolvedCwd, name);
       if (!checkpoint) {
         const missing = { exists: false, name, config: readTurnCapConfig(env) };
@@ -4785,7 +4897,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         allowFreeTextValues: ['--remaining', '--answer'],
       });
       const asJson = flags.has('--json');
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const auditName = flags.get('--name') || undefined;
       const planPath = flags.get('--plan') || undefined;
       const boardsRaw = flags.get('--boards');
@@ -4898,7 +5010,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         allowFreeTextValues: ['--author', '--thinking', '--tone', '--avoid'],
       });
       const asJson = flags.has('--json');
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const fromFilesRaw = flags.get('--from-files');
       const fromGit = flags.has('--from-git');
       const useStdin = flags.has('--stdin');
@@ -5051,7 +5163,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         values: ['--file', '--agent', '--cwd'],
       });
       const asJson = flags.has('--json');
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const fileFlag = flags.get('--file');
       const useStdin = flags.has('--stdin');
       if (!fileFlag && !useStdin) {
@@ -5102,8 +5214,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const funnelHelpText = [
       'Usage:',
       '  crew-flashmob funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json]',
-      '  crew-flashmob funnel plan [--stage 1|2|3] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--max-turns <n>] [--feed-mode <m>] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
-      '  crew-flashmob funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--max-subsystem-kb <n>] [--max-turns <n>] [--feed-mode <m>] [--write-artifacts] [--no-cache] [--include-worktree] [--cwd <d>] [--json]',
+      '  crew-flashmob funnel plan [--stage 1|2|3] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--max-turns <n>] [--feed-mode <m>] [--spark auto|on|off] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
+      '  crew-flashmob funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--max-subsystem-kb <n>] [--max-turns <n>] [--feed-mode <m>] [--spark auto|on|off] [--write-artifacts] [--no-cache] [--include-worktree] [--cwd <d>] [--json]',
       '  crew-flashmob funnel ingest --boards <p1,p2,...> [--name <slug>] [--target <paths>] [--graph <p>] [--cwd <d>] [--json]',
       '  crew-flashmob funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--out <md>] [--html <html>] [--cwd <d>] [--json]',
     ].join('\n');
@@ -5131,7 +5243,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         numericValues: ['--max-subsystem-kb', '--max-files'],
       });
       const asJson = flags.has('--json');
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const {
         MAX_FUNNEL_OUTPUT_BYTES,
         runStage0Index,
@@ -5196,6 +5308,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           '--max-subsystem-kb',
           '--max-turns',
           '--feed-mode',
+          '--spark',
           '--cwd',
         ],
         numericValues: ['--max-subsystem-kb', '--max-turns'],
@@ -5206,6 +5319,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       if (!['1', '2', '3'].includes(stageRaw)) {
         throw new Error(`Invalid --stage "${stageRaw}": expected 1, 2, or 3`);
       }
+      const funnelSparkMode = parseOptionalSparkFlag(flags.get('--spark'));
       let maxTurns;
       const maxTurnsRaw = flags.get('--max-turns');
       if (maxTurnsRaw !== undefined) {
@@ -5215,14 +5329,10 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         }
         maxTurns = parsedTurns;
       }
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const {
         MAX_FUNNEL_OUTPUT_BYTES,
-        runStage0Index,
-        loadDossierCache,
-        planStage1SubsystemWaves,
-        planStage2SpecialistWaves,
-        planStage3VerifierWave,
+        planFunnelAudit,
         capFunnelPlanOutput,
       } = loadFunnelAudit();
       const auditName = flags.get('--name') || 'full-audit';
@@ -5238,67 +5348,42 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         return { ok: true, stdout: `${JSON.stringify(capped)}\n`, data: capped };
       };
 
-      if (stageRaw === '3') {
-        const s2Boards = splitCsv(flags.get('--stage2-boards'));
-        if (!s2Boards || s2Boards.length === 0) {
-          throw new Error('funnel plan --stage 3 requires --stage2-boards <p1,p2,...>');
-        }
-        const plan3 = planStage3VerifierWave(s2Boards, {
-          name: auditName,
-          host: flags.get('--host') || 'auto',
-          cwd: resolvedCwd,
-          maxTurns,
-          writeArtifacts: flags.has('--write-artifacts'),
-          env,
-        });
-        return formatPlanOut(plan3);
-      }
-
-      const stage0 = runStage0Index(resolvedCwd, {
-        target: splitCsv(flags.get('--target')),
-        graphPath: flags.get('--graph'),
-        maxSubsystemKb,
-      });
-      const cacheObj = loadDossierCache(resolvedCwd, auditName);
-
-      if (stageRaw === '1') {
-        const plan1 = planStage1SubsystemWaves(stage0, {
-          name: auditName,
-          host: flags.get('--host') || 'auto',
-          cwd: resolvedCwd,
-          cacheObj,
-          useCache: !flags.has('--no-cache'),
-          maxTurns,
-          writeArtifacts: flags.has('--write-artifacts'),
-          env,
-        });
-        return formatPlanOut(plan1);
-      }
-
       const rawStage2FeedMode = flags.get('--feed-mode');
       if (
+        stageRaw === '2' &&
         rawStage2FeedMode !== undefined &&
         !['board-feed', 'broadcast', 'pull-only'].includes(rawStage2FeedMode.trim().toLowerCase())
       ) {
         throw new Error(`Invalid --feed-mode "${rawStage2FeedMode}": expected board-feed, broadcast, or pull-only`);
       }
-      const plan2 = planStage2SpecialistWaves(stage0, cacheObj, {
+
+      const writeArtifactsOpt =
+        stageRaw === '2'
+          ? flags.has('--no-write-artifacts')
+            ? false
+            : flags.has('--write-artifacts')
+              ? true
+              : undefined
+          : flags.has('--write-artifacts');
+
+      const planned = planFunnelAudit(resolvedCwd, {
+        stage: stageRaw,
         name: auditName,
         host: flags.get('--host') || 'auto',
-        cwd: resolvedCwd,
+        target: splitCsv(flags.get('--target')),
         graphPath: flags.get('--graph'),
         buckets: splitCsv(flags.get('--buckets')),
         personas: splitCsv(flags.get('--personas')),
+        stage2Boards: splitCsv(flags.get('--stage2-boards')),
+        maxSubsystemKb,
         maxTurns,
         feedMode: rawStage2FeedMode ? rawStage2FeedMode.trim().toLowerCase() : undefined,
-        writeArtifacts: flags.has('--no-write-artifacts')
-          ? false
-          : flags.has('--write-artifacts')
-            ? true
-            : undefined,
+        useCache: !flags.has('--no-cache'),
+        writeArtifacts: writeArtifactsOpt,
+        sparkMode: funnelSparkMode,
         env,
       });
-      return formatPlanOut(plan2);
+      return formatPlanOut(planned);
     }
 
     if (sub === 'pr-plan') {
@@ -5324,12 +5409,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           '--max-files',
           '--max-turns',
           '--feed-mode',
+          '--spark',
           '--cwd',
         ],
         numericValues: ['--max-subsystem-kb', '--max-files', '--max-turns'],
       });
       const fullJson = flags.has('--full-json');
       const asJson = flags.has('--json') || fullJson;
+      const prSparkMode = parseOptionalSparkFlag(flags.get('--spark'));
       let prMaxTurns;
       const prMaxTurnsRaw = flags.get('--max-turns');
       if (prMaxTurnsRaw !== undefined) {
@@ -5346,14 +5433,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       ) {
         throw new Error(`Invalid --feed-mode "${rawFeedMode}": expected board-feed, broadcast, or pull-only`);
       }
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const {
         MAX_FUNNEL_OUTPUT_BYTES,
-        planIncrementalPrReview,
+        planPrFunnelAudit,
         capPrPlanOutput,
       } = loadFunnelAudit();
 
-      const prPlan = planIncrementalPrReview(resolvedCwd, {
+      const prPlan = planPrFunnelAudit(resolvedCwd, {
         baseRef: flags.get('--base') !== undefined ? flags.get('--base') : 'HEAD~1',
         name: flags.get('--name') || 'full-audit',
         host: flags.get('--host') || 'auto',
@@ -5368,6 +5455,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         useCache: !flags.has('--no-cache'),
         writeArtifacts: flags.has('--no-write-artifacts') ? false : flags.has('--write-artifacts'),
         includeWorkingTree: flags.has('--include-worktree'),
+        sparkMode: prSparkMode,
         env,
       });
 
@@ -5392,7 +5480,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       if (!boards || boards.length === 0) {
         throw new Error('funnel ingest requires --boards <p1,p2,...>');
       }
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const { runStage0Index, ingestStage1Boards } = loadFunnelAudit();
       const auditName = flags.get('--name') || 'full-audit';
       const stage0 = runStage0Index(resolvedCwd, {
@@ -6328,7 +6416,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         values: ['--file', '--cwd'],
       });
       const asJson = flags.has('--json');
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const rawIn = readStdin(MAX_STDIN_BYTES).trim();
       if (!rawIn) {
         throw new Error('Missing JSON or JSONL win payload on stdin');
@@ -6375,7 +6463,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         values: ['--file', '--persona', '--cwd'],
       });
       const asJson = flags.has('--json');
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const { MAX_HQ_OUTPUT_BYTES, resolveTelemetryDir, readWinsFromFile } = loadHqTelemetry();
       const targetFile = flags.get('--file')
         ? path.resolve(resolvedCwd, flags.get('--file'))
@@ -6514,7 +6602,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const modelsHelpText = [
       'Usage:',
       '  crew-flashmob models stats [--model <m>] [--task-type <t>] [--work-domain <d>] [--topology <t>] [--persona <p>] [--outcome <o>] [--group-by-version] [--limit <n>] [--offset <n>] [--json]',
-      '  crew-flashmob models record [--model <m>] [--harness <h>] [--task-type <t>] [--topology <t>] [--prompt-weight <w>] [--score <n>] [--json]',
+      '  crew-flashmob models record [--model <m>] [--harness <h>] [--task-type <t>] [--topology <t>] [--prompt-weight <w>] [--score <n>] [--spark-mode <off|auto|on>] [--spark-active <true|false>] [--spark-stage <stage>] [--spark-hypotheses <n>] [--json]',
       '  crew-flashmob models export --out <path> [--format json|ndjson] [--model <m>] [--cwd <d>] [--json]',
       '  crew-flashmob models recommend [--model <m>] [--task-type <t>] [--apply] [--json]',
       '  crew-flashmob models profile <show|set|reset|list> [--model <m>] [--harness <h>] [--prompt-weight <w>] [--prompt-style <s>] [--json]',
@@ -6654,16 +6742,20 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     }
 
     if (sub === 'record') {
+      const recordValueFlags = [
+        '--run-id', '--model', '--version', '--harness', '--task-type', '--work-domain', '--task-label', '--benchmark-id',
+        '--persona', '--lane', '--topology', '--prompt-weight', '--slices', '--score',
+        '--checks-passed', '--checks-total', '--vvu', '--retries', '--rejections',
+        '--wall-clock-ms', '--input-tokens', '--output-tokens', '--cached-tokens',
+        '--cost-usd', '--outcome', '--source', '--workspace-hash', '--failure-reason', '--exit-code', '--notes',
+        '--spark-mode', '--spark-active', '--spark-stage', '--spark-hypotheses',
+      ];
+      const recordBoolFlags = ['--json', '--success', '--failed', '--timed-out', '--timeout'];
       const flags = parseCommandFlags(subArgs, {
         commandName: 'models record',
-        booleans: ['--json', '--success', '--failed', '--timed-out', '--timeout'],
-        values: [
-          '--run-id', '--model', '--version', '--harness', '--task-type', '--work-domain', '--task-label', '--benchmark-id',
-          '--persona', '--lane', '--topology', '--prompt-weight', '--slices', '--score',
-          '--checks-passed', '--checks-total', '--vvu', '--retries', '--rejections',
-          '--wall-clock-ms', '--input-tokens', '--output-tokens', '--cached-tokens',
-          '--cost-usd', '--outcome', '--source', '--workspace-hash', '--failure-reason', '--exit-code', '--notes',
-        ],
+        booleans: recordBoolFlags,
+        values: recordValueFlags,
+        numericValues: ['--spark-hypotheses', '--exit-code', '--score'],
         allowFreeTextValues: ['--notes', '--failure-reason'],
       });
       const asJson = flags.has('--json');
@@ -6671,57 +6763,187 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       if (rawWsHashFlag !== undefined && !/^[0-9a-f]{16,64}$/i.test(String(rawWsHashFlag).trim())) {
         throw new Error('Invalid --workspace-hash: expected 16-char lowercase hex SHA-256 prefix (never a raw filesystem path)');
       }
+      const rawSparkModeFlag = flags.get('--spark-mode');
+      const rawSparkActiveFlag = flags.get('--spark-active');
+      const rawSparkStageFlag = flags.get('--spark-stage');
+      const rawSparkHypFlag = flags.get('--spark-hypotheses');
+      let parsedSparkHypotheses;
+      if (rawSparkHypFlag !== undefined) {
+        const trimmedHyp = String(rawSparkHypFlag).trim();
+        if (!/^\d+$/.test(trimmedHyp)) {
+          throw new Error(`Invalid --spark-hypotheses "${rawSparkHypFlag}": expected non-negative integer`);
+        }
+        parsedSparkHypotheses = Number.parseInt(trimmedHyp, 10);
+      }
+
       const explicitSourceFlag = flags.get('--source');
-      let payload;
-      if (flags.get('--model') || flags.get('--harness')) {
-        const isTimedOut = flags.has('--timed-out') || flags.has('--timeout');
-        payload = {
-          runId: flags.get('--run-id'),
-          modelId: flags.get('--model') || '',
-          modelVersion: flags.get('--version'),
-          harness: flags.get('--harness') || 'unknown',
-          taskType: flags.get('--task-type') || 'custom',
-          workDomain: flags.get('--work-domain'),
-          taskLabel: flags.get('--task-label'),
-          benchmarkId: flags.get('--benchmark-id'),
-          personaId: flags.get('--persona'),
-          lane: flags.get('--lane'),
-          topology: flags.get('--topology') || 'single-freehand',
-          promptWeight: flags.get('--prompt-weight') || 'lean',
-          sliceCount: flags.get('--slices') ? Number(flags.get('--slices')) : 1,
-          success: flags.has('--failed') || isTimedOut ? false : true,
-          outcome: flags.get('--outcome'),
-          runSource: explicitSourceFlag,
-          workspaceHash: rawWsHashFlag,
-          timedOut: isTimedOut,
-          failureReason: flags.get('--failure-reason'),
-          exitCode: flags.get('--exit-code') !== undefined ? Number(flags.get('--exit-code')) : undefined,
-          score: flags.get('--score') !== undefined ? Number(flags.get('--score')) : undefined,
-          checksPassed: flags.get('--checks-passed') ? Number(flags.get('--checks-passed')) : 0,
-          checksTotal: flags.get('--checks-total') ? Number(flags.get('--checks-total')) : 0,
-          vvu: flags.get('--vvu') ? Number(flags.get('--vvu')) : 0,
-          retries: flags.get('--retries') ? Number(flags.get('--retries')) : 0,
-          rejections: flags.get('--rejections') ? Number(flags.get('--rejections')) : 0,
-          wallClockMs: flags.get('--wall-clock-ms') ? Number(flags.get('--wall-clock-ms')) : 0,
-          inputTokens: flags.get('--input-tokens') ? Number(flags.get('--input-tokens')) : 0,
-          outputTokens: flags.get('--output-tokens') ? Number(flags.get('--output-tokens')) : 0,
-          cachedTokens: flags.get('--cached-tokens') ? Number(flags.get('--cached-tokens')) : 0,
-          costUsd: flags.get('--cost-usd') !== undefined ? Number(flags.get('--cost-usd')) : null,
-          notes: flags.get('--notes') || '',
-        };
-      } else {
-        const raw = readStdin();
-        if (Buffer.byteLength(raw, 'utf8') > MAX_STDIN_BYTES) {
+      const hasAnyRecordCliFlag =
+        recordValueFlags.some((f) => flags.get(f) !== undefined) ||
+        ['--success', '--failed', '--timed-out', '--timeout'].some((f) => flags.has(f));
+
+      const readOptionalStdinWhenFlagged = () => {
+        if (typeof io.stdin === 'string') return io.stdin;
+        if (typeof io.readStdin === 'function') return io.readStdin();
+        if (!hasAnyRecordCliFlag) return readStdin();
+        if (process.stdin && process.stdin.isTTY) return '';
+        // Non-blocking first-byte probe on fd 0: returns '' in 0 ms when an idle non-TTY test runner pipe has no piped JSON,
+        // while reading to EOF if stdin actually carries piped bytes.
+        const chunkSize = Math.min(STDIN_CHUNK_BYTES, Math.max(1, MAX_STDIN_BYTES + 1));
+        const buf = Buffer.allocUnsafe(chunkSize);
+        const chunks = [];
+        let total = 0;
+        let eagainRetries = 0;
+        while (true) {
+          const toRead = Math.min(chunkSize, MAX_STDIN_BYTES - total + 1);
+          let n = 0;
+          try {
+            n = fs.readSync(0, buf, 0, toRead, null);
+          } catch (err) {
+            if (err && err.code === 'EINTR') continue;
+            if (err && (err.code === 'EAGAIN' || err.code === 'EWOULDBLOCK')) {
+              if (total === 0) return '';
+              eagainRetries += 1;
+              if (eagainRetries > STDIN_MAX_EAGAIN_RETRIES) {
+                throw new Error('Timed out waiting for stdin (EAGAIN)');
+              }
+              Atomics.wait(STDIN_WAIT_ARRAY, 0, 0, STDIN_EAGAIN_WAIT_MS);
+              continue;
+            }
+            if (total === 0) return '';
+            throw err;
+          }
+          if (n === 0) break;
+          eagainRetries = 0;
+          total += n;
+          if (total > MAX_STDIN_BYTES) {
+            throw new Error(`Input exceeds ${MAX_STDIN_BYTES} byte limit`);
+          }
+          chunks.push(Buffer.from(buf.subarray(0, n)));
+        }
+        return Buffer.concat(chunks, total).toString('utf8');
+      };
+
+      const rawStdin = readOptionalStdinWhenFlagged();
+
+      let basePayload = null;
+      if (rawStdin && rawStdin.trim()) {
+        if (Buffer.byteLength(rawStdin, 'utf8') > MAX_STDIN_BYTES) {
           throw new Error(`Input exceeds ${MAX_STDIN_BYTES} byte limit`);
         }
-        payload = JSON.parse(raw);
+        const parsedStdin = JSON.parse(rawStdin);
+        if (!parsedStdin || typeof parsedStdin !== 'object' || Array.isArray(parsedStdin)) {
+          throw new Error('Model run record must be an object');
+        }
+        basePayload = parsedStdin;
+      } else if (!hasAnyRecordCliFlag) {
+        const fallbackRaw = readStdin();
+        if (Buffer.byteLength(fallbackRaw, 'utf8') > MAX_STDIN_BYTES) {
+          throw new Error(`Input exceeds ${MAX_STDIN_BYTES} byte limit`);
+        }
+        basePayload = JSON.parse(fallbackRaw);
       }
+
+      const isTimedOutFlag = flags.has('--timed-out') || flags.has('--timeout');
+      const hasExplicitOutcomeOrResult =
+        flags.has('--success') ||
+        flags.has('--failed') ||
+        isTimedOutFlag ||
+        flags.get('--outcome') !== undefined;
+      const detectedHarness = flags.get('--harness') || detectRuntimeHarness(env).host || 'unknown';
+
+      const cliOverlay = {
+        ...(flags.get('--run-id') !== undefined ? { runId: flags.get('--run-id') } : {}),
+        ...(flags.get('--model') !== undefined
+          ? { modelId: flags.get('--model') }
+          : (!basePayload ? { modelId: '' } : {})),
+        ...(flags.get('--version') !== undefined ? { modelVersion: flags.get('--version') } : {}),
+        ...(flags.get('--harness') !== undefined
+          ? { harness: flags.get('--harness') }
+          : (!basePayload ? { harness: detectedHarness } : {})),
+        ...(flags.get('--task-type') !== undefined
+          ? { taskType: flags.get('--task-type') }
+          : (!basePayload ? { taskType: 'custom' } : {})),
+        ...(flags.get('--work-domain') !== undefined ? { workDomain: flags.get('--work-domain') } : {}),
+        ...(flags.get('--task-label') !== undefined ? { taskLabel: flags.get('--task-label') } : {}),
+        ...(flags.get('--benchmark-id') !== undefined ? { benchmarkId: flags.get('--benchmark-id') } : {}),
+        ...(flags.get('--persona') !== undefined ? { personaId: flags.get('--persona') } : {}),
+        ...(flags.get('--lane') !== undefined ? { lane: flags.get('--lane') } : {}),
+        ...(flags.get('--topology') !== undefined
+          ? { topology: flags.get('--topology') }
+          : (!basePayload ? { topology: 'single-freehand' } : {})),
+        ...(flags.get('--prompt-weight') !== undefined
+          ? { promptWeight: flags.get('--prompt-weight') }
+          : (!basePayload ? { promptWeight: 'lean' } : {})),
+        ...(flags.get('--slices') !== undefined
+          ? { sliceCount: Number(flags.get('--slices')) }
+          : (!basePayload ? { sliceCount: 1 } : {})),
+        ...(hasExplicitOutcomeOrResult
+          ? { success: flags.has('--failed') || isTimedOutFlag ? false : true }
+          : (!basePayload ? { success: true } : {})),
+        ...(flags.get('--outcome') !== undefined ? { outcome: flags.get('--outcome') } : {}),
+        ...(explicitSourceFlag !== undefined ? { runSource: explicitSourceFlag } : {}),
+        ...(rawWsHashFlag !== undefined ? { workspaceHash: rawWsHashFlag } : {}),
+        ...(isTimedOutFlag ? { timedOut: true } : (!basePayload ? { timedOut: false } : {})),
+        ...(flags.get('--failure-reason') !== undefined ? { failureReason: flags.get('--failure-reason') } : {}),
+        ...(flags.get('--exit-code') !== undefined ? { exitCode: Number(flags.get('--exit-code')) } : {}),
+        ...(flags.get('--score') !== undefined ? { score: Number(flags.get('--score')) } : {}),
+        ...(flags.get('--checks-passed') !== undefined
+          ? { checksPassed: Number(flags.get('--checks-passed')) }
+          : (!basePayload ? { checksPassed: 0 } : {})),
+        ...(flags.get('--checks-total') !== undefined
+          ? { checksTotal: Number(flags.get('--checks-total')) }
+          : (!basePayload ? { checksTotal: 0 } : {})),
+        ...(flags.get('--vvu') !== undefined
+          ? { vvu: Number(flags.get('--vvu')) }
+          : (!basePayload ? { vvu: 0 } : {})),
+        ...(flags.get('--retries') !== undefined
+          ? { retries: Number(flags.get('--retries')) }
+          : (!basePayload ? { retries: 0 } : {})),
+        ...(flags.get('--rejections') !== undefined
+          ? { rejections: Number(flags.get('--rejections')) }
+          : (!basePayload ? { rejections: 0 } : {})),
+        ...(flags.get('--wall-clock-ms') !== undefined
+          ? { wallClockMs: Number(flags.get('--wall-clock-ms')) }
+          : (!basePayload ? { wallClockMs: 0 } : {})),
+        ...(flags.get('--input-tokens') !== undefined
+          ? { inputTokens: Number(flags.get('--input-tokens')) }
+          : (!basePayload ? { inputTokens: 0 } : {})),
+        ...(flags.get('--output-tokens') !== undefined
+          ? { outputTokens: Number(flags.get('--output-tokens')) }
+          : (!basePayload ? { outputTokens: 0 } : {})),
+        ...(flags.get('--cached-tokens') !== undefined
+          ? { cachedTokens: Number(flags.get('--cached-tokens')) }
+          : (!basePayload ? { cachedTokens: 0 } : {})),
+        ...(flags.get('--cost-usd') !== undefined
+          ? { costUsd: Number(flags.get('--cost-usd')) }
+          : (!basePayload ? { costUsd: null } : {})),
+        ...(rawSparkModeFlag !== undefined ? { microSparkMode: rawSparkModeFlag } : {}),
+        ...(rawSparkActiveFlag !== undefined ? { microSparkActive: rawSparkActiveFlag } : {}),
+        ...(rawSparkStageFlag !== undefined ? { microSparkTriggerStage: rawSparkStageFlag } : {}),
+        ...(parsedSparkHypotheses !== undefined ? { sparkHypothesesCount: parsedSparkHypotheses } : {}),
+        ...(flags.get('--notes') !== undefined
+          ? { notes: flags.get('--notes') }
+          : (!basePayload ? { notes: '' } : {})),
+      };
+
+      const payload = basePayload ? { ...basePayload, ...cliOverlay } : cliOverlay;
       const res = recordModelRun(payload, { env, strictRunSource: explicitSourceFlag !== undefined });
+      if (asJson) {
+        const jsonStdout = `${JSON.stringify(res)}\n`;
+        if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_MODEL_OUTPUT_BYTES) {
+          throw new Error(`models record JSON exceeds ${MAX_MODEL_OUTPUT_BYTES} byte stdout limit`);
+        }
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: jsonStdout,
+          data: res,
+        };
+      }
       return {
         ok: true,
-        stdout: asJson
-          ? `${JSON.stringify(res)}\n`
-          : `Recorded model run (${res.backend}): ${res.run.modelId}@${res.run.modelVersion} [${res.run.taskType}/${res.run.topology}/${res.run.promptWeight}] source=${res.run.runSource} outcome=${res.run.outcome} score=${res.run.score}% latency=${res.run.wallClockMs}ms\n`,
+        exitCode: 0,
+        stdout: `Recorded model run (${res.backend}): ${res.run.modelId}@${res.run.modelVersion} [${res.run.taskType}/${res.run.topology}/${res.run.promptWeight}] source=${res.run.runSource} outcome=${res.run.outcome} score=${res.run.score}% latency=${res.run.wallClockMs}ms\n`,
         data: res,
       };
     }
@@ -6982,7 +7204,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       if (!pattern) {
         throw new Error('Missing match pattern: usage `crew-flashmob graph match <pattern> [--in-blast-radius <file>] [--jobs <n>] [--json|--paths-only|-0]`');
       }
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const jobsRaw = flags.get('--jobs') !== undefined ? flags.get('--jobs') : flags.get('-j');
       const res = runCrewGraphMatch({
         cwd: resolvedCwd,
@@ -7058,7 +7280,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       const targets = flags.get('--targets')
         ? [...posTargets, ...flags.get('--targets').split(',').map((s) => s.trim()).filter(Boolean)]
         : posTargets;
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const jobsRaw = flags.get('--jobs') !== undefined ? flags.get('--jobs') : flags.get('-j');
       const res = runCrewGraphPaths({
         cwd: resolvedCwd,
@@ -7095,7 +7317,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         values: ['--jobs', '-j', '--cwd'],
         numericValues: ['--jobs', '-j'],
       });
-      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const jobsRaw = flags.get('--jobs') !== undefined ? flags.get('--jobs') : flags.get('-j');
       const rawInput = typeof io.stdin === 'string' ? io.stdin : readStdinBounded();
       const res = runCrewGraphBatch({
@@ -7429,6 +7651,340 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           )),
     ];
     return { ok: true, stdout: `${lines.join('\n')}\n`, data: payload };
+  }
+
+  if (cmd === 'brainstorm') {
+    const sub = args[0];
+    const subArgs = args.slice(1);
+    const bsHelp = [
+      'Usage:',
+      '  crew-flashmob brainstorm plan --prompt <text> [--name <slug>] [--host <id>] [--mode balanced|refine|first-principles] [--depth fast|standard|deep] [--with-critique] [--personas <csv>] [--constraints <csv>] [--assumptions <csv>] [--target <dir>] [--write-artifacts] [--cwd <d>] [--json]',
+      '  crew-flashmob brainstorm synthesize [--name <slug>] [--board <p>] [--session <p>] [--out <p>] [--cwd <d>] [--json]',
+      '  crew-flashmob brainstorm deepen --name <slug> [--picks IDEA-01,IDEA-02] [--steer <text>] [--host <id>] [--cwd <d>] [--json]',
+      '  crew-flashmob brainstorm promote --name <slug> [--picks IDEA-01] [--host <id>] [--owns <csv>] [--cwd <d>] [--json]',
+    ].join('\n');
+    if (!sub || sub === '-h' || sub === '--help') {
+      return { ok: true, exitCode: 0, stdout: `${bsHelp}\n` };
+    }
+
+    const {
+      MAX_BRAINSTORM_OUTPUT_BYTES,
+      planBrainstorm,
+      synthesizeBrainstorm,
+      deepenBrainstorm,
+      promoteBrainstormToPlanRequest,
+      renderBrainstormMarkdown,
+      capBrainstormOutput,
+    } = loadBrainstorm();
+
+    const splitCsv = (raw) =>
+      typeof raw === 'string' && raw.trim()
+        ? raw.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+
+    if (sub === 'plan') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'brainstorm plan',
+        booleans: ['--json', '--with-critique', '--write-artifacts', '--fast'],
+        values: ['--name', '--prompt', '--host', '--mode', '--depth', '--personas', '--constraints', '--assumptions', '--target', '--cwd'],
+        allowFreeTextValues: ['--prompt', '--constraints', '--assumptions'],
+      });
+      const asJson = flags.has('--json');
+      const promptText = flags.get('--prompt') || (typeof io.stdin === 'string' && io.stdin.trim()) || '';
+      if (!promptText) {
+        throw new Error('Missing required --prompt <text> (or stdin prompt) for `brainstorm plan`');
+      }
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
+      const hostFlag = flags.get('--host') || detectRuntimeHarness(env).host || 'codex';
+      const depthFlag = flags.has('--fast') ? 'fast' : flags.get('--depth') || 'standard';
+      const plan = planBrainstorm({
+        name: flags.get('--name'),
+        prompt: promptText,
+        host: hostFlag,
+        mode: flags.get('--mode') || 'balanced',
+        depth: depthFlag,
+        withCritique: flags.has('--with-critique'),
+        personas: splitCsv(flags.get('--personas')),
+        constraints: splitCsv(flags.get('--constraints')) || [],
+        assumptions: splitCsv(flags.get('--assumptions')) || [],
+        cwd: resolvedCwd,
+        target: flags.get('--target'),
+        writeArtifacts: flags.has('--write-artifacts'),
+        env,
+      });
+      const outObj = asJson ? capBrainstormOutput(plan, MAX_BRAINSTORM_OUTPUT_BYTES) : plan;
+      const humanLines = [
+        `CrewFlashMob Brainstorm Plan: ${plan.name} (mode=${plan.lensMode}, depth=${plan.depth}, waves=${plan.waveCount}, critique=${plan.withCritique})`,
+        `  Goal: ${plan.firstPrinciplesFrame.irreducibleGoal}`,
+        `  Hard Constraints: ${plan.firstPrinciplesFrame.hardConstraints.map((c) => `${c.id}=${c.text}`).join(' | ')}`,
+        `  Soft Assumptions: ${plan.firstPrinciplesFrame.softAssumptions.map((a) => `${a.id}=${a.text}`).join(' | ')}`,
+        ...plan.waves.map(
+          (w) => `  Wave ${w.wave} (${w.phase}): ${w.members.map((m) => `@${m.handle}[${m.displayName}]`).join(', ')}`
+        ),
+        `  Synthesize: ${plan.nextCommands.synthesize}`,
+      ];
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(outObj)}\n` : `${humanLines.join('\n')}\n`,
+        data: outObj,
+      };
+    }
+
+    if (sub === 'synthesize') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'brainstorm synthesize',
+        booleans: ['--json'],
+        values: ['--name', '--board', '--session', '--out', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
+      const synth = synthesizeBrainstorm({
+        name: flags.get('--name'),
+        boardPath: flags.get('--board'),
+        sessionPath: flags.get('--session'),
+        outPath: flags.get('--out'),
+        cwd: resolvedCwd,
+      });
+      const outObj = asJson ? capBrainstormOutput(synth, MAX_BRAINSTORM_OUTPUT_BYTES) : synth;
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(outObj)}\n` : renderBrainstormMarkdown(synth),
+        data: outObj,
+      };
+    }
+
+    if (sub === 'deepen') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'brainstorm deepen',
+        booleans: ['--json'],
+        values: ['--name', '--picks', '--steer', '--host', '--cwd'],
+        allowFreeTextValues: ['--steer'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
+      const deepened = deepenBrainstorm({
+        name: flags.get('--name'),
+        picks: splitCsv(flags.get('--picks')) || [],
+        steer: flags.get('--steer') || '',
+        host: flags.get('--host'),
+        cwd: resolvedCwd,
+        env,
+      });
+      const outObj = asJson ? capBrainstormOutput(deepened, MAX_BRAINSTORM_OUTPUT_BYTES) : deepened;
+      const human = [
+        `CrewFlashMob Brainstorm Deepen: ${deepened.name} (picks=${deepened.selectedIdeaIds.join(',')})`,
+        `  Members: ${deepened.members.map((m) => `@${m.handle}[${m.displayName}]`).join(', ')}`,
+        `  Promote: ${deepened.promoteCommand}`,
+      ].join('\n');
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(outObj)}\n` : `${human}\n`,
+        data: outObj,
+      };
+    }
+
+    if (sub === 'promote') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'brainstorm promote',
+        booleans: ['--json'],
+        values: ['--name', '--picks', '--host', '--owns', '--cwd'],
+      });
+      const asJson = flags.has('--json');
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
+      const promoted = promoteBrainstormToPlanRequest({
+        name: flags.get('--name'),
+        picks: splitCsv(flags.get('--picks')) || [],
+        host: flags.get('--host'),
+        targetOwns: splitCsv(flags.get('--owns')),
+        cwd: resolvedCwd,
+      });
+      const outObj = asJson ? capBrainstormOutput(promoted, MAX_BRAINSTORM_OUTPUT_BYTES) : promoted;
+      const human = [
+        `CrewFlashMob Brainstorm Promoted -> ${promoted.flashmobRequest.name} (${promoted.promotedIdeaIds.join(', ')})`,
+        `  Slices (${promoted.flashmobRequest.slices.length}): ${promoted.flashmobRequest.slices.map((s) => `${s.id}(${s.lane})`).join(', ')}`,
+        `  Note: ${promoted.note}`,
+      ].join('\n');
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(outObj)}\n` : `${human}\n`,
+        data: outObj,
+      };
+    }
+
+    throw new Error(`Unknown brainstorm subcommand "${sub}".\n${bsHelp}`);
+  }
+
+  if (cmd === 'microspark') {
+    const sub = args[0];
+    const subArgs = args.slice(1);
+    const msHelp = [
+      'Usage:',
+      '  crew-flashmob microspark status [--json]',
+      '  crew-flashmob microspark enable [--persona <id|csv>] [--mode auto|on|off] [--lens-mode balanced|refine|first-principles] [--standalone|--no-standalone] [--json]',
+      '  crew-flashmob microspark disable [--persona <id|csv>] [--no-standalone] [--json]',
+      '  crew-flashmob microspark toggle [--persona <id|csv>] [--json]',
+      '  crew-flashmob microspark plan --prompt <text> [--context audit|testing|architecture|repair|pr-review|standalone|general] [--personas <csv>] [--host <id>] [--lens-mode balanced|refine|first-principles] [--spark auto|on|off] [--context-summary <text>] [--cwd <d>] [--json]',
+      '  crew-flashmob microspark persona-contract [--persona <id|all>] [--json]',
+      '  crew-flashmob microspark reset [--json]',
+    ].join('\n');
+    if (!sub || sub === '-h' || sub === '--help') {
+      return { ok: true, exitCode: 0, stdout: `${msHelp}\n` };
+    }
+
+    const {
+      MAX_BRAINSTORM_OUTPUT_BYTES,
+      summarizeMicroSparkStatus,
+      setMicroSparkEnabled,
+      resetMicroSparkConfig,
+      planMicroSpark,
+      buildStandalonePersonaContract,
+      capBrainstormOutput,
+    } = loadBrainstorm();
+
+    const splitCsv = (raw) =>
+      typeof raw === 'string' && raw.trim()
+        ? raw.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+
+    if (sub === 'status') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'microspark status',
+        booleans: ['--json'],
+      });
+      const asJson = flags.has('--json');
+      const status = summarizeMicroSparkStatus(env);
+      const outObj = asJson ? capBrainstormOutput(status, MAX_BRAINSTORM_OUTPUT_BYTES) : status;
+      const human = [
+        `CrewFlashMob Micro-Spark Status: enabled=${status.enabled} | mode=${status.defaultMode} | standalone=${status.standaloneEnabled} | lensMode=${status.defaultLensMode}`,
+        `  Enabled Personas: ${status.enabledPersonaCount}/16${status.disabledPersonas.length > 0 ? ` (disabled: ${status.disabledPersonas.join(', ')})` : ''}`,
+      ].join('\n');
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(outObj)}\n` : `${human}\n`,
+        data: outObj,
+      };
+    }
+
+    if (sub === 'enable' || sub === 'disable' || sub === 'toggle') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: `microspark ${sub}`,
+        booleans: ['--json', '--standalone', '--no-standalone'],
+        values: ['--persona', '--personas', '--mode', '--lens-mode'],
+      });
+      const asJson = flags.has('--json');
+      const personaCsv = flags.get('--persona') || flags.get('--personas');
+      const standaloneOpt = flags.has('--standalone')
+        ? true
+        : flags.has('--no-standalone')
+          ? false
+          : undefined;
+      const saved = setMicroSparkEnabled({
+        enabled: sub === 'enable',
+        toggle: sub === 'toggle',
+        personas: splitCsv(personaCsv),
+        standalone: standaloneOpt,
+        defaultMode: flags.get('--mode'),
+        defaultLensMode: flags.get('--lens-mode'),
+        env,
+      });
+      const status = summarizeMicroSparkStatus(env);
+      const payload = { ok: true, action: sub, config: saved, status };
+      const outObj = asJson ? capBrainstormOutput(payload, MAX_BRAINSTORM_OUTPUT_BYTES) : payload;
+      const human = `Micro-Spark ${sub}: enabled=${status.enabled}, mode=${status.defaultMode}, standalone=${status.standaloneEnabled}, enabledPersonas=${status.enabledPersonaCount}/16${status.disabledPersonas.length > 0 ? ` (disabled: ${status.disabledPersonas.join(', ')})` : ''}`;
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(outObj)}\n` : `${human}\n`,
+        data: outObj,
+      };
+    }
+
+    if (sub === 'reset') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'microspark reset',
+        booleans: ['--json'],
+      });
+      const asJson = flags.has('--json');
+      const saved = resetMicroSparkConfig(env);
+      const payload = { ok: true, action: 'reset', config: saved };
+      const outObj = asJson ? capBrainstormOutput(payload, MAX_BRAINSTORM_OUTPUT_BYTES) : payload;
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(outObj)}\n` : `Micro-Spark config reset to defaults (enabled=${saved.enabled}, mode=${saved.defaultMode}, standalone=${saved.standaloneEnabled}).\n`,
+        data: outObj,
+      };
+    }
+
+    if (sub === 'persona-contract') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'microspark persona-contract',
+        booleans: ['--json'],
+        values: ['--persona'],
+      });
+      const asJson = flags.has('--json');
+      const contract = buildStandalonePersonaContract(flags.get('--persona') || 'all', { env });
+      const outObj = asJson ? capBrainstormOutput(contract, MAX_BRAINSTORM_OUTPUT_BYTES) : contract;
+      const human = [
+        `Crew Micro-Spark Persona Contract (${contract.count} persona(s), globalEnabled=${contract.globalEnabled}, standaloneEnabled=${contract.standaloneEnabled})`,
+        ...contract.personas.map(
+          (p) => `  - ${p.handle} (${p.id}): crew=${p.enabledInCrew}, standalone=${p.enabledStandalone}, wave1=${p.allowedInWave1Divergence} — ${p.lens}`
+        ),
+      ].join('\n');
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(outObj)}\n` : `${human}\n`,
+        data: outObj,
+      };
+    }
+
+    if (sub === 'plan') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'microspark plan',
+        booleans: ['--json'],
+        values: ['--prompt', '--context', '--context-summary', '--personas', '--host', '--lens-mode', '--spark', '--cwd'],
+        allowFreeTextValues: ['--prompt', '--context-summary'],
+      });
+      const asJson = flags.has('--json');
+      const promptText = flags.get('--prompt') || (typeof io.stdin === 'string' && io.stdin.trim()) || '';
+      if (!promptText) {
+        throw new Error('Missing required --prompt <text> (or stdin prompt) for `microspark plan`');
+      }
+      const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
+      const hostFlag = flags.get('--host') || detectRuntimeHarness(env).host || 'codex';
+      const msSparkMode = parseOptionalSparkFlag(flags.get('--spark'));
+      const sparkPlan = planMicroSpark({
+        prompt: promptText,
+        contextKind: flags.get('--context') || 'general',
+        contextSummary: flags.get('--context-summary') || '',
+        personas: splitCsv(flags.get('--personas')),
+        host: hostFlag,
+        lensMode: flags.get('--lens-mode'),
+        sparkFlag: msSparkMode,
+        cwd: resolvedCwd,
+        env: msSparkMode ? { ...env, CREW_MICROSPARK: msSparkMode === 'off' ? '' : msSparkMode } : env,
+      });
+      const outObj = asJson ? capBrainstormOutput(sparkPlan, MAX_BRAINSTORM_OUTPUT_BYTES) : sparkPlan;
+      const human = [
+        `CrewFlashMob Micro-Spark Plan (context=${sparkPlan.contextKind}, enabled=${sparkPlan.enabled}, lenses=${sparkPlan.members.length}, estTokens=${sparkPlan.estimatedTokens})`,
+        `  Goal: ${sparkPlan.firstPrinciplesFrame.irreducibleGoal}`,
+        ...sparkPlan.members.map((m) => `  - @${m.handle} (${m.displayName}): ${m.lens}`),
+      ].join('\n');
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? `${JSON.stringify(outObj)}\n` : `${human}\n`,
+        data: outObj,
+      };
+    }
+
+    throw new Error(`Unknown microspark subcommand "${sub}".\n${msHelp}`);
   }
 
   throw new Error(`Unknown command: ${cmd}`);
