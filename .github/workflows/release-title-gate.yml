@@ -1,0 +1,38 @@
+name: Hard Release Gate — Descriptive Release Title & Notes
+
+on:
+  release:
+    types:
+      - created
+      - edited
+      - published
+
+permissions:
+  contents: read
+
+jobs:
+  release-title-gate:
+    name: Enforce Descriptive Release Title & Written Notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate release title and notes fail-closed
+        env:
+          RELEASE_TITLE: ${{ github.event.release.name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+        run: |
+          node scripts/release-gate.js --check \
+            --title "$RELEASE_TITLE" \
+            --version "$RELEASE_TAG" \
+            --notes-env RELEASE_BODY

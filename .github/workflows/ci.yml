@@ -43,6 +43,9 @@ jobs:
       - name: Enforce continuous learning loop, auto-telemetry & lessons gate
         run: npm run test:learning-loop
 
+      - name: Enforce descriptive release title & manifest lockstep gate
+        run: npm run test:release-title
+
   test:
     name: Test (Node ${{ matrix.node-version }})
     needs: lazy-plugin-gate
@@ -74,6 +77,9 @@ jobs:
 
       - name: Run continuous learning loop, auto-telemetry & lessons gate
         run: npm run test:learning-loop
+
+      - name: Run descriptive release title & manifest lockstep gate
+        run: npm run test:release-title
 
       - name: Run full test suite
         run: npm test
