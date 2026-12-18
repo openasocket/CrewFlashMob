@@ -28,7 +28,7 @@
   <img src="https://img.shields.io/badge/board-Idempotent%20Monotonic%20board.md-9A3412?style=flat-square&labelColor=F4EFE6&color=9A3412" alt="Idempotent Monotonic board.md">
   <img src="https://img.shields.io/badge/antigravity-1%C3%97%20Skills--Only%20Quota%20Guard-C84B31?style=flat-square&labelColor=F4EFE6&color=C84B31" alt="1x Skills-Only Quota Guard">
   <img src="https://img.shields.io/badge/harnesses-9%20Harnesses%20%C2%B7%20Zero%20Deps-B45309?style=flat-square&labelColor=F4EFE6&color=B45309" alt="9 Harnesses, Zero Dependencies">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.8.0%20%C2%B7%20AGPL--3.0-1F7A53?style=flat-square&labelColor=F4EFE6&color=1F7A53" alt="v0.8.0 AGPL-3.0-only"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.9.0%20%C2%B7%20AGPL--3.0-1F7A53?style=flat-square&labelColor=F4EFE6&color=1F7A53" alt="v0.9.0 AGPL-3.0-only"></a>
 </p>
 
 <p align="center">
@@ -41,7 +41,7 @@
 
 <p align="center">
   <strong>Disjoint parallel execution, deterministic path-conflict guards, independent read-only verification, and zero-dependency cross-harness orchestration.</strong><br>
-  <sub>Standalone coordinator plugin, slash skills (<code>/crew</code> · <code>/crew-plan</code> · <code>/crew-flashmob</code> · <code>/crew-mob</code>), and deterministic planner CLI for the <strong>Crew Universe</strong>.</sub>
+  <sub>Standalone coordinator plugin, slash skills (<code>/crew</code> · <code>/crew-plan</code> · <code>/crew-flashmob</code> · <code>/crew-mob</code> · <code>/crew-brainstorm</code>), and deterministic planner CLI for the <strong>Crew Universe</strong>.</sub>
 </p>
 
 | **Ensemble Emblem & App Icon** | **Verification Seal & Adaptive Badge** |
@@ -64,13 +64,24 @@ If the full `crew` Rust CLI is also installed on `PATH`, the skills interoperate
 | [`/crew-plan`](skills/crew-plan/SKILL.md) | Break a task into 1–8 disjoint slices + verifiers and preview ownership before running | **No** (plan only) |
 | [`/crew-flashmob`](skills/crew-flashmob/SKILL.md) | Run parallel independent slices across installed Crew personas on a shared board | **Yes** |
 | [`/crew-mob`](skills/crew-mob/SKILL.md) | Shorthand alias for `/crew-flashmob` | **Yes** |
+| [`/crew-brainstorm`](skills/crew-brainstorm/SKILL.md) | Read-only multi-lens brainstorming (`balanced`, `refine`, `first-principles`) + Micro-Spark toggle | **Read-only** |
 
 ## Quick Install (All Detected Local Harnesses)
 
+> **Windows or Claude Desktop only (no Node.js / no terminal)?** See [`INSTALL.md` — Scenario 1 (Claude Desktop without Node.js)](INSTALL.md#scenario-1-windows--macos--claude-desktop-only-no-nodejs) for zero-Node **Skill ZIP upload** and in-app `/plugin marketplace add openasocket/CrewFlashMob` setup, plus **Windows PowerShell**, **locked-down/no-admin corporate PC**, and **WSL2** guides.
+
 ### Install CrewFlashMob + All 16 Public Crew Personas (Recommended)
 
+**macOS / Linux / WSL2:**
 ```bash
 git clone https://github.com/openasocket/CrewFlashMob.git && cd CrewFlashMob && node scripts/install-personas.js
+```
+
+**Windows (PowerShell):** *(install Node & Git first if missing: `winget install -e --id OpenJS.NodeJS.LTS` and `winget install -e --id Git.Git` — see [`INSTALL.md`](INSTALL.md#scenario-2-windows--powershell-full-cli--all-16-personas) for adding `%USERPROFILE%\.local\bin` to `PATH`)*
+```powershell
+git clone https://github.com/openasocket/CrewFlashMob.git
+Set-Location CrewFlashMob
+node scripts/install-personas.js
 ```
 
 Choose **All 16**, the **Founding 5**, **any custom selection**, or an **interactive picker**:
