@@ -1389,7 +1389,7 @@ function formatUsage() {
     '  pack [--files <p1,p2>] [--plan <p> --slice <h>] [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
     '                               Pre-baked 1-hop graph callers/callees, exported signatures, optional structural matches/sinks, and matching tests (<= 8 KiB stdout, <= 16 KiB --out)',
     '  context-pack [options]       Alias for `pack`',
-    '  gate [--handle <h>] [--plan <p>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--graph-pattern <expr>] [--graph-sinks] [--jobs <n>] [--cwd <d>] [--json]',
+    '  gate [--handle <h>] [--plan <p>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--graph-pattern <expr>] [--graph-sinks] [--require-graph] [--jobs <n>] [--cwd <d>] [--json]',
     '                               Mechanical pre-review gate: ownership, LOC/file budget, O(N) sink scan, optional graph pattern/sinks, <=1KiB condensed test failure (<= 8 KiB)',
     '  route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--spark auto|on|off] [--cwd <d>] [--json]',
     '                               Deterministic <10ms $0 topology router: graph blast radius + trust boundaries + SQLite model_runs + Micro-Spark gating (<= 8 KiB)',
@@ -3464,7 +3464,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'gate') {
     const gateHelpText = [
       'Usage:',
-      '  crew-flashmob gate [--handle <h>] [--plan <plan.json>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>|--max-changed-files <n>] [--test-cmd <cmd>] [--timeout-ms <ms>] [--allowlist <rules>] [--wcag-html <path>|--wcag-url <loopback-url>] [--wcag-always] [--no-advisories] [--graph-pattern <expr>] [--graph-sinks] [--jobs <n>] [--max-bytes <n>] [--fail-fast] [--cwd <d>] [--json]',
+      '  crew-flashmob gate [--handle <h>] [--plan <plan.json>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>|--max-changed-files <n>] [--test-cmd <cmd>] [--timeout-ms <ms>] [--allowlist <rules>] [--wcag-html <path>|--wcag-url <loopback-url>] [--wcag-always] [--no-advisories] [--graph-pattern <expr>] [--graph-sinks] [--require-graph] [--jobs <n>] [--max-bytes <n>] [--fail-fast] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.includes('-h') || args.includes('--help')) {
       return { ok: true, exitCode: 0, stdout: `${gateHelpText}\n` };
@@ -3476,6 +3476,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--json',
         '--fail-fast',
         '--graph-sinks',
+        '--require-graph',
         '--wcag-always',
         '--no-advisories',
         '--no-sql-check',
@@ -3507,6 +3508,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const asJson = flags.has('--json');
     const failFast = flags.has('--fail-fast');
     const includeGraphSinks = flags.has('--graph-sinks');
+    const requireGraph = flags.has('--require-graph');
     const wcagAlways = flags.has('--wcag-always');
     const advisoriesEnabled = !flags.has('--no-advisories');
     const checkSqlInterpolation = !flags.has('--no-sql-check');
@@ -3634,6 +3636,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       checkPolyglotHygiene,
       graphPattern: graphPatternFlag,
       includeGraphSinks,
+      requireGraph,
       jobs: jobsFlag,
       failFast,
       maxBytes: effectiveMaxBytes,
@@ -7165,17 +7168,65 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'graph') {
     const sub = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : 'status';
     const subArgs = args[0] && !args[0].startsWith('-') ? args.slice(1) : args;
-    if (!['status', 'build', 'refresh', 'claim', 'match', 'paths', 'batch'].includes(sub)) {
-      throw new Error(`Unknown graph subcommand: ${sub} (expected: status, build, refresh, claim, match, paths, batch)`);
+    if (!['status', 'build', 'refresh', 'claim', 'upgrade', 'match', 'paths', 'batch'].includes(sub)) {
+      throw new Error(`Unknown graph subcommand: ${sub} (expected: status, build, refresh, claim, upgrade, match, paths, batch)`);
     }
     const {
       claimGraphOwnership,
       getGraphOwnershipStatus,
+      upgradeCrewGraphBinary,
       runFlashmobGraphBuild,
       runCrewGraphMatch,
       runCrewGraphBatch,
       runCrewGraphPaths,
     } = loadGraphOwner();
+
+    if (sub === 'upgrade') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'graph upgrade',
+        booleans: ['--json', '--check-only', '--check', '--dry-run', '--force', '--enclave'],
+        values: ['--version'],
+      });
+      const asJson = flags.has('--json');
+      const checkOnly = flags.has('--check-only') || flags.has('--check');
+      const dryRun = flags.has('--dry-run');
+      const force = flags.has('--force');
+      const enclave = flags.has('--enclave');
+      const targetVersion = flags.get('--version') || undefined;
+      return {
+        ok: true,
+        stdout: '',
+        asyncTask: async () => {
+          const res = await upgradeCrewGraphBinary({
+            env,
+            checkOnly,
+            dryRun,
+            force,
+            enclave,
+            targetVersion,
+            fetchJsonFn: io.fetchJsonFn,
+            downloadFn: io.downloadFn,
+            spawnFn: io.spawnFn,
+          });
+          let human;
+          if (res.action === 'up-to-date') {
+            human = `crew-graph is up to date (v${res.installedVersion}, latest v${res.latestVersion}).\n`;
+          } else if (res.action === 'update-available' || res.action === 'would-upgrade') {
+            human = `crew-graph update available: ${res.installedVersion ? `v${res.installedVersion}` : 'not installed'} -> v${res.latestVersion} (${res.method}${res.asset ? `: ${res.asset}` : ''}). Run \`crew-flashmob graph upgrade\` to install.\n`;
+          } else if (res.action === 'upgraded') {
+            human = `crew-graph upgraded (${res.method}): ${res.previousVersion ? `v${res.previousVersion}` : 'new'} -> v${res.installedVersion}.\n`;
+          } else {
+            human = `crew-graph upgrade (${res.action}): ${res.error || 'failed'}\n`;
+          }
+          return {
+            ok: Boolean(res.ok),
+            exitCode: res.ok ? 0 : 1,
+            stdout: asJson ? `${JSON.stringify(res)}\n` : human,
+            data: res,
+          };
+        },
+      };
+    }
 
     if (sub === 'match') {
       const valueFlags = new Set(['--in-blast-radius', '--file', '--prefix', '--direction', '--depth', '--lang', '--top', '--jobs', '-j', '--cwd', '--pattern']);
@@ -7375,11 +7426,17 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     }
 
     const status = getGraphOwnershipStatus({ cwd: resolvedCwd, env });
+    const binVerStr = status.binary.version
+      ? `v${status.binary.version}${status.binary.outdated ? ` (OUTDATED; min v${status.binary.minRecommendedVersion}${status.binary.cachedLatestVersion ? `, latest v${status.binary.cachedLatestVersion}` : ''} — run \`crew-flashmob graph upgrade\`)` : ''}`
+      : 'available';
+    const staleGenStr = status.repoGraph.staleGeneratorVersion
+      ? `, STALE-GENERATOR (built by v${status.repoGraph.generatorVersion} < v${status.binary.version}; run \`crew-flashmob graph refresh\`)`
+      : '';
     const lines = [
       `CrewFlashMob Graph Ownership: ${status.ownedByFlashmob ? 'owned by crew-flashmob' : (status.globalOwner.owner || 'unclaimed (solo-persona mode)')}`,
       `  Owner Marker : ${status.globalOwner.ownerFile} (${status.globalOwner.exists ? `owner=${status.globalOwner.owner}` : 'not set'})`,
-      `  Binary       : ${status.binary.name} (${status.binary.available ? 'available' : 'missing; install via `node scripts/install-tools.js --tools crew-graph`'})`,
-      `  Repo Graph   : ${status.repoGraph.path} (${status.repoGraph.present ? `source=${status.repoGraph.source}, owner=${status.repoGraph.owner || 'unknown'}, nodes=${status.repoGraph.nodeCount ?? '?'}, edges=${status.repoGraph.edgeCount ?? '?'}` : 'absent'})`,
+      `  Binary       : ${status.binary.name} (${status.binary.available ? binVerStr : 'missing; install via `node scripts/install-tools.js --tools crew-graph`'})`,
+      `  Repo Graph   : ${status.repoGraph.path} (${status.repoGraph.present ? `source=${status.repoGraph.source}, owner=${status.repoGraph.owner || 'unknown'}, nodes=${status.repoGraph.nodeCount ?? '?'}, edges=${status.repoGraph.edgeCount ?? '?'}${staleGenStr}` : 'absent'})`,
     ];
     return {
       ok: true,

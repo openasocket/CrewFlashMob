@@ -22,6 +22,12 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { getHomeDir } = require('../lib/fs-safe');
+const {
+  MIN_CREW_GRAPH_VERSION,
+  compareSemver,
+  getCrewGraphVersion,
+  isEnclaveBlocked,
+} = require('../lib/graph-owner');
 
 const MAX_INSTALL_OUTPUT_BYTES = 8192;
 const ALLOWED_WIN_PATHEXT = Object.freeze(['.exe', '.cmd', '.bat', '.com']);
@@ -119,6 +125,7 @@ const TOOL_CATALOG = Object.freeze({
     name: 'CrewGraph',
     category: 'graph',
     binaries: Object.freeze(['crew-graph']),
+    minVersion: MIN_CREW_GRAPH_VERSION,
     description: 'Standalone pure-Rust 25-language code-graph builder (AGPL-3.0-only) producing .crew/graph.json',
     homepage: 'https://github.com/openasocket/crew-graph',
   }),
@@ -546,6 +553,8 @@ function buildInstallPlan(options = {}) {
     categories: options.categories || [],
   });
   const noSudo = Boolean(options.noSudo);
+  const upgrade = Boolean(options.upgrade);
+  const enclave = isEnclaveBlocked(env, Boolean(options.enclave));
   const isRoot = typeof options.isRoot === 'boolean'
     ? options.isRoot
     : (typeof process.getuid === 'function' ? process.getuid() === 0 : false);
@@ -555,7 +564,38 @@ function buildInstallPlan(options = {}) {
     const installedPath = options.skipDetectInstalled
       ? null
       : detectToolBinary(id, env, { platform, includeDefaultDirs: options.includeDefaultDirs });
+    const installedVersion =
+      installedPath && id === 'crew-graph' && !options.skipVersionProbe
+        ? getCrewGraphVersion(installedPath, { env, spawnFn: options.versionSpawnFn })
+        : null;
+    const minVersion = spec.minVersion || null;
+    const outdated = Boolean(
+      installedVersion && minVersion && compareSemver(installedVersion, minVersion) < 0
+    );
     const plan = resolveInstallCommand(id, { platform, managers, noSudo, isRoot });
+    const wantsUpgrade = Boolean(installedPath && upgrade);
+    const effectiveArgs = plan
+      ? (wantsUpgrade && plan.manager === 'cargo' && !plan.args.includes('--force')
+          ? [...plan.args.slice(0, -1), '--force', plan.args[plan.args.length - 1]]
+          : [...plan.args])
+      : [];
+    const effectiveCommand = plan && plan.display
+      ? (wantsUpgrade && plan.manager === 'cargo' && !plan.args.includes('--force')
+          ? `${plan.manager} ${effectiveArgs.join(' ')}`
+          : plan.display)
+      : null;
+
+    let action;
+    if (installedPath && !wantsUpgrade) {
+      action = 'already-installed';
+    } else if (enclave) {
+      action = 'blocked-enclave';
+    } else if (plan && plan.binary) {
+      action = wantsUpgrade ? 'upgrade' : 'install';
+    } else {
+      action = 'manual-required';
+    }
+
     return {
       id,
       name: spec.name,
@@ -563,15 +603,16 @@ function buildInstallPlan(options = {}) {
       binaries: [...spec.binaries],
       installed: Boolean(installedPath),
       installedPath: installedPath || null,
-      action: installedPath
-        ? 'already-installed'
-        : (plan && plan.binary ? 'install' : 'manual-required'),
+      ...(minVersion ? { installedVersion, minVersion, outdated } : {}),
+      action,
       manager: plan ? plan.manager : null,
       binary: plan ? plan.binary : null,
-      args: plan ? [...plan.args] : [],
+      args: effectiveArgs,
       usesSudo: Boolean(plan && plan.usesSudo),
-      command: plan ? plan.display : null,
-      note: plan ? plan.note : null,
+      command: effectiveCommand,
+      note: enclave && action === 'blocked-enclave'
+        ? `Remote ${wantsUpgrade ? 'upgrade' : 'install'} blocked in enclave/no-network mode.`
+        : (plan ? plan.note : null),
       homepage: plan ? plan.homepage : spec.homepage,
       suggestedManagers: (plan && plan.suggestedManagers) ? [...plan.suggestedManagers] : [],
     };
@@ -579,10 +620,13 @@ function buildInstallPlan(options = {}) {
 
   return {
     platform,
+    enclave,
+    upgrade,
     managers: Object.keys(managers).sort(),
     totalSelected: items.length,
-    alreadyInstalled: items.filter((i) => i.installed).length,
-    toInstall: items.filter((i) => i.action === 'install').length,
+    alreadyInstalled: items.filter((i) => i.installed && i.action === 'already-installed').length,
+    outdatedCount: items.filter((i) => Boolean(i.outdated)).length,
+    toInstall: items.filter((i) => i.action === 'install' || i.action === 'upgrade').length,
     manualRequired: items.filter((i) => i.action === 'manual-required').length,
     items,
   };
@@ -778,6 +822,12 @@ function executeInstallPlan(plan, options = {}) {
       if (onProgress) onProgress(rec);
       continue;
     }
+    if (item.action === 'blocked-enclave') {
+      const rec = { ...item, status: 'blocked-enclave', ok: false };
+      results.push(rec);
+      if (onProgress) onProgress(rec);
+      continue;
+    }
     if (item.action === 'manual-required' || !item.binary) {
       const rec = { ...item, status: 'manual-required', ok: false };
       results.push(rec);
@@ -785,7 +835,7 @@ function executeInstallPlan(plan, options = {}) {
       continue;
     }
     if (dryRun) {
-      const rec = { ...item, status: 'would-install', ok: true };
+      const rec = { ...item, status: item.action === 'upgrade' ? 'would-upgrade' : 'would-install', ok: true };
       results.push(rec);
       if (onProgress) onProgress(rec);
       continue;
@@ -857,6 +907,8 @@ function parseCliArgs(argv = []) {
   const opts = {
     dryRun: false,
     checkOnly: false,
+    upgrade: false,
+    enclave: false,
     json: false,
     noSudo: false,
     failFast: false,
@@ -873,6 +925,10 @@ function parseCliArgs(argv = []) {
     } else if (a === '--check' || a === '--list') {
       opts.checkOnly = true;
       opts.dryRun = true;
+    } else if (a === '--upgrade' || a === '--update') {
+      opts.upgrade = true;
+    } else if (a === '--enclave') {
+      opts.enclave = true;
     } else if (a === '--json') {
       opts.json = true;
     } else if (a === '--no-sudo') {
@@ -928,6 +984,8 @@ function formatUsage() {
     'Options:',
     '  --check, --list                 Show installed vs. missing status for local CLI tools',
     '  --dry-run                       Preview exact install plan without installing anything',
+    '  --upgrade, --update             Upgrade already-installed tools (e.g., crew-graph via cargo --force / release)',
+    '  --enclave                       Hard-block remote downloads/installs (local check only)',
     '  --category <csv>                Filter by category: graph, context, telemetry, all',
     '  --tools <csv>                   Install specific tool IDs only (comma-separated)',
     '  --platform <darwin|linux|win32> Override OS target for --check/--dry-run inspection',
@@ -969,9 +1027,13 @@ function runCli(argv = process.argv.slice(2), io = {}) {
       categories: opts.categories,
       tools: opts.tools,
       noSudo: opts.noSudo,
+      upgrade: opts.upgrade,
+      enclave: opts.enclave,
       managers: io.managers,
       includeDefaultDirs: io.includeDefaultDirs,
       skipDetectInstalled: io.skipDetectInstalled,
+      skipVersionProbe: io.skipVersionProbe,
+      versionSpawnFn: io.versionSpawnFn,
       isRoot: io.isRoot,
     });
   } catch (err) {
@@ -999,9 +1061,14 @@ function runCli(argv = process.argv.slice(2), io = {}) {
       const idCol = rec.id.padEnd(14);
       const catCol = rec.category.padEnd(9);
       if (rec.status === 'skipped-installed') {
-        stdout(`  [ok]      ${idCol} (${catCol}) already installed at ${rec.installedPath}`);
-      } else if (rec.status === 'would-install') {
+        const verSuffix = rec.installedVersion
+          ? ` (v${rec.installedVersion}${rec.outdated ? `, OUTDATED < v${rec.minVersion}; run \`crew-flashmob graph upgrade\`` : ''})`
+          : '';
+        stdout(`  [ok]      ${idCol} (${catCol}) already installed at ${rec.installedPath}${verSuffix}`);
+      } else if (rec.status === 'would-install' || rec.status === 'would-upgrade') {
         stdout(`  [plan]    ${idCol} (${catCol}) -> ${rec.command}`);
+      } else if (rec.status === 'blocked-enclave') {
+        stdout(`  [enclave] ${idCol} (${catCol}) ${rec.note}`);
       } else if (rec.status === 'installed') {
         stdout(`  [added]   ${idCol} (${catCol}) installed via ${rec.manager}`);
       } else if (rec.status === 'manual-required') {
