@@ -266,12 +266,41 @@ function parseOptionalSparkFlag(rawFlag) {
   return normalized;
 }
 
+let domainForgeMod = null;
+function loadDomainForge() {
+  if (!domainForgeMod) {
+    domainForgeMod = require('../lib/domain-forge');
+  }
+  return domainForgeMod;
+}
+
+function parseOptionalForgeFlag(rawFlag) {
+  if (rawFlag === undefined || rawFlag === null) return undefined;
+  const { VALID_FORGE_MODES } = loadDomainForge();
+  if (typeof rawFlag !== 'string' || !rawFlag.trim()) {
+    throw new Error(`Invalid --forge: expected one of ${VALID_FORGE_MODES.join(', ')}`);
+  }
+  const normalized = rawFlag.trim().toLowerCase();
+  if (!VALID_FORGE_MODES.includes(normalized)) {
+    throw new Error(`Invalid --forge "${rawFlag}": expected one of ${VALID_FORGE_MODES.join(', ')}`);
+  }
+  return normalized;
+}
+
 let promptCompilerMod = null;
 function loadPromptCompiler() {
   if (!promptCompilerMod) {
     promptCompilerMod = require('../lib/prompt-compiler');
   }
   return promptCompilerMod;
+}
+
+let communityFeedbackMod = null;
+function loadCommunityFeedback() {
+  if (!communityFeedbackMod) {
+    communityFeedbackMod = require('../lib/community-feedback');
+  }
+  return communityFeedbackMod;
 }
 
 function formatResourceLimitsHuman(res) {
@@ -1391,8 +1420,12 @@ function formatUsage() {
     '  context-pack [options]       Alias for `pack`',
     '  gate [--handle <h>] [--plan <p>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--graph-pattern <expr>] [--graph-sinks] [--require-graph] [--jobs <n>] [--cwd <d>] [--json]',
     '                               Mechanical pre-review gate: ownership, LOC/file budget, O(N) sink scan, optional graph pattern/sinks, <=1KiB condensed test failure (<= 8 KiB)',
-    '  route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--spark auto|on|off] [--cwd <d>] [--json]',
-    '                               Deterministic <10ms $0 topology router: graph blast radius + trust boundaries + SQLite model_runs + Micro-Spark gating (<= 8 KiB)',
+    '  route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--model <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--spark auto|on|off] [--forge confirm|auto|off] [--cwd <d>] [--json]',
+    '                               Deterministic <10ms $0 topology router: graph blast radius + trust boundaries + SQLite model_runs + Micro-Spark & Forge gating (<= 8 KiB)',
+    '  topic-check [--prompt <text>|--prompt-file <p>] [--parse <file|->] [--scaffold] [--slug <slug>] [--force] [--cwd <d>] [--json]',
+    '                               Tier-1 succinct domain topic-check prompt builder, O(N) response parser, and editable .md specialist scaffolder (<= 8 KiB)',
+    '  agent <list|show|keep|tweak|evolve|export|import|delete> [options]',
+    '                               Manage editable single-file .md domain experts across session, project (.crew/agents/), and global ($CREW_CONFIG_DIR/agents/) tiers (<= 8 KiB)',
     '  prompt-compile --persona <id> [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--board-ceremony <off|minimal|full>] [--ztcp-mode <m>] [--guidance <text>] [--out <p>] [--cwd <d>] [--json]',
     '                               $0 deterministic persona prompt compiler across 4 weights x 4 framing styles x 3 board ceremonies (<= 8 KiB JSON)',
     '  brainstorm <plan|synthesize|deepen|promote> [--name <slug>] [--prompt <text>] [--mode balanced|refine|first-principles] [--depth fast|standard|deep] [--with-critique] [--personas <csv>] [--picks <IDEA-01,...>] [--steer <text>] [--target <dir>] [--write-artifacts] [--out <p>] [--cwd <d>] [--json]',
@@ -1413,6 +1446,10 @@ function formatUsage() {
     '                               Atomically export full telemetry dataset to --out',
     '  telemetry backfill [--dir <d>] [--boards <p1,p2>] [--db <p>] [--harness <id>] [--model <id>] [--no-wins] [--no-lessons] [--cwd <d>] [--json]',
     '                               $0 backfill: scan .crew/flashmob/** boards into wave-telemetry SQLite, model_runs, wins.jsonl, and .crew/lessons.jsonl (<= 8 KiB)',
+    '  telemetry share <status|preview|on|off|send> [--enclave] [--period-days <n>] [--dry-run] [--json]',
+    '                               Privacy-first opt-in community rollup (default OFF; <= 2 KiB strict allowlist, zero prompts/paths/prose)',
+    '  feedback <status|nominate> [<id>] [--include-template] [--cwd <d>] [--slug <slug>] [--json]',
+    '                               List high-reuse forged domain nomination candidates or draft a scrubbed GitHub nomination URL (works with sharing OFF, <= 8 KiB)',
     '  lessons <record|list|backfill|inject> [--scope repo|global|both|all] [--category <c>] [--persona <id>] [--severity high|medium|low] [--title <t>] [--lesson <text>] [--cwd <d>] [--json]',
     '                               Durable repo (.crew/lessons.jsonl) + global lessons store & closed-loop brief directive preview (<= 8 KiB)',
     '  models stats [--model <m>] [--task-type <t>] [--work-domain <d>] [--topology <t>] [--persona <p>] [--outcome <o>] [--group-by-version] [--limit <n>] [--offset <n>] [--json]',
@@ -1657,6 +1694,7 @@ function runCli(argv, io = {}) {
         '--max-changed-files',
         '--max-turns',
         '--spark',
+        '--forge',
         '--graph',
         '--cwd',
         '--out',
@@ -1665,6 +1703,8 @@ function runCli(argv, io = {}) {
         '--max-total-bytes',
         '--max-file-bytes',
         '--max-depth',
+        '--scale-mode',
+        '--active-concurrency',
       ],
       numericValues: [
         '--max-added-lines',
@@ -1675,6 +1715,7 @@ function runCli(argv, io = {}) {
         '--max-total-bytes',
         '--max-file-bytes',
         '--max-depth',
+        '--active-concurrency',
       ],
     });
     const asJson = flags.has('--json');
@@ -1697,6 +1738,16 @@ function runCli(argv, io = {}) {
     const cliPromptWeight = flags.get('--prompt-weight') ?? null;
     const cliPromptStyle = flags.get('--prompt-style') ?? null;
     const cliBoardCeremony = flags.get('--board-ceremony') ?? null;
+    const cliScaleMode =
+      flags.get('--scale-mode') ??
+      (env && typeof env.CREW_FLASHMOB_SCALE_MODE === 'string' && env.CREW_FLASHMOB_SCALE_MODE.trim()
+        ? env.CREW_FLASHMOB_SCALE_MODE.trim().toLowerCase()
+        : null);
+    const cliActiveConcurrency =
+      parseOptionalPositiveIntFlag(flags, '--active-concurrency') ??
+      (env && env.CREW_FLASHMOB_ACTIVE_CONCURRENCY && /^\d+$/.test(String(env.CREW_FLASHMOB_ACTIVE_CONCURRENCY).trim())
+        ? Number.parseInt(String(env.CREW_FLASHMOB_ACTIVE_CONCURRENCY).trim(), 10)
+        : undefined);
     let cliMaxTurns = null;
     const planMaxTurnsRaw = flags.get('--max-turns');
     if (planMaxTurnsRaw !== undefined) {
@@ -1753,6 +1804,8 @@ function runCli(argv, io = {}) {
     }
     const { resolvedCwd: planResolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd);
     const planLookupOpts = {
+      cwd: planResolvedCwd,
+      env,
       ...(cliHasWebUi !== undefined ? { hasWebUi: cliHasWebUi } : {}),
       ...(cliAttachHipsterVerifier !== undefined ? { attachHipsterVerifier: cliAttachHipsterVerifier } : {}),
       ...(cliTopology !== null ? { topology: cliTopology } : {}),
@@ -1812,6 +1865,7 @@ function runCli(argv, io = {}) {
       : null;
 
     const cliSparkRaw = flags.get('--spark');
+    const cliForgeMode = parseOptionalForgeFlag(flags.get('--forge'));
     let microSparkResolver = null;
     if (cliSparkRaw !== undefined) {
       const normalizedSpark = parseOptionalSparkFlag(cliSparkRaw);
@@ -1819,6 +1873,7 @@ function runCli(argv, io = {}) {
         const { createMicroSparkResolver } = loadBrainstorm();
         microSparkResolver = createMicroSparkResolver({
           env,
+          cwd: planResolvedCwd,
           contextKind: reqHasWritableSlice ? 'architecture' : 'general',
           sparkFlag: 'on',
         });
@@ -1853,6 +1908,7 @@ function runCli(argv, io = {}) {
         if (sparkDecision && sparkDecision.active) {
           microSparkResolver = createMicroSparkResolver({
             env,
+            cwd: planResolvedCwd,
             contextKind: reqHasWritableSlice ? 'architecture' : 'general',
             sparkFlag: 'auto',
           });
@@ -1864,6 +1920,7 @@ function runCli(argv, io = {}) {
       if (msCfg.enabled && msCfg.defaultMode === 'on') {
         microSparkResolver = createMicroSparkResolver({
           env,
+          cwd: planResolvedCwd,
           contextKind: reqHasWritableSlice ? 'architecture' : 'general',
           sparkFlag: 'on',
         });
@@ -1923,10 +1980,14 @@ function runCli(argv, io = {}) {
         : '';
 
     const codexPolicyOpts = resolveCodexPlanPolicyOptions(req.host, env, planResolvedCwd);
+    const supportsForgePlanOptions = Boolean(require('../lib/flashmob').SUPPORTS_FORGE_PLAN_OPTIONS);
     const plan = planFlashmob(req, {
       skillPaths,
       pluginDirs,
-      userStyleResolver: createUserStyleResolver(env),
+      userStyleResolver: createUserStyleResolver(env, {
+        cwd: planResolvedCwd,
+        slug: req && typeof req.name === 'string' ? req.name : undefined,
+      }),
       ...codexPolicyOpts,
       ...(lessonsResolver ? { lessonsResolver } : {}),
       ...(microSparkResolver ? { microSparkResolver } : {}),
@@ -1943,6 +2004,10 @@ function runCli(argv, io = {}) {
       ...(effectivePlanPromptStyle !== null ? { promptStyle: effectivePlanPromptStyle } : {}),
       ...(effectivePlanBoardCeremony !== null ? { boardCeremony: effectivePlanBoardCeremony } : {}),
       ...(effectivePlanGuidance ? { customGuidance: effectivePlanGuidance } : {}),
+      ...(cliScaleMode !== null ? { schedulingMode: cliScaleMode } : {}),
+      ...(cliActiveConcurrency !== undefined ? { activeConcurrency: cliActiveConcurrency } : {}),
+      ...(supportsForgePlanOptions ? { cwd: planResolvedCwd, env } : {}),
+      ...(supportsForgePlanOptions && cliForgeMode !== undefined ? { forgeMode: cliForgeMode } : {}),
     });
     let outputPlan = shouldRunSemanticCheck
       ? {
@@ -1961,6 +2026,12 @@ function runCli(argv, io = {}) {
           }),
         }
       : plan;
+    if (cliForgeMode !== undefined && !Object.prototype.hasOwnProperty.call(outputPlan, 'forgeMode')) {
+      outputPlan = {
+        ...outputPlan,
+        forgeMode: cliForgeMode,
+      };
+    }
     if (cliModel !== null || cliPromptWeight !== null || cliPromptStyle !== null) {
       const { resolveEffectiveModelProfile } = loadModelProfiles();
       const normOutPw = cliPromptWeight !== null ? String(cliPromptWeight).trim().toLowerCase() : null;
@@ -2039,10 +2110,43 @@ function runCli(argv, io = {}) {
         templatesDir: tmplRes.templatesDir,
       };
     }
+    let planJsonStdout = null;
+    if (asJson) {
+      const fullJson = `${JSON.stringify(outputPlan, null, 2)}\n`;
+      if (outputPlan.schedulingMode === 'pull-queue' && outputPlan.planPath && Buffer.byteLength(fullJson, 'utf8') > 8192) {
+        const workersList = Array.isArray(outputPlan.members)
+          ? outputPlan.members.filter((m) => m && m.kind === 'worker').map((m) => m.handle)
+          : [];
+        const verifiersList = Array.isArray(outputPlan.members)
+          ? outputPlan.members.filter((m) => m && m.kind === 'verifier').map((m) => m.handle)
+          : [];
+        const compactPlanReceipt = {
+          name: outputPlan.name,
+          host: outputPlan.host,
+          schedulingMode: outputPlan.schedulingMode,
+          activeConcurrency: outputPlan.activeConcurrency,
+          maxSlices: outputPlan.maxSlices,
+          maxPosts: outputPlan.maxPosts,
+          integrationVerifierRequired: Boolean(outputPlan.integrationVerifierRequired),
+          planPath: outputPlan.planPath,
+          boardPath: outputPlan.boardPath,
+          boardSeeded: Boolean(outputPlan.boardSeeded),
+          workerCount: workersList.length,
+          verifierCount: verifiersList.length,
+          workerHandles: workersList,
+          verifierHandles: verifiersList,
+          gitTrailer: outputPlan.gitTrailer,
+          truncated: true,
+        };
+        planJsonStdout = `${JSON.stringify(compactPlanReceipt)}\n`;
+      } else {
+        planJsonStdout = fullJson;
+      }
+    }
     return {
       ok: true,
       stdout: asJson
-        ? `${JSON.stringify(outputPlan, null, 2)}\n`
+        ? planJsonStdout
         : `${formatPlanHuman(outputPlan)}${outputPlan.planPath ? `\n  Artifacts: ${outputPlan.planPath} | ${outputPlan.boardPath} (${outputPlan.boardSeeded ? 'seeded' : 'preserved'})` : ''}${outputPlan.modelProfile ? `\n  Model Profile: ${outputPlan.modelProfile.identity.modelId}@${outputPlan.modelProfile.identity.modelVersion} (tier=${outputPlan.modelProfile.identity.tier}, promptWeight=${outputPlan.modelProfile.profile.promptWeight}, boardCeremony=${outputPlan.modelProfile.profile.boardCeremony}, recommendedTopology=${outputPlan.modelProfile.recommendedTopology || 'flashmob-lean'})` : ''}\n`,
       data: outputPlan,
     };
@@ -2896,8 +3000,10 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           '--repair-targets',
           '--failed-checks',
           '--spark',
+          '--scale-mode',
+          '--active-concurrency',
         ],
-        numericValues: ['--max-rounds'],
+        numericValues: ['--max-rounds', '--active-concurrency'],
       });
       const asJson = flags.has('--json');
       const noCanary = flags.has('--no-canary');
@@ -2996,6 +3102,12 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           : undefined;
 
       const waveSparkMode = parseOptionalSparkFlag(flags.get('--spark'));
+      const waveScaleMode = flags.get('--scale-mode') ?? undefined;
+      const waveActiveConcRaw = flags.get('--active-concurrency');
+      const waveActiveConcurrency =
+        waveActiveConcRaw !== undefined && /^\d+$/.test(String(waveActiveConcRaw).trim())
+          ? Number.parseInt(String(waveActiveConcRaw).trim(), 10)
+          : undefined;
       const {
         MAX_WAVE_NEXT_OUTPUT_BYTES,
         MAX_WAVE_CLI_OUTPUT_BYTES,
@@ -3015,6 +3127,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         repairBudget,
         failedChecks,
         spark: waveSparkMode,
+        ...(waveScaleMode ? { schedulingMode: waveScaleMode } : {}),
+        ...(waveActiveConcurrency !== undefined ? { activeConcurrency: waveActiveConcurrency } : {}),
         env: waveSparkMode ? { ...env, CREW_MICROSPARK: waveSparkMode === 'off' ? '' : waveSparkMode } : env,
         maxBytes: asJson ? MAX_WAVE_NEXT_OUTPUT_BYTES - 1 : MAX_WAVE_NEXT_OUTPUT_BYTES,
       });
@@ -3788,7 +3902,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'route') {
     const routeHelpText = [
       'Usage:',
-      '  crew-flashmob route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--ui|--has-web-ui] [--model <id>] [--host <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--spark auto|on|off] [--graph <p>] [--prompt <text>] [--prompt-file <p>] [--max-bytes <n>] [--cwd <d>] [--json]',
+      '  crew-flashmob route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--ui|--has-web-ui] [--model <id>] [--host <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--spark auto|on|off] [--forge confirm|auto|off] [--graph <p>] [--prompt <text>] [--prompt-file <p>] [--max-bytes <n>] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
       return { ok: true, exitCode: 0, stdout: `${routeHelpText}\n` };
@@ -3809,11 +3923,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--prompt-weight',
         '--prompt-style',
         '--spark',
+        '--forge',
+        '--scale-mode',
+        '--active-concurrency',
         '--max-bytes',
         '--cwd',
       ],
       allowFreeTextValues: ['--prompt'],
-      numericValues: ['--max-bytes'],
+      numericValues: ['--max-bytes', '--active-concurrency'],
     });
     if (flags.has('-h') || flags.has('--help')) {
       return { ok: true, exitCode: 0, stdout: `${routeHelpText}\n` };
@@ -3859,6 +3976,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       parsedMaxBytes !== undefined ? parsedMaxBytes : MAX_POLICY_ROUTER_OUTPUT_BYTES;
     const effectiveMaxBytes = asJson ? Math.max(511, requestedBudget - 1) : requestedBudget;
     const routeSparkMode = parseOptionalSparkFlag(flags.get('--spark'));
+    const routeForgeMode = parseOptionalForgeFlag(flags.get('--forge'));
+
+    const routeScaleMode = flags.get('--scale-mode') ?? undefined;
+    const routeActiveConcRaw = flags.get('--active-concurrency');
+    const routeActiveConcurrency =
+      routeActiveConcRaw !== undefined && /^\d+$/.test(String(routeActiveConcRaw).trim())
+        ? Number.parseInt(String(routeActiveConcRaw).trim(), 10)
+        : undefined;
 
     const routeReport = routeTaskTopology({
       cwd: rawCwd,
@@ -3873,6 +3998,9 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       promptWeight: flags.get('--prompt-weight'),
       promptStyle: flags.get('--prompt-style'),
       spark: routeSparkMode,
+      ...(routeForgeMode !== undefined ? { forgeMode: routeForgeMode } : {}),
+      ...(routeScaleMode ? { scaleMode: routeScaleMode } : {}),
+      ...(routeActiveConcurrency !== undefined ? { activeConcurrency: routeActiveConcurrency } : {}),
       hasWebUi: flags.has('--ui') || flags.has('--has-web-ui') ? true : undefined,
       includeWorkingTree: flags.has('--include-worktree'),
       maxBytes: effectiveMaxBytes,
@@ -4033,6 +4161,18 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   }
 
   if (cmd === 'telemetry') {
+    const telemetryHelpText = [
+      'Usage:',
+      '  crew-flashmob telemetry record [--db <p>] [--cwd <d>] [--json]',
+      '  crew-flashmob telemetry summary [--db <p>] [--flashmob <slug>] [--persona <id>] [--limit <n>] [--cwd <d>] [--json]',
+      '  crew-flashmob telemetry recommend [--db <p>] [--persona <id>] [--flashmob <slug>] [--cwd <d>] [--json]',
+      '  crew-flashmob telemetry export --out <p> [--db <p>] [--flashmob <slug>] [--persona <id>] [--format json|ndjson] [--cwd <d>] [--json]',
+      '  crew-flashmob telemetry backfill [--dir <d>] [--boards <p1,p2>] [--db <p>] [--harness <id>] [--model <id>] [--no-wins] [--no-lessons] [--cwd <d>] [--json]',
+      '  crew-flashmob telemetry share <status|preview|on|off|send> [--enclave] [--period-days <n>] [--dry-run] [--endpoint <url>] [--json]',
+    ].join('\n');
+    if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
+      return { ok: true, exitCode: 0, stdout: `${telemetryHelpText}\n` };
+    }
     const sub = args.shift();
     if (sub === 'record') {
       const flags = parseCommandFlags(args, {
@@ -4213,6 +4353,232 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           : `Backfilled ${receipt.boardsScanned} board(s): waveEvents=${receipt.waveEventsRecorded}, modelRuns=${receipt.modelRunsRecorded}, wins=${receipt.winsRecorded}, lessons=${receipt.lessonsRecorded}\n`,
         data: receipt,
       };
+    }
+
+    if (sub === 'share') {
+      const shareHelpText = [
+        'Usage:',
+        '  crew-flashmob telemetry share status [--enclave] [--period-days <n>] [--json]',
+        '  crew-flashmob telemetry share preview [--enclave] [--period-days <n>] [--json]',
+        '  crew-flashmob telemetry share on [--endpoint <url>] [--enclave] [--json]',
+        '  crew-flashmob telemetry share off [--json]',
+        '  crew-flashmob telemetry share send [--enclave] [--period-days <n>] [--dry-run] [--endpoint <url>] [--json]',
+      ].join('\n');
+      if (args.length === 0 || args[0] === '-h' || args[0] === '--help' || args[0] === 'help') {
+        return { ok: true, exitCode: 0, stdout: `${shareHelpText}\n` };
+      }
+      const action = String(args.shift() || '').trim().toLowerCase();
+      if (!['status', 'preview', 'on', 'off', 'send'].includes(action)) {
+        throw new Error(`Unknown telemetry share action "${action}".\n${shareHelpText}`);
+      }
+      const flags = parseCommandFlags(args, {
+        commandName: `telemetry share ${action}`,
+        booleans: ['--json', '--enclave', '--dry-run', '-h', '--help'],
+        values: ['--period-days', '--endpoint', '--config-dir'],
+        numericValues: ['--period-days'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${shareHelpText}\n` };
+      }
+      const asJson = flags.has('--json');
+      const enclave = flags.has('--enclave');
+      const dryRun = flags.has('--dry-run');
+      const configDirFlag = flags.get('--config-dir');
+      if (configDirFlag !== undefined && (!configDirFlag.trim() || configDirFlag.trim().split(/[\\/]+/).includes('..'))) {
+        throw new FlashmobError('PathTraversal', 'Invalid --config-dir path');
+      }
+      const endpointFlag = flags.get('--endpoint');
+      if (endpointFlag !== undefined && !endpointFlag.trim()) {
+        throw new Error('Invalid --endpoint: expected non-empty https:// URL');
+      }
+      const rawPeriodDays = flags.get('--period-days');
+      let periodDays;
+      if (rawPeriodDays !== undefined) {
+        if (!/^\d+$/.test(rawPeriodDays.trim())) {
+          throw new Error(`Invalid --period-days "${rawPeriodDays}": expected integer 1..365`);
+        }
+        periodDays = Number.parseInt(rawPeriodDays.trim(), 10);
+        if (!Number.isSafeInteger(periodDays) || periodDays < 1 || periodDays > 365) {
+          throw new Error(`Invalid --period-days "${rawPeriodDays}": expected integer 1..365`);
+        }
+      }
+
+      const {
+        TELEMETRY_SHARING_SCHEMA,
+        MAX_FORGE_OUTPUT_BYTES,
+        MAX_COMMUNITY_SIGNAL_BYTES,
+        CommunityFeedbackError,
+        readTelemetrySharingConfig,
+        setTelemetrySharingEnabled,
+        isTelemetrySharingBlocked,
+        buildAnonymizedCommunitySignal,
+        serializeAllowlistedCommunitySignal,
+        sendCommunitySignal,
+        capFeedbackOutput,
+      } = loadCommunityFeedback();
+
+      const emitBoundedShareJson = (obj, maxLimit = MAX_FORGE_OUTPUT_BYTES) => {
+        const capped = maxLimit === MAX_FORGE_OUTPUT_BYTES ? capFeedbackOutput(obj, MAX_FORGE_OUTPUT_BYTES - 1) : obj;
+        const jsonOut = `${JSON.stringify(capped)}\n`;
+        if (Buffer.byteLength(jsonOut, 'utf8') > maxLimit) {
+          throw new Error(`telemetry share ${action} JSON exceeds ${maxLimit} byte limit`);
+        }
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: jsonOut,
+          data: capped,
+        };
+      };
+
+      if (action === 'status') {
+        const cfg = readTelemetrySharingConfig({ configDir: configDirFlag, env });
+        const block = isTelemetrySharingBlocked({
+          configDir: configDirFlag,
+          env,
+          enclave,
+          config: cfg,
+        });
+        const statusPayload = {
+          ok: true,
+          schema: TELEMETRY_SHARING_SCHEMA,
+          enabled: cfg.enabled,
+          blocked: block.blocked,
+          blockReason: block.reason,
+          endpoint: cfg.endpoint,
+          lastSentUtc: cfg.lastSentUtc,
+        };
+        if (asJson) {
+          return emitBoundedShareJson(statusPayload);
+        }
+        const stateLabel = cfg.enabled
+          ? block.blocked
+            ? `ON (blocked by ${block.reason})`
+            : 'ON (opt-in active)'
+          : 'OFF (default — strictly local)';
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: [
+            `Crew Community Signal Sharing: ${stateLabel}`,
+            `  Endpoint : ${cfg.endpoint}`,
+            `  Last Sent: ${cfg.lastSentUtc || 'never'}`,
+            `  Preview  : crew-flashmob telemetry share preview`,
+          ].join('\n') + '\n',
+          data: statusPayload,
+        };
+      }
+
+      if (action === 'on' || action === 'off') {
+        const enableBool = action === 'on';
+        const updated = setTelemetrySharingEnabled(enableBool, {
+          configDir: configDirFlag,
+          endpoint: endpointFlag,
+          env,
+        });
+        const block = isTelemetrySharingBlocked({
+          configDir: configDirFlag,
+          env,
+          enclave,
+          config: updated,
+        });
+        const payload = {
+          ok: true,
+          schema: TELEMETRY_SHARING_SCHEMA,
+          enabled: updated.enabled,
+          blocked: block.blocked,
+          blockReason: block.reason,
+          endpoint: updated.endpoint,
+          lastSentUtc: updated.lastSentUtc,
+        };
+        if (asJson) {
+          return emitBoundedShareJson(payload);
+        }
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: enableBool
+            ? `Enabled opt-in anonymized community signal sharing (${block.blocked ? `currently blocked by ${block.reason}` : `endpoint=${updated.endpoint}`}).\n`
+            : 'Disabled community signal sharing (default OFF — all telemetry remains strictly local).\n',
+          data: payload,
+        };
+      }
+
+      if (action === 'preview') {
+        const signal = buildAnonymizedCommunitySignal({
+          periodDays,
+          configDir: configDirFlag,
+          env,
+        });
+        const serialized = serializeAllowlistedCommunitySignal(signal);
+        if (asJson) {
+          if (serialized.byteLength > MAX_COMMUNITY_SIGNAL_BYTES) {
+            throw new Error(`telemetry share preview JSON exceeds ${MAX_COMMUNITY_SIGNAL_BYTES} byte limit`);
+          }
+          const jsonOut = `${serialized.json}\n`;
+          return {
+            ok: true,
+            exitCode: 0,
+            stdout: jsonOut,
+            data: serialized.signal,
+          };
+        }
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: [
+            `Anonymized Community Signal Preview (${serialized.byteLength} / ${MAX_COMMUNITY_SIGNAL_BYTES} B — zero prompts, paths, or prose):`,
+            JSON.stringify(serialized.signal, null, 2),
+          ].join('\n') + '\n',
+          data: serialized.signal,
+        };
+      }
+
+      if (action === 'send') {
+        const cfg = readTelemetrySharingConfig({ configDir: configDirFlag, env });
+        const block = isTelemetrySharingBlocked({
+          configDir: configDirFlag,
+          env,
+          enclave,
+          config: cfg,
+        });
+        if (!dryRun && block.blocked) {
+          throw new CommunityFeedbackError(
+            'TelemetrySharingBlocked',
+            `Community signal sharing is blocked (${block.reason}). Run 'crew-flashmob telemetry share on' to opt in.`,
+            { blocked: true, reason: block.reason }
+          );
+        }
+        return {
+          ok: true,
+          stdout: '',
+          asyncTask: async () => {
+            const receipt = await sendCommunitySignal({
+              configDir: configDirFlag,
+              endpoint: endpointFlag,
+              periodDays,
+              dryRun,
+              enclave,
+              env,
+              fetchImpl: io.fetchImpl,
+            });
+            const capped = capFeedbackOutput(receipt, MAX_FORGE_OUTPUT_BYTES - 1);
+            const jsonOut = `${JSON.stringify(capped)}\n`;
+            if (asJson && Buffer.byteLength(jsonOut, 'utf8') > MAX_FORGE_OUTPUT_BYTES) {
+              throw new Error(`telemetry share send JSON exceeds ${MAX_FORGE_OUTPUT_BYTES} byte limit`);
+            }
+            const human = dryRun
+              ? `Dry-run community signal validated (${capped.byteLength} B -> ${capped.endpoint}, blocked=${capped.blocked}).\n`
+              : `Sent anonymized community signal (${capped.byteLength} B, HTTP ${capped.status}) -> ${capped.endpoint} at ${capped.sentAtUtc}\n`;
+            return {
+              ok: true,
+              exitCode: 0,
+              stdout: asJson ? jsonOut : human,
+              data: capped,
+            };
+          },
+        };
+      }
     }
 
     throw new Error(`Unknown telemetry subcommand: ${sub || '(missing)'}`);
@@ -4398,6 +4764,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--max-subsystem-kb',
         '--max-turns',
         '--spark',
+        '--forge',
         '--graph',
       ],
       numericValues: ['--max-shard-kb', '--max-subsystem-kb', '--max-turns'],
@@ -4474,6 +4841,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       : {};
 
     const auditSparkMode = parseOptionalSparkFlag(flags.get('--spark'));
+    parseOptionalForgeFlag(flags.get('--forge'));
 
     const buildFunnelAuditPlan = (decisionReason) => {
       const {
@@ -8042,6 +8410,877 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     }
 
     throw new Error(`Unknown microspark subcommand "${sub}".\n${msHelp}`);
+  }
+
+  if (cmd === 'topic-check') {
+    const tcHelp = [
+      'Usage:',
+      '  crew-flashmob topic-check --prompt <text> [--cwd <dir>] [--slug <slug>] [--json]',
+      '  crew-flashmob topic-check --prompt-file <path> [--cwd <dir>] [--slug <slug>] [--json]',
+      '  crew-flashmob topic-check --parse <file|-> [--scaffold --slug <slug>] [--force] [--cwd <dir>] [--json]',
+    ].join('\n');
+    if (args.length === 1 && (args[0] === '-h' || args[0] === '--help' || args[0] === 'help')) {
+      return { ok: true, exitCode: 0, stdout: `${tcHelp}\n` };
+    }
+
+    const flags = parseCommandFlags(args, {
+      commandName: 'topic-check',
+      booleans: ['--json', '--scaffold', '--force', '-h', '--help'],
+      values: ['--prompt', '--prompt-file', '--parse', '--slug', '--cwd'],
+      allowFreeTextValues: ['--prompt', '--parse'],
+    });
+    if (flags.has('-h') || flags.has('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${tcHelp}\n` };
+    }
+
+    const asJson = flags.has('--json');
+    const explicitCwdFlag = flags.get('--cwd');
+    if (typeof explicitCwdFlag === 'string' && explicitCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+      throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${explicitCwdFlag}`);
+    }
+    const { resolvedCwd } = resolveCommandCwd(explicitCwdFlag, io.cwd, env);
+    const slugFlag = flags.get('--slug');
+
+    const {
+      MAX_FORGE_OUTPUT_BYTES,
+      MAX_FORGED_AGENT_FILE_BYTES,
+      buildTopicCheckPrompt,
+      parseTopicCheckResult,
+      scaffoldForgedAgentsFromTopicCheck,
+      capForgeOutput,
+    } = loadDomainForge();
+
+    const parseTarget = flags.get('--parse');
+    const shouldScaffold = flags.has('--scaffold');
+    if (shouldScaffold && parseTarget === undefined) {
+      throw new Error('Flag --scaffold for topic-check requires --parse <file|->');
+    }
+
+    if (parseTarget !== undefined) {
+      let rawResponse = '';
+      if (parseTarget === '-') {
+        rawResponse = typeof io.stdin === 'string' ? io.stdin : readStdin();
+      } else {
+        if (!parseTarget.trim()) {
+          throw new Error('Missing value for --parse');
+        }
+        if (parseTarget.trim().split(/[\\/]+/).includes('..')) {
+          throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --parse: ${parseTarget}`);
+        }
+        const absParsePath = path.resolve(resolvedCwd, parseTarget.trim());
+        assertNoAncestorSymlinks(absParsePath, 'topic-check response file');
+        assertNotSymlinkIfExists(absParsePath, 'topic-check response file');
+        rawResponse = readRegularFileBounded(
+          absParsePath,
+          MAX_FORGED_AGENT_FILE_BYTES * 2,
+          'topic-check response file'
+        );
+      }
+
+      const parsedResult = parseTopicCheckResult(rawResponse);
+      if (!shouldScaffold) {
+        const outObj = capForgeOutput({ ok: true, ...parsedResult }, MAX_FORGE_OUTPUT_BYTES - 1);
+        const jsonStdout = `${JSON.stringify(outObj)}\n`;
+        if (asJson && Buffer.byteLength(jsonStdout, 'utf8') > MAX_FORGE_OUTPUT_BYTES) {
+          throw new Error(`topic-check JSON exceeds ${MAX_FORGE_OUTPUT_BYTES} byte stdout limit`);
+        }
+        const human = [
+          `CrewFlashMob Topic-Check Parsed (domain=${parsedResult.domain}, fit=${parsedResult.fit}, tooling_need=${parsedResult.toolingNeed})`,
+          `  Keep Existing : ${parsedResult.keepExisting.length > 0 ? parsedResult.keepExisting.join(', ') : '(none)'}`,
+          `  Forge Seeds   : ${parsedResult.forge.length}`,
+          ...parsedResult.forge.map(
+            (f) => `    - ${f.handle} (${f.id} · ${f.code} · ${f.archetype} · writes=${f.writes}): ${f.anchorFocus}`
+          ),
+        ].join('\n');
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: asJson ? jsonStdout : `${human}\n`,
+          data: outObj,
+        };
+      }
+
+      if (!slugFlag || !String(slugFlag).trim()) {
+        throw new Error('topic-check --scaffold requires --slug <slug> to write session .md specialists');
+      }
+
+      const scaffoldReceipt = scaffoldForgedAgentsFromTopicCheck(parsedResult, {
+        cwd: resolvedCwd,
+        slug: slugFlag,
+        env,
+        writeFiles: true,
+        force: flags.has('--force'),
+      });
+      const outObj = capForgeOutput(scaffoldReceipt, MAX_FORGE_OUTPUT_BYTES - 1);
+      const jsonStdout = `${JSON.stringify(outObj)}\n`;
+      if (asJson && Buffer.byteLength(jsonStdout, 'utf8') > MAX_FORGE_OUTPUT_BYTES) {
+        throw new Error(`topic-check scaffold JSON exceeds ${MAX_FORGE_OUTPUT_BYTES} byte stdout limit`);
+      }
+      const human = [
+        `CrewFlashMob Roster Confirmation Card (slug=${scaffoldReceipt.slug}, domain=${scaffoldReceipt.domain}, fit=${scaffoldReceipt.fit}, tooling_need=${scaffoldReceipt.toolingNeed})`,
+        `  Kept Crew / Saved : ${scaffoldReceipt.keepExisting.length > 0 ? scaffoldReceipt.keepExisting.join(', ') : '(none)'}`,
+        `  Forged Experts    : ${scaffoldReceipt.agents.length}`,
+        ...scaffoldReceipt.agents.map(
+          (a) =>
+            `    - [${a.code}] ${a.handle} (${a.id}, ${a.archetype}, writes=${a.writesAllowed}, verified_by=${a.verifiedBy})\n      Path: ${a.path || `.crew/flashmob/${scaffoldReceipt.slug}/forged/${a.id}.md`}`
+        ),
+      ].join('\n');
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: asJson ? jsonStdout : `${human}\n`,
+        data: outObj,
+      };
+    }
+
+    const rawPromptFlag = flags.get('--prompt');
+    const promptFileFlag = flags.get('--prompt-file');
+    if (rawPromptFlag !== undefined && promptFileFlag !== undefined) {
+      throw new Error('Specify either --prompt or --prompt-file for topic-check, not both');
+    }
+    let promptText = rawPromptFlag !== undefined ? rawPromptFlag : '';
+    if (promptFileFlag !== undefined) {
+      if (!promptFileFlag.trim()) {
+        throw new Error('Missing value for --prompt-file');
+      }
+      if (promptFileFlag.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --prompt-file: ${promptFileFlag}`);
+      }
+      const absPromptFile = path.resolve(resolvedCwd, promptFileFlag.trim());
+      assertNoAncestorSymlinks(absPromptFile, 'topic-check prompt file');
+      assertNotSymlinkIfExists(absPromptFile, 'topic-check prompt file');
+      promptText = readRegularFileBounded(absPromptFile, 64 * 1024, 'topic-check prompt file');
+    } else if (rawPromptFlag === undefined) {
+      promptText = typeof io.stdin === 'string' ? io.stdin : readStdin();
+    }
+    if (!promptText || !promptText.trim()) {
+      throw new Error('topic-check requires a non-empty --prompt <text>, --prompt-file <path>, or stdin input');
+    }
+
+    const built = buildTopicCheckPrompt({
+      prompt: promptText,
+      cwd: resolvedCwd,
+      slug: slugFlag,
+      env,
+    });
+    const outObj = capForgeOutput({ ok: true, ...built }, MAX_FORGE_OUTPUT_BYTES - 1);
+    const jsonStdout = `${JSON.stringify(outObj)}\n`;
+    if (asJson && Buffer.byteLength(jsonStdout, 'utf8') > MAX_FORGE_OUTPUT_BYTES) {
+      throw new Error(`topic-check JSON exceeds ${MAX_FORGE_OUTPUT_BYTES} byte stdout limit`);
+    }
+    return {
+      ok: true,
+      exitCode: 0,
+      stdout: asJson ? jsonStdout : `${built.promptText}\n`,
+      data: outObj,
+    };
+  }
+
+  if (cmd === 'agent') {
+    const sub = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : '';
+    const subArgs = sub ? args.slice(1) : args;
+    const agentHelp = [
+      'Usage:',
+      '  crew-flashmob agent list [--cwd <dir>] [--slug <slug>] [--scope all|session|project|global] [--json]',
+      '  crew-flashmob agent show <id> [--cwd <dir>] [--slug <slug>] [--scope all|session|project|global] [--json]',
+      '  crew-flashmob agent keep <id> [--scope project|global] [--slug <slug>] [--cwd <dir>] [--force] [--json]',
+      '  crew-flashmob agent tweak <id> [--add-invariant <text>] [--add-antipattern <text>] [--add-framework <text>] [--add-skill <skill>] [--set-tooling <none|optional|required>] [--set-lens <text>] [--scope session|project|global] [--slug <slug>] [--cwd <dir>] [--json]',
+      '  crew-flashmob agent evolve <id> [--apply] [--cwd <dir>] [--slug <slug>] [--json]',
+      '  crew-flashmob agent export <id> [--out <file>] [--cwd <dir>] [--slug <slug>] [--json]',
+      '  crew-flashmob agent import <file> [--scope project|global] [--cwd <dir>] [--force] [--json]',
+      '  crew-flashmob agent delete <id> --scope <session|project|global> [--slug <slug>] [--cwd <dir>] [--json]',
+    ].join('\n');
+    if (!sub || sub === '-h' || sub === '--help' || sub === 'help') {
+      if (!sub && args.length > 0 && args[0] !== '-h' && args[0] !== '--help') {
+        throw new Error(`Unknown flag or missing subcommand for agent: ${args[0]}\n${agentHelp}`);
+      }
+      return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
+    }
+
+    const {
+      FORGED_AGENT_SCHEMA,
+      MAX_FORGE_OUTPUT_BYTES,
+      discoverCustomAgents,
+      resolveCustomAgent,
+      promoteForgedAgent,
+      tweakForgedAgent,
+      proposeAgentEvolutionFromLessons,
+      exportCustomAgent,
+      importCustomAgent,
+      deleteCustomAgent,
+      renderForgedAgentMarkdown,
+      capForgeOutput,
+    } = loadDomainForge();
+
+    const extractSinglePositional = (rawSubArgs, commandLabel, valueFlagsSet, repeatableFlagsSet = new Set()) => {
+      const positionals = [];
+      const flagOnlyArgs = [];
+      const repeated = new Map();
+      for (const rf of repeatableFlagsSet) repeated.set(rf, []);
+
+      for (let i = 0; i < rawSubArgs.length; i += 1) {
+        const tok = rawSubArgs[i];
+        if (typeof tok === 'string' && tok.startsWith('--') && tok.includes('=')) {
+          const eqIdx = tok.indexOf('=');
+          const fName = tok.slice(0, eqIdx);
+          const fVal = tok.slice(eqIdx + 1);
+          if (repeatableFlagsSet.has(fName)) {
+            if (!fVal || !fVal.trim()) throw new Error(`Missing value for ${fName}`);
+            repeated.get(fName).push(fVal.trim());
+          } else {
+            flagOnlyArgs.push(tok);
+          }
+          continue;
+        }
+        if (typeof tok === 'string' && repeatableFlagsSet.has(tok)) {
+          if (i + 1 >= rawSubArgs.length || typeof rawSubArgs[i + 1] !== 'string') {
+            throw new Error(`Missing value for ${tok}`);
+          }
+          const nextVal = rawSubArgs[i + 1];
+          if (
+            !nextVal.trim() ||
+            nextVal === '--' ||
+            (!/\s/.test(nextVal) &&
+              (/^--[A-Za-z0-9][A-Za-z0-9_-]*(?:=.*)?$/.test(nextVal) || /^-[A-Za-z0-9]$/.test(nextVal)))
+          ) {
+            throw new Error(`Missing value for ${tok}`);
+          }
+          repeated.get(tok).push(nextVal.trim());
+          i += 1;
+          continue;
+        }
+        if (typeof tok === 'string' && valueFlagsSet.has(tok)) {
+          flagOnlyArgs.push(tok);
+          if (i + 1 < rawSubArgs.length) {
+            flagOnlyArgs.push(rawSubArgs[i + 1]);
+            i += 1;
+          }
+          continue;
+        }
+        if (typeof tok === 'string' && tok.startsWith('-') && tok !== '-') {
+          flagOnlyArgs.push(tok);
+          continue;
+        }
+        positionals.push(tok);
+      }
+      if (positionals.length > 1) {
+        throw new Error(`Unexpected extra argument for ${commandLabel}: ${positionals[1]}`);
+      }
+      return { positional: positionals[0] || null, flagOnlyArgs, repeated };
+    };
+
+    const resolveSafeAgentCwd = (cwdFlagVal) => {
+      if (typeof cwdFlagVal === 'string' && cwdFlagVal.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${cwdFlagVal}`);
+      }
+      return resolveCommandCwd(cwdFlagVal, io.cwd, env).resolvedCwd;
+    };
+
+    const emitBoundedAgentJson = (payload, label) => {
+      const capped = capForgeOutput(payload, MAX_FORGE_OUTPUT_BYTES - 1);
+      const jsonStdout = `${JSON.stringify(capped)}\n`;
+      if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_FORGE_OUTPUT_BYTES) {
+        throw new Error(`${label} JSON exceeds ${MAX_FORGE_OUTPUT_BYTES} byte stdout limit`);
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: jsonStdout,
+        data: capped,
+      };
+    };
+
+    if (sub === 'list') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'agent list',
+        booleans: ['--json', '-h', '--help'],
+        values: ['--cwd', '--slug', '--scope'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
+      }
+      const asJson = flags.has('--json');
+      const resolvedCwd = resolveSafeAgentCwd(flags.get('--cwd'));
+      const scope = (flags.get('--scope') || 'all').trim().toLowerCase();
+      const slug = flags.get('--slug');
+      const discovered = discoverCustomAgents({ cwd: resolvedCwd, slug, scope, env });
+      const payload = {
+        ok: true,
+        schema: FORGED_AGENT_SCHEMA,
+        scope,
+        ...(slug ? { slug } : {}),
+        count: discovered.agents.length,
+        agents: discovered.agents.map((a) => ({
+          id: a.id,
+          handle: a.handle,
+          code: a.code,
+          domain: a.domain,
+          archetype: a.archetype,
+          priority: a.priority,
+          writesAllowed: a.writesAllowed,
+          verifiedBy: a.verifiedBy,
+          toolingNeed: a.toolingNeed,
+          origin: a.origin,
+          scope: a.scope,
+          path: a.path,
+        })),
+      };
+      if (asJson) {
+        return emitBoundedAgentJson(payload, 'agent list');
+      }
+      const human =
+        payload.agents.length === 0
+          ? `No custom or forged agents discovered (scope=${scope}).`
+          : [
+              `Custom & Forged Agents (${payload.count}, scope=${scope}):`,
+              ...payload.agents.map(
+                (a) =>
+                  `  - [${a.code}] ${a.handle} (${a.id} · ${a.domain} · ${a.archetype} · scope=${a.scope} · origin=${a.origin} · writes=${a.writesAllowed})`
+              ),
+            ].join('\n');
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `${human}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'show') {
+      const { positional, flagOnlyArgs } = extractSinglePositional(
+        subArgs,
+        'agent show',
+        new Set(['--cwd', '--slug', '--scope', '--id'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'agent show',
+        booleans: ['--json', '-h', '--help'],
+        values: ['--cwd', '--slug', '--scope', '--id'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) {
+        throw new Error('agent show requires <id>');
+      }
+      const asJson = flags.has('--json');
+      const resolvedCwd = resolveSafeAgentCwd(flags.get('--cwd'));
+      const scope = (flags.get('--scope') || 'all').trim().toLowerCase();
+      const agent = resolveCustomAgent(targetId, {
+        cwd: resolvedCwd,
+        slug: flags.get('--slug'),
+        scope,
+        env,
+      });
+      if (!agent) {
+        throw new Error(`Custom agent '${targetId}' not found (scope=${scope})`);
+      }
+      const payload = { ok: true, schema: FORGED_AGENT_SCHEMA, agent };
+      if (asJson) {
+        return emitBoundedAgentJson(payload, 'agent show');
+      }
+      const mdPreview = renderForgedAgentMarkdown(agent);
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `# Scope: ${agent.scope} (${agent.path})\n${mdPreview}`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'keep') {
+      const { positional, flagOnlyArgs } = extractSinglePositional(
+        subArgs,
+        'agent keep',
+        new Set(['--scope', '--slug', '--cwd', '--id'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'agent keep',
+        booleans: ['--json', '--force', '-h', '--help'],
+        values: ['--scope', '--slug', '--cwd', '--id'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) {
+        throw new Error('agent keep requires <id>');
+      }
+      const asJson = flags.has('--json');
+      const resolvedCwd = resolveSafeAgentCwd(flags.get('--cwd'));
+      const toScope = (flags.get('--scope') || 'project').trim().toLowerCase();
+      const promoted = promoteForgedAgent(targetId, {
+        toScope,
+        slug: flags.get('--slug'),
+        cwd: resolvedCwd,
+        force: flags.has('--force'),
+        env,
+      });
+      const payload = {
+        ok: true,
+        id: promoted.id,
+        fromScope: promoted.fromScope,
+        toScope: promoted.toScope,
+        origin: promoted.origin,
+        path: promoted.path,
+      };
+      if (asJson) {
+        return emitBoundedAgentJson(payload, 'agent keep');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `Promoted custom agent '${promoted.id}' (${promoted.fromScope} -> ${promoted.toScope}, origin=${promoted.origin}): ${promoted.path}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'tweak') {
+      const repeatableFlags = new Set([
+        '--add-invariant',
+        '--add-antipattern',
+        '--add-framework',
+        '--add-skill',
+      ]);
+      const { positional, flagOnlyArgs, repeated } = extractSinglePositional(
+        subArgs,
+        'agent tweak',
+        new Set(['--set-tooling', '--set-lens', '--set-domain', '--scope', '--slug', '--cwd', '--id']),
+        repeatableFlags
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'agent tweak',
+        booleans: ['--json', '-h', '--help'],
+        values: ['--set-tooling', '--set-lens', '--set-domain', '--scope', '--slug', '--cwd', '--id'],
+        allowFreeTextValues: ['--set-lens'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) {
+        throw new Error('agent tweak requires <id>');
+      }
+      const addInvariants = repeated.get('--add-invariant') || [];
+      const addAntiPatterns = repeated.get('--add-antipattern') || [];
+      const addFrameworks = repeated.get('--add-framework') || [];
+      const addSkills = repeated.get('--add-skill') || [];
+      const setTooling = flags.get('--set-tooling');
+      const setLens = flags.get('--set-lens');
+      const setDomain = flags.get('--set-domain');
+
+      if (
+        addInvariants.length === 0 &&
+        addAntiPatterns.length === 0 &&
+        addFrameworks.length === 0 &&
+        addSkills.length === 0 &&
+        setTooling === undefined &&
+        setLens === undefined &&
+        setDomain === undefined
+      ) {
+        throw new Error(
+          'agent tweak requires at least one edit flag (--add-invariant, --add-antipattern, --add-framework, --add-skill, --set-tooling, --set-lens, or --set-domain)'
+        );
+      }
+
+      const asJson = flags.has('--json');
+      const resolvedCwd = resolveSafeAgentCwd(flags.get('--cwd'));
+      const saved = tweakForgedAgent(
+        targetId,
+        {
+          ...(addInvariants.length > 0 ? { addInvariants } : {}),
+          ...(addAntiPatterns.length > 0 ? { addAntiPatterns } : {}),
+          ...(addFrameworks.length > 0 ? { addFrameworks } : {}),
+          ...(addSkills.length > 0 ? { addSkills } : {}),
+          ...(setTooling !== undefined ? { toolingNeed: setTooling } : {}),
+          ...(setLens !== undefined ? { microsparkLens: setLens } : {}),
+          ...(setDomain !== undefined ? { domain: setDomain } : {}),
+        },
+        {
+          scope: flags.get('--scope'),
+          slug: flags.get('--slug'),
+          cwd: resolvedCwd,
+          env,
+        }
+      );
+      const payload = {
+        ok: true,
+        id: saved.agent.id,
+        scope: saved.scope,
+        origin: saved.agent.origin,
+        contentHash: saved.agent.contentHash,
+        path: saved.path,
+        agent: saved.agent,
+      };
+      if (asJson) {
+        return emitBoundedAgentJson(payload, 'agent tweak');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `Tweaked custom agent '${saved.agent.id}' (scope=${saved.scope}, origin=${saved.agent.origin}): ${saved.path}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'evolve') {
+      const { positional, flagOnlyArgs } = extractSinglePositional(
+        subArgs,
+        'agent evolve',
+        new Set(['--cwd', '--slug', '--scope', '--id'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'agent evolve',
+        booleans: ['--apply', '--json', '-h', '--help'],
+        values: ['--cwd', '--slug', '--scope', '--id'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) {
+        throw new Error('agent evolve requires <id>');
+      }
+      const asJson = flags.has('--json');
+      const resolvedCwd = resolveSafeAgentCwd(flags.get('--cwd'));
+      const evo = proposeAgentEvolutionFromLessons(targetId, {
+        apply: flags.has('--apply'),
+        cwd: resolvedCwd,
+        slug: flags.get('--slug'),
+        scope: flags.get('--scope'),
+        env,
+      });
+      if (asJson) {
+        return emitBoundedAgentJson(evo, 'agent evolve');
+      }
+      const invCount = evo.proposals.invariants.length;
+      const antiCount = evo.proposals.antiPatterns.length;
+      const human = [
+        `Agent Evolution Proposals for '${evo.agentId}' (domain=${evo.domain}, matchedLessons=${evo.matchedLessonsCount}, applied=${evo.applied})`,
+        `  Proposed Hard Invariants (${invCount}):`,
+        ...(invCount > 0 ? evo.proposals.invariants.map((x) => `    - ${x}`) : ['    (none)']),
+        `  Proposed Domain Anti-Patterns (${antiCount}):`,
+        ...(antiCount > 0 ? evo.proposals.antiPatterns.map((x) => `    - ${x}`) : ['    (none)']),
+      ].join('\n');
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `${human}\n`,
+        data: evo,
+      };
+    }
+
+    if (sub === 'export') {
+      const { positional, flagOnlyArgs } = extractSinglePositional(
+        subArgs,
+        'agent export',
+        new Set(['--out', '--cwd', '--slug', '--scope', '--id'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'agent export',
+        booleans: ['--json', '-h', '--help'],
+        values: ['--out', '--cwd', '--slug', '--scope', '--id'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) {
+        throw new Error('agent export requires <id>');
+      }
+      const outFlag = flags.get('--out');
+      if (outFlag !== undefined) {
+        if (typeof outFlag !== 'string' || !outFlag.trim()) {
+          throw new Error('Missing value for --out');
+        }
+        if (outFlag.trim().split(/[\\/]+/).includes('..')) {
+          throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --out: ${outFlag}`);
+        }
+      }
+      const asJson = flags.has('--json');
+      const resolvedCwd = resolveSafeAgentCwd(flags.get('--cwd'));
+      const exported = exportCustomAgent(targetId, {
+        outPath: outFlag,
+        cwd: resolvedCwd,
+        slug: flags.get('--slug'),
+        scope: flags.get('--scope'),
+        env,
+      });
+      if (asJson) {
+        return emitBoundedAgentJson(exported, 'agent export');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: exported.outPath
+          ? `Exported custom agent '${exported.id}' (${exported.byteLength} B) -> ${exported.outPath}\n`
+          : exported.markdown,
+        data: exported,
+      };
+    }
+
+    if (sub === 'import') {
+      const { positional, flagOnlyArgs } = extractSinglePositional(
+        subArgs,
+        'agent import',
+        new Set(['--scope', '--cwd', '--slug', '--file'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'agent import',
+        booleans: ['--force', '--json', '-h', '--help'],
+        values: ['--scope', '--cwd', '--slug', '--file'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
+      }
+      const importTarget = positional || flags.get('--file');
+      if (!importTarget || typeof importTarget !== 'string' || !importTarget.trim()) {
+        throw new Error('agent import requires <file> (or - for stdin)');
+      }
+      const trimmedImportTarget = importTarget.trim();
+      const asJson = flags.has('--json');
+      const resolvedCwd = resolveSafeAgentCwd(flags.get('--cwd'));
+      const scope = (flags.get('--scope') || 'project').trim().toLowerCase();
+      let imported;
+      if (trimmedImportTarget === '-') {
+        const rawStdin = typeof io.stdin === 'string' ? io.stdin : readStdin();
+        imported = importCustomAgent(rawStdin, {
+          fromFile: false,
+          scope,
+          cwd: resolvedCwd,
+          slug: flags.get('--slug'),
+          force: flags.has('--force'),
+          env,
+        });
+      } else {
+        if (trimmedImportTarget.split(/[\\/]+/).includes('..')) {
+          throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in import path: ${importTarget}`);
+        }
+        imported = importCustomAgent(trimmedImportTarget, {
+          fromFile: true,
+          scope,
+          cwd: resolvedCwd,
+          slug: flags.get('--slug'),
+          force: flags.has('--force'),
+          env,
+        });
+      }
+      const payload = {
+        ok: true,
+        id: imported.id,
+        scope: imported.scope,
+        origin: imported.agent.origin,
+        path: imported.path,
+      };
+      if (asJson) {
+        return emitBoundedAgentJson(payload, 'agent import');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `Imported custom agent '${imported.id}' into ${imported.scope} scope: ${imported.path}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'delete') {
+      const { positional, flagOnlyArgs } = extractSinglePositional(
+        subArgs,
+        'agent delete',
+        new Set(['--scope', '--slug', '--cwd', '--id'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'agent delete',
+        booleans: ['--json', '-h', '--help'],
+        values: ['--scope', '--slug', '--cwd', '--id'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) {
+        throw new Error('agent delete requires <id>');
+      }
+      const scopeFlag = flags.get('--scope');
+      if (!scopeFlag) {
+        throw new Error('agent delete requires explicit --scope <session|project|global>');
+      }
+      const asJson = flags.has('--json');
+      const resolvedCwd = resolveSafeAgentCwd(flags.get('--cwd'));
+      const delRes = deleteCustomAgent(targetId, {
+        scope: scopeFlag,
+        slug: flags.get('--slug'),
+        cwd: resolvedCwd,
+        env,
+      });
+      if (asJson) {
+        return emitBoundedAgentJson(delRes, 'agent delete');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: delRes.deleted
+          ? `Deleted custom agent '${delRes.id}' from ${delRes.scope} scope.\n`
+          : `Custom agent '${delRes.id}' not present in ${delRes.scope} scope.\n`,
+        data: delRes,
+      };
+    }
+
+    throw new Error(`Unknown agent subcommand "${sub}".\n${agentHelp}`);
+  }
+
+  if (cmd === 'feedback') {
+    const feedbackHelp = [
+      'Usage:',
+      '  crew-flashmob feedback status [--cwd <dir>] [--slug <slug>] [--enclave] [--json]',
+      '  crew-flashmob feedback nominate <id> [--include-template] [--mark-nominated] [--cwd <dir>] [--slug <slug>] [--json]',
+    ].join('\n');
+    const sub = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : '';
+    const subArgs = sub ? args.slice(1) : args;
+    if (!sub || sub === '-h' || sub === '--help' || sub === 'help') {
+      if (!sub && args.length > 0 && args[0] !== '-h' && args[0] !== '--help') {
+        throw new Error(`Unknown flag or missing subcommand for feedback: ${args[0]}\n${feedbackHelp}`);
+      }
+      return { ok: true, exitCode: 0, stdout: `${feedbackHelp}\n` };
+    }
+
+    const {
+      MAX_FORGE_OUTPUT_BYTES,
+      buildDomainNomination,
+      getFeedbackStatus,
+      capFeedbackOutput,
+    } = loadCommunityFeedback();
+
+    const resolveSafeFeedbackCwd = (rawCwdFlag) => {
+      if (rawCwdFlag === undefined || rawCwdFlag === null) {
+        return path.resolve(io.cwd || process.cwd());
+      }
+      if (typeof rawCwdFlag !== 'string' || !rawCwdFlag.trim()) {
+        throw new Error('Invalid --cwd: expected non-empty directory path');
+      }
+      if (rawCwdFlag.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${rawCwdFlag}`);
+      }
+      return path.resolve(io.cwd || process.cwd(), rawCwdFlag.trim());
+    };
+
+    const emitBoundedFeedbackJson = (payload, label) => {
+      const capped = capFeedbackOutput(payload, MAX_FORGE_OUTPUT_BYTES - 1);
+      const jsonStdout = `${JSON.stringify(capped)}\n`;
+      if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_FORGE_OUTPUT_BYTES) {
+        throw new Error(`${label} JSON exceeds ${MAX_FORGE_OUTPUT_BYTES} byte stdout limit`);
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: jsonStdout,
+        data: capped,
+      };
+    };
+
+    if (sub === 'status') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'feedback status',
+        booleans: ['--json', '--enclave', '-h', '--help'],
+        values: ['--cwd', '--slug', '--config-dir'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${feedbackHelp}\n` };
+      }
+      const configDirFlag = flags.get('--config-dir');
+      if (configDirFlag !== undefined && (!configDirFlag.trim() || configDirFlag.trim().split(/[\\/]+/).includes('..'))) {
+        throw new FlashmobError('PathTraversal', 'Invalid --config-dir path');
+      }
+      const resolvedCwd = resolveSafeFeedbackCwd(flags.get('--cwd'));
+      const statusRes = getFeedbackStatus({
+        cwd: resolvedCwd,
+        slug: flags.get('--slug'),
+        configDir: configDirFlag,
+        enclave: flags.has('--enclave'),
+        env,
+      });
+      if (flags.has('--json')) {
+        return emitBoundedFeedbackJson(statusRes, 'feedback status');
+      }
+      const cands = statusRes.nominationCandidates || [];
+      const lines = [
+        `Crew Feedback & Domain Nominations (sharing=${statusRes.sharing.enabled ? 'ON' : 'OFF'}, customAgents=${statusRes.customAgentCount}, candidates=${cands.length})`,
+      ];
+      if (cands.length === 0) {
+        lines.push('  No kept forged agents have reached reused >= 2 yet.');
+      } else {
+        for (const c of cands) {
+          lines.push(
+            `  - ${c.id} (${c.domain} · ${c.archetype}, scope=${c.scope}, reused=${c.reused}, runs=${c.runs}) -> ${c.nominateCommand}`
+          );
+        }
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `${lines.join('\n')}\n`,
+        data: statusRes,
+      };
+    }
+
+    if (sub === 'nominate') {
+      const valueFlagsSet = new Set(['--cwd', '--slug', '--config-dir', '--id']);
+      const positionals = [];
+      const flagOnlyArgs = [];
+      for (let i = 0; i < subArgs.length; i += 1) {
+        const tok = subArgs[i];
+        if (typeof tok === 'string' && tok.startsWith('-')) {
+          flagOnlyArgs.push(tok);
+          if (!tok.includes('=') && valueFlagsSet.has(tok) && i + 1 < subArgs.length) {
+            flagOnlyArgs.push(subArgs[i + 1]);
+            i += 1;
+          }
+        } else {
+          positionals.push(tok);
+        }
+      }
+      if (positionals.length > 1) {
+        throw new Error(`Unexpected extra positional argument for feedback nominate: ${positionals[1]}`);
+      }
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'feedback nominate',
+        booleans: ['--include-template', '--mark-nominated', '--json', '-h', '--help'],
+        values: ['--cwd', '--slug', '--config-dir', '--id'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${feedbackHelp}\n` };
+      }
+      const targetId = positionals[0] !== undefined ? positionals[0] : flags.get('--id');
+      if (!targetId || typeof targetId !== 'string' || !targetId.trim()) {
+        throw new Error('feedback nominate requires <id>');
+      }
+      const configDirFlag = flags.get('--config-dir');
+      if (configDirFlag !== undefined && (!configDirFlag.trim() || configDirFlag.trim().split(/[\\/]+/).includes('..'))) {
+        throw new FlashmobError('PathTraversal', 'Invalid --config-dir path');
+      }
+      const resolvedCwd = resolveSafeFeedbackCwd(flags.get('--cwd'));
+      const nomination = buildDomainNomination({
+        agentId: targetId.trim(),
+        includeTemplate: flags.has('--include-template'),
+        recordNomination: flags.has('--mark-nominated'),
+        cwd: resolvedCwd,
+        slug: flags.get('--slug'),
+        configDir: configDirFlag,
+        env,
+      });
+      if (flags.has('--json')) {
+        return emitBoundedFeedbackJson(nomination, 'feedback nominate');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `${nomination.markdown}\n\nSubmit Nomination URL:\n${nomination.issueUrl}\n`,
+        data: nomination,
+      };
+    }
+
+    throw new Error(`Unknown feedback subcommand "${sub}".\n${feedbackHelp}`);
   }
 
   throw new Error(`Unknown command: ${cmd}`);

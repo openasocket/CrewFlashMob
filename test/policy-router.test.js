@@ -595,3 +595,147 @@ test('7. greenfield full web-app build routes to crew-rainmaker-gated with HeadH
     fs.rmSync(cfgDir, { recursive: true, force: true });
   }
 });
+
+test('8. routeTaskTopology performs $0.00 local rosterFit detection, reuses saved custom agents, honors --forge confirm|auto|off, and obeys <= 8192 B / <= 512 B caps', () => {
+  const tmp = makeTempDir('cfm-router-forge-');
+  const cfgDir = makeTempDir('cfm-router-forge-cfg-');
+  try {
+    const env = { ...process.env, HOME: tmp, CREW_CONFIG_DIR: cfgDir };
+    const { saveForgedAgent } = require('../lib/domain-forge');
+
+    // 1. Standard code prompt -> rosterFit: 'strong', topicCheckRecommended: false
+    writeRel(tmp, 'src/index.js', 'module.exports = { ok: true };\n');
+    const codeRoute = routeTaskTopology({
+      cwd: tmp,
+      taskType: 'bugfix',
+      files: ['src/index.js'],
+      promptText: 'Fix null pointer bug in src/index.js',
+      env,
+    });
+    assert.equal(codeRoute.rosterFit, 'strong');
+    assert.deepEqual(codeRoute.matchedCustomAgents, []);
+    assert.equal(codeRoute.forgeMode, 'confirm');
+    assert.equal(codeRoute.topicCheckRecommended, false);
+    assert.equal(codeRoute.topicCheckCommand, null);
+
+    // 2. Non-tech specialist prompt with 0 saved custom agents -> rosterFit: 'gap', topicCheckRecommended: true
+    const gapRoute = routeTaskTopology({
+      cwd: tmp,
+      taskType: 'audit',
+      promptText: 'Audit Q4 general ledger trial balance for GAAP ASC 606 cutoff anomalies and Benford deviations',
+      forgeMode: 'confirm',
+      env,
+    });
+    assert.equal(gapRoute.rosterFit, 'gap');
+    assert.equal(gapRoute.forgeMode, 'confirm');
+    assert.equal(gapRoute.topicCheckRecommended, true);
+    assert.match(gapRoute.topicCheckCommand, /^crew-flashmob topic-check --prompt /);
+
+    // 3. forgeMode === 'off' ALWAYS sets topicCheckRecommended: false
+    const offRoute = routeTaskTopology({
+      cwd: tmp,
+      taskType: 'audit',
+      promptText: 'Audit Q4 general ledger trial balance for GAAP ASC 606 cutoff anomalies and Benford deviations',
+      forgeMode: 'off',
+      env,
+    });
+    assert.equal(offRoute.forgeMode, 'off');
+    assert.equal(offRoute.topicCheckRecommended, false);
+    assert.equal(offRoute.topicCheckCommand, null);
+
+    // 4. Saved custom agents in .crew/agents/ covering the domain reuse at $0.00 (topicCheckRecommended: false)
+    saveForgedAgent(
+      {
+        id: 'forensic-auditor',
+        handle: 'ForensicAuditor',
+        code: 'FA',
+        domain: 'finance.forensic-accounting',
+        archetype: 'investigator',
+        priority: 40,
+        writesAllowed: true,
+        verifiedBy: 'gaap-reviewer',
+        toolingNeed: 'optional',
+        skills: [],
+        toolGaps: ['ledger-csv-reconciler'],
+        disableModelInvocation: true,
+        origin: 'promoted',
+        microsparkLens: 'Which trial balance invariant breaks?',
+        frameworks: ['ASC 606'],
+        invariants: ['Debits === credits'],
+        antiPatterns: ['Small-N Benford'],
+        toolingStrategy: ['Stdlib CSV'],
+      },
+      { scope: 'project', cwd: tmp, configDir: cfgDir }
+    );
+    saveForgedAgent(
+      {
+        id: 'gaap-reviewer',
+        handle: 'GAAPReviewer',
+        code: 'GR',
+        domain: 'finance.forensic-accounting',
+        archetype: 'verifier',
+        priority: 65,
+        writesAllowed: false,
+        verifiedBy: 'none',
+        toolingNeed: 'optional',
+        skills: [],
+        toolGaps: [],
+        disableModelInvocation: true,
+        origin: 'promoted',
+        microsparkLens: 'Which GAAP evidentiary control fails?',
+        frameworks: ['GAAP audit'],
+        invariants: ['Read-only'],
+        antiPatterns: ['Rubber stamp'],
+        toolingStrategy: ['Read-only'],
+      },
+      { scope: 'project', cwd: tmp, configDir: cfgDir }
+    );
+
+    const savedReuseRoute = routeTaskTopology({
+      cwd: tmp,
+      taskType: 'audit',
+      promptText: 'Audit Q4 general ledger trial balance for GAAP ASC 606 cutoff anomalies and Benford deviations',
+      forgeMode: 'auto',
+      env,
+    });
+    assert.equal(savedReuseRoute.rosterFit, 'partial');
+    assert.equal(savedReuseRoute.forgeMode, 'auto');
+    assert.equal(savedReuseRoute.matchedCustomAgents.length, 2);
+    assert.equal(savedReuseRoute.topicCheckRecommended, false, 'complete saved domain pair reuses at $0.00');
+    assert.ok(Buffer.byteLength(JSON.stringify(savedReuseRoute), 'utf8') <= MAX_POLICY_ROUTER_OUTPUT_BYTES);
+    assert.ok(Buffer.byteLength(JSON.stringify(capPolicyRouteOutput(savedReuseRoute, 512)), 'utf8') <= 512);
+
+    // 5. >= 6 matching non-verifier custom agents must NOT truncate a paired priority >= 60 verifier at index >= 6
+    const extraNonVerifiers = ['aa', 'ab', 'ac', 'ad', 'ae', 'af'].map((tag, i) => ({
+      id: `forensic-specialist-${tag}`,
+      handle: `ForensicSpecialist${tag.toUpperCase()}`,
+      code: `F${i + 1}`,
+      domain: 'finance.forensic-accounting',
+      archetype: 'investigator',
+      priority: 35 + i,
+      writesAllowed: true,
+      toolingNeed: 'optional',
+    }));
+    const manySavedRoute = routeTaskTopology({
+      cwd: tmp,
+      taskType: 'audit',
+      promptText: 'Audit Q4 general ledger trial balance for GAAP ASC 606 cutoff anomalies and Benford deviations',
+      forgeMode: 'confirm',
+      customAgents: extraNonVerifiers,
+      env,
+    });
+    assert.equal(
+      manySavedRoute.topicCheckRecommended,
+      false,
+      'priority >= 60 paired domain verifier after >= 6 non-verifiers must still satisfy coveredDomains'
+    );
+    assert.ok(manySavedRoute.matchedCustomAgents.length <= 8);
+    assert.ok(
+      manySavedRoute.matchedCustomAgents.some((a) => a.archetype === 'verifier' && a.id === 'gaap-reviewer'),
+      'returned matchedCustomAgents preview must retain the paired domain verifier'
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(cfgDir, { recursive: true, force: true });
+  }
+});

@@ -202,3 +202,83 @@ test('4. red-team: symlinked user-style.json, symlinked sample files, and path t
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('5. forged agents inherit thinkingStyle, strategist/synthesizer auto-opt into writingVoice, and per-agent overrides resolve via slugOk + fs-safe', () => {
+  const { dir, cfgDir, env } = makeTempEnv('cfm-style-forged-');
+  try {
+    const { saveForgedAgent } = require('../lib/domain-forge');
+    const profile = extractStyleFromSamples(
+      "Bottom line: we don't ship unverified numbers. Lead with the risk, check edge cases, and benchmark cost vs tradeoff."
+    );
+    saveUserStyleProfile(profile, { env });
+
+    saveForgedAgent(
+      {
+        id: 'cfo-strategist',
+        handle: 'CFOStrategist',
+        code: 'CF',
+        domain: 'finance.cfo-fpa',
+        archetype: 'strategist',
+        priority: 25,
+        writesAllowed: true,
+        verifiedBy: 'edgelord-redteam',
+        toolingNeed: 'none',
+        skills: [],
+        toolGaps: [],
+        disableModelInvocation: true,
+        origin: 'forged',
+        microsparkLens: 'What breaks ARR bridge?',
+        frameworks: ['Rule of 40'],
+        invariants: ['ARR bridge balances'],
+        antiPatterns: ['No blended cohorts'],
+        toolingStrategy: ['Pure domain anchoring'],
+      },
+      { scope: 'project', cwd: dir, configDir: cfgDir }
+    );
+
+    // Strategist & synthesizer auto-opt into writingVoice under default scope.voice === 'comms'
+    const cfoDir = compileUserStyleDirective('cfo-strategist', { cwd: dir, configDir: cfgDir, env });
+    assert.ok(cfoDir && cfoDir.includes('thinking=[') && cfoDir.includes('voice=['));
+
+    const synthDir = compileUserStyleDirective('memo-synthesizer', { archetype: 'synthesizer', env });
+    assert.ok(synthDir && synthDir.includes('thinking=[') && synthDir.includes('voice=['));
+
+    // Investigator / producer / verifier get thinkingStyle ONLY (no voice bloat) unless overridden
+    const invDir = compileUserStyleDirective('forensic-auditor', { archetype: 'investigator', env });
+    assert.ok(invDir && invDir.includes('thinking=[') && !invDir.includes('voice=['));
+
+    // Per-agent override at $CREW_CONFIG_DIR/user-style/<id>.json applies cleanly and rejects invalid slugs
+    saveUserStyleProfile(
+      {
+        writingVoice: { tone: 'forensic-formal', useContractions: false },
+      },
+      { env, agentId: 'forensic-auditor' }
+    );
+    const resolver = createUserStyleResolver(env, { cwd: dir, configDir: cfgDir });
+    const overriddenInv = resolver('forensic-auditor', 'worker', { forged: true, archetype: 'investigator' });
+    assert.ok(overriddenInv && overriddenInv.includes('forensic-formal'));
+
+    assert.throws(() => saveUserStyleProfile({}, { env, agentId: '../evil' }), /Invalid agent\/persona id/i);
+
+    // Fail-closed symlink rejection in compileUserStyleDirective & createUserStyleResolver
+    if (process.platform !== 'win32') {
+      const outsideAgent = path.join(dir, 'outside-cfo.md');
+      fs.writeFileSync(outsideAgent, '# outside\n', 'utf8');
+      fs.symlinkSync(outsideAgent, path.join(dir, '.crew', 'agents', 'symlink-cfo.md'));
+      assert.throws(
+        () => compileUserStyleDirective('symlink-cfo', { cwd: dir, configDir: cfgDir, env }),
+        /symlink/i
+      );
+
+      const outsideOverride = path.join(dir, 'outside-override.json');
+      fs.writeFileSync(outsideOverride, '{"enabled":true}\n', 'utf8');
+      fs.symlinkSync(outsideOverride, path.join(cfgDir, 'user-style', 'evil-override.json'));
+      assert.throws(
+        () => createUserStyleResolver(env, { cwd: dir, configDir: cfgDir }),
+        /symlink/i
+      );
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,6 +1,6 @@
 # CrewFlashMob — Limits, Caps & Budget Calculation Guide
 
-This document is the canonical memory and engineering contract for **all byte limits, turn budgets, count ceilings, and timeouts** in CrewFlashMob (paired with [[BRAINSTORM-MICROSPARK-CONTRACT]] in `docs/BRAINSTORM-MICROSPARK-CONTRACT.md` for Brainstorm & Micro-Spark wire parity). Read this before introducing or modifying any `MAX_*` or `DEFAULT_*` constant.
+This document is the canonical memory and engineering contract for **all byte limits, turn budgets, count ceilings, and timeouts** in CrewFlashMob (paired with [[BRAINSTORM-MICROSPARK-CONTRACT]] in `docs/BRAINSTORM-MICROSPARK-CONTRACT.md` for Brainstorm & Micro-Spark wire parity and [[DOMAIN-FORGE-CONTRACT]] in `docs/DOMAIN-FORGE-CONTRACT.md` for Dynamic Domain Expert Forge & Privacy-First Feedback caps). Read this before introducing or modifying any `MAX_*` or `DEFAULT_*` constant.
 
 ---
 
@@ -25,8 +25,10 @@ Always import or mirror these canonical constants rather than inventing new ad-h
 
 | Surface | Canonical Constant | Value | Canonical File |
 | --- | --- | ---: | --- |
-| All CLI `--json` stdout payloads | `MAX_*_OUTPUT_BYTES` / `MAX_CLI_JSON_BYTES` / `MAX_RESOURCE_LIMITS_CLI_BYTES` / `MAX_LESSONS_OUTPUT_BYTES` / `MAX_BRAINSTORM_OUTPUT_BYTES` | **8,192 B (8 KiB)** | `lib/report-aggregate.js`, `lib/wave-driver.js`, `lib/claim-ledger.js`, `lib/evidence-bundle.js`, `lib/turn-cap-control.js`, `lib/resource-limits.js`, `lib/hq-telemetry.js`, `lib/wave-telemetry.js`, `lib/lessons-store.js`, `lib/policy-router.js`, `lib/pre-review-gate.js`, `lib/semantic-overlap.js`, `lib/slice-audit.js`, `lib/board-audit.js`, `lib/board-feed.js`, `lib/context-pack.js`, `lib/brainstorm.js` |
-| Closed-loop lessons & Micro-Spark brief directives | `MAX_LESSONS_DIRECTIVE_BYTES` / `MAX_MICROSPARK_DIRECTIVE_BYTES` | **512 B** (`0 B` when empty/disabled) | `lib/lessons-store.js`, `lib/brainstorm.js` |
+| All CLI `--json` stdout payloads | `MAX_*_OUTPUT_BYTES` / `MAX_CLI_JSON_BYTES` / `MAX_RESOURCE_LIMITS_CLI_BYTES` / `MAX_LESSONS_OUTPUT_BYTES` / `MAX_BRAINSTORM_OUTPUT_BYTES` / `MAX_FORGE_OUTPUT_BYTES` | **8,192 B (8 KiB)** | `lib/report-aggregate.js`, `lib/wave-driver.js`, `lib/claim-ledger.js`, `lib/evidence-bundle.js`, `lib/turn-cap-control.js`, `lib/resource-limits.js`, `lib/hq-telemetry.js`, `lib/wave-telemetry.js`, `lib/lessons-store.js`, `lib/policy-router.js`, `lib/pre-review-gate.js`, `lib/semantic-overlap.js`, `lib/slice-audit.js`, `lib/board-audit.js`, `lib/board-feed.js`, `lib/context-pack.js`, `lib/brainstorm.js`, `lib/domain-forge.js`, `lib/community-feedback.js` |
+| Closed-loop lessons, Micro-Spark & forged ultra-lean brief directives | `MAX_LESSONS_DIRECTIVE_BYTES` / `MAX_MICROSPARK_DIRECTIVE_BYTES` / `MAX_FORGED_DIRECTIVE_BYTES` | **512 B** (`0 B` when empty/disabled) | `lib/lessons-store.js`, `lib/brainstorm.js`, `lib/domain-forge.js`, `lib/prompt-compiler.js` |
+| Tier-1 succinct topic-check classifier prompt | `MAX_TOPIC_CHECK_PROMPT_BYTES` | **4,096 B (4 KiB)** | `lib/domain-forge.js` |
+| Opt-in anonymized community signal payload (`crew.community-signal.v1`) | `MAX_COMMUNITY_SIGNAL_BYTES` | **2,048 B (2 KiB)** (`< 1 KiB` target) | `lib/community-feedback.js`, `lib/hq-server.js` |
 | `wave next` verdict envelope | `MAX_WAVE_NEXT_OUTPUT_BYTES` | **2,048 B (2 KiB)** | `lib/wave-driver.js` |
 | `wave ingest-output` receipt | `MAX_WAVE_INGEST_OUTPUT_BYTES` | **1,024 B (1 KiB)** | `lib/wave-driver.js` |
 | `board feed` default page | `DEFAULT_FEED_MAX_BYTES` | **4,096 B (4 KiB)** | `lib/board-feed.js` |
@@ -37,11 +39,11 @@ Always import or mirror these canonical constants rather than inventing new ad-h
 
 | Surface | Canonical Constant | Value | Canonical File & Mirror Rule |
 | --- | --- | ---: | --- |
-| Small config / lock / pointer JSON | `MAX_CONFIG_FILE_BYTES` / `MAX_STATE_FILE_BYTES` / `MAX_RESOURCE_CONFIG_BYTES` / `MAX_MICROSPARK_CONFIG_BYTES` | **16 KiB** (`MAX_LOCK_BYTES = 4 KiB`) | `lib/turn-cap-control.js`, `lib/auto-update.js`, `lib/resource-limits.js`, `lib/brainstorm.js`, `lib/fs-safe.js` |
+| Small config / lock / pointer JSON & forged `.md` persona files | `MAX_CONFIG_FILE_BYTES` / `MAX_STATE_FILE_BYTES` / `MAX_RESOURCE_CONFIG_BYTES` / `MAX_MICROSPARK_CONFIG_BYTES` / `MAX_FORGED_AGENT_FILE_BYTES` / `MAX_SHARING_CONFIG_BYTES` | **16 KiB** (`MAX_LOCK_BYTES = 4 KiB`) | `lib/turn-cap-control.js`, `lib/auto-update.js`, `lib/resource-limits.js`, `lib/brainstorm.js`, `lib/domain-forge.js`, `lib/community-feedback.js`, `lib/fs-safe.js` (`crew.agent.v1` `.md` files & `sharing.json` MUST mirror `MAX_CONFIG_FILE_BYTES`) |
 | Tail output inspection (telemetry & canary) | `MAX_TELEMETRY_OUTPUT_TAIL_BYTES` / `MAX_CANARY_OUTPUT_INSPECT_BYTES` | **32 KiB** | `lib/agent-runner.js` (canary MUST mirror telemetry tail) |
 | Single board post body | `MAX_POST_BODY_BYTES` | **64 KiB** (ceiling `256 KiB`) | `lib/wave-driver.js` |
 | Checkpoint & brainstorm session JSON | `MAX_CHECKPOINT_FILE_BYTES` / `MAX_BRAINSTORM_SESSION_BYTES` | **1 MiB (1,048,576 B)** | `lib/turn-cap-control.js`, `lib/brainstorm.js` (`session.json` MUST mirror `MAX_CHECKPOINT_FILE_BYTES`) |
-| Flashmob `board.md`, `claims.md`, `lessons.jsonl` & brainstorm `board.md` | `MAX_BOARD_FILE_BYTES` / `MAX_BOARD_TEXT_BYTES` / `MAX_CLAIMS_FILE_BYTES` / `MAX_LESSONS_FILE_BYTES` / `MAX_BRAINSTORM_BOARD_BYTES` | **4 MiB** (`MAX_LESSON_LINE_BYTES = 4 KiB`) | `lib/board-audit.js`, `lib/turn-cap-control.js`, `lib/hq-telemetry.js`, `lib/claim-ledger.js`, `lib/lessons-store.js`, `lib/brainstorm.js` (`claims.md`, `lessons.jsonl` & brainstorm boards MUST mirror `board.md`) |
+| Flashmob `board.md`, `claims.md`, `lessons.jsonl`, forged lifecycle events & brainstorm `board.md` | `MAX_BOARD_FILE_BYTES` / `MAX_BOARD_TEXT_BYTES` / `MAX_CLAIMS_FILE_BYTES` / `MAX_LESSONS_FILE_BYTES` / `MAX_FORGED_EVENTS_FILE_BYTES` / `MAX_BRAINSTORM_BOARD_BYTES` | **4 MiB** (`MAX_LESSON_LINE_BYTES = 4 KiB`) | `lib/board-audit.js`, `lib/turn-cap-control.js`, `lib/hq-telemetry.js`, `lib/claim-ledger.js`, `lib/lessons-store.js`, `lib/brainstorm.js` (`claims.md`, `lessons.jsonl`, `forged-agents-events.jsonl` & brainstorm boards MUST mirror `board.md`) |
 | Finding / Claim / Lesson / Brainstorm idea count ceiling | `MAX_TOTAL_FINDINGS` / `MAX_CLAIMS_COUNT` / `MAX_LESSONS_COUNT` / `MAX_BRAINSTORM_IDEAS` | **1,000** | `lib/report-aggregate.js`, `lib/claim-ledger.js`, `lib/lessons-store.js`, `lib/brainstorm.js` (`claims`, `lessons` & brainstorm ideas MUST mirror `MAX_TOTAL_FINDINGS`) |
 | Audit `plan.json`, baselines, transcripts, single-file reads | `MAX_PLAN_FILE_BYTES` / `MAX_BASELINE_BYTES` / `MAX_TRANSCRIPT_READ_BYTES` / `DEFAULT_MAX_SINGLE_FILE_READ_BYTES` | **8 MiB** | `lib/turn-cap-control.js`, `lib/report-aggregate.js`, `lib/hq-telemetry.js`, `lib/audit-coverage.js` |
 | Git diffs, wins JSONL, model runs | `MAX_GIT_DIFF_BYTES` / `MAX_WINS_FILE_BYTES` / `MAX_RUNS_JSON_BYTES` | **16 MiB** | `lib/pre-review-gate.js`, `lib/slice-audit.js`, `lib/hq-telemetry.js`, `lib/model-profiles.js` |
@@ -66,6 +68,8 @@ Other canonical operational limits:
 - `DEFAULT_RAISE_STEP_TURNS = 30`, `DEFAULT_PROMPT_TIMEOUT_SECONDS = 60`, `default_quit = true` (`lib/turn-cap-control.js`).
 - `DEFAULT_MAX_REVIEW_ROUNDS = 3`, `MAX_ALLOWED_REVIEW_ROUNDS = 100` (`lib/board-audit.js`).
 - `CANARY_MIN_WORKERS = 3` (`lib/agent-runner.js`).
+- Pull-queue scaling (`lib/flashmob.js`, `lib/wave-driver.js`, `lib/policy-router.js`): lockstep default `MAX_SLICES = 8` / `MAX_POSTS = 200`; pull-queue ceiling `MAX_SCALED_SLICES = 32` / `MAX_SCALED_POSTS = 600`; active worker concurrency `DEFAULT_PULL_QUEUE_CONCURRENCY = 6`, hard ceiling `MAX_ACTIVE_CONCURRENCY = 16` (mirrors `Crew/crates/crew-core/src/orchestrator.rs::MAX_CONCURRENT_SLICE_WORKERS`). Scaled `plan --json --write-artifacts` writes full `plan.json` to disk (Axis B, `8 MiB`) and emits a compact `<= 8 KiB` receipt on stdout (Axis A).
+- Domain Expert Forge registry & plan bounds (`lib/domain-forge.js`, `lib/flashmob.js`): `MAX_CUSTOM_AGENTS_PER_TIER = 128` `.md` persona files per overlay tier (`session`, `project`, `global`) and `MAX_FORGED_SLICES_PER_PLAN = 4` forged specialist slices per plan.
 
 ### D. Hardware-Aware Concurrency & Toolchain Parallelism (`lib/resource-limits.js`)
 

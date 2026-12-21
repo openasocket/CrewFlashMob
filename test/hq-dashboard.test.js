@@ -877,3 +877,544 @@ test('report-visuals, hq-reports, and hq-dashboard surface Application Profile, 
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Crew HQ View 3 renders Custom & Forged Experts, Domain Demand, Opt-In Signal Preview commands via pure textContent, and serves read-only loopback /api/community-signal-preview', async () => {
+  const http = require('node:http');
+  const vm = require('node:vm');
+  const { saveForgedAgent, promoteForgedAgent } = require('../lib/domain-forge');
+  const { recordModelRun } = require('../lib/model-profiles');
+  const { recordForgedAgentEvent } = require('../lib/hq-telemetry');
+  const { MAX_COMMUNITY_SIGNAL_BYTES } = require('../lib/community-feedback');
+  const {
+    serializeSafeJsonForScript,
+    sanitizeForgedSummaryForClient,
+  } = require('../lib/hq-dashboard');
+  const { isLoopbackRequest, createCrewHqServer } = require('../lib/hq-server');
+
+  function httpRequestRaw(urlStr, { method = 'GET', headers = {} } = {}) {
+    return new Promise((resolve, reject) => {
+      const u = new URL(urlStr);
+      const req = http.request(
+        {
+          hostname: u.hostname,
+          port: u.port,
+          path: `${u.pathname}${u.search}`,
+          method,
+          headers,
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            const buf = Buffer.concat(chunks);
+            resolve({
+              statusCode: res.statusCode,
+              headers: res.headers,
+              rawBuffer: buf,
+              text: buf.toString('utf8'),
+            });
+          });
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+  }
+
+  function createMinimalDomHarness(html) {
+    const dataMatch = html.match(/<script id="crew-hq-data" type="application\/json">([\s\S]*?)<\/script>/);
+    assert.ok(dataMatch, 'expected embedded crew-hq-data JSON script');
+    const inlineMatch = html.match(/<script id="crew-hq-data"[\s\S]*?<\/script>\s*<script>([\s\S]*?)<\/script>/);
+    assert.ok(inlineMatch, 'expected inline dashboard script');
+
+    const byId = new Map();
+    let innerHtmlUsed = false;
+
+    function makeNode(tag, id = '') {
+      const attrs = new Map();
+      if (id) attrs.set('id', id);
+      const listeners = new Map();
+      const classSet = new Set();
+      const node = {
+        tagName: String(tag).toUpperCase(),
+        id,
+        value: '',
+        disabled: false,
+        colSpan: 1,
+        title: '',
+        style: {},
+        children: [],
+        get firstChild() {
+          return this.children[0] || null;
+        },
+        get className() {
+          return [...classSet].join(' ');
+        },
+        set className(v) {
+          classSet.clear();
+          String(v || '')
+            .split(/\s+/)
+            .filter(Boolean)
+            .forEach((c) => classSet.add(c));
+        },
+        classList: {
+          toggle(cls, force) {
+            const has = classSet.has(cls);
+            const next = force !== undefined ? Boolean(force) : !has;
+            if (next) classSet.add(cls);
+            else classSet.delete(cls);
+            return next;
+          },
+        },
+        _text: '',
+        get textContent() {
+          if (this.children.length === 0) return this._text;
+          return this._text + this.children.map((c) => c.textContent).join('');
+        },
+        set textContent(v) {
+          this.children = [];
+          this._text = v === undefined || v === null ? '' : String(v);
+        },
+        set innerHTML(_v) {
+          innerHtmlUsed = true;
+          throw new Error('XSS boundary violation: innerHTML setter is forbidden');
+        },
+        appendChild(child) {
+          if (child.tagName === 'OPTION' && this.tagName === 'SELECT' && this.children.length === 0 && !this.value) {
+            this.value = child.value || '';
+          }
+          this.children.push(child);
+          return child;
+        },
+        removeChild(child) {
+          const idx = this.children.indexOf(child);
+          if (idx !== -1) this.children.splice(idx, 1);
+          return child;
+        },
+        setAttribute(k, v) {
+          attrs.set(k, String(v));
+        },
+        getAttribute(k) {
+          return attrs.has(k) ? attrs.get(k) : null;
+        },
+        addEventListener(ev, fn) {
+          if (!listeners.has(ev)) listeners.set(ev, []);
+          listeners.get(ev).push(fn);
+        },
+        get options() {
+          return this.children;
+        },
+        get selectedIndex() {
+          const idx = this.children.findIndex((o) => o.value === this.value);
+          return idx >= 0 ? idx : 0;
+        },
+      };
+      if (id) byId.set(id, node);
+      return node;
+    }
+
+    // Pre-populate all element IDs declared in HTML markup
+    for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+      const id = m[1];
+      if (!byId.has(id)) makeNode('div', id);
+    }
+    byId.get('crew-hq-data').textContent = dataMatch[1];
+
+    const docEl = makeNode('html');
+    docEl.setAttribute('data-palette', 'blue');
+    docEl.setAttribute('data-theme', 'dark');
+
+    const paletteBtns = ['blue', 'green', 'purple'].map((p) => {
+      const b = makeNode('button');
+      b.setAttribute('data-palette-choice', p);
+      return b;
+    });
+    const tabBtns = ['overview', 'reports', 'hq', 'wins', 'surface', 'vibes'].map((t) => {
+      const b = makeNode('button');
+      b.setAttribute('data-tab', t);
+      return b;
+    });
+    const views = ['overview', 'reports', 'hq', 'wins', 'surface', 'vibes'].map((t) => byId.get(`view-${t}`));
+
+    const sandbox = {
+      Math,
+      Number,
+      String,
+      Boolean,
+      Array,
+      Object,
+      JSON,
+      isFinite,
+      setTimeout: () => 0,
+      navigator: { clipboard: { writeText: () => Promise.resolve() } },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      getComputedStyle: () => ({ getPropertyValue: () => '' }),
+      fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+      document: {
+        documentElement: docEl,
+        getElementById(id) {
+          if (!byId.has(id)) makeNode('div', id);
+          return byId.get(id);
+        },
+        createElement(tag) {
+          return makeNode(tag);
+        },
+        createElementNS(_ns, tag) {
+          return makeNode(tag);
+        },
+        createTextNode(txt) {
+          const t = makeNode('#text');
+          t.textContent = txt;
+          return t;
+        },
+        querySelectorAll(sel) {
+          if (sel === '.palette-btn') return paletteBtns;
+          if (sel === 'nav.tabs button.tab') return tabBtns;
+          if (sel === 'section.view') return views;
+          return [];
+        },
+      },
+    };
+
+    // Compile & execute inline dashboard script cleanly
+    const script = new vm.Script(inlineMatch[1], { filename: 'hq-dashboard-inline.js' });
+    script.runInNewContext(sandbox, { timeout: 3000 });
+
+    return { byId, innerHtmlUsed: () => innerHtmlUsed };
+  }
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-hq-forged-view-'));
+  try {
+    const tmpHome = path.join(tmpRoot, 'home');
+    const repoDir = path.join(tmpRoot, 'forensic-ledger');
+    const crewCfg = path.join(tmpRoot, 'crew-cfg');
+    const telDir = path.join(crewCfg, 'telemetry');
+    fs.mkdirSync(tmpHome, { recursive: true });
+    fs.mkdirSync(repoDir, { recursive: true });
+    const env = { HOME: tmpHome, CREW_CONFIG_DIR: crewCfg };
+
+    // 1. Seed a forged expert, promote to project scope, record runs, wins, and >= 2 reuses
+    saveForgedAgent(
+      {
+        schema: 'crew.agent.v1',
+        id: 'forensic-auditor',
+        handle: 'ForensicAuditor',
+        code: 'FA',
+        domain: 'finance.forensic-accounting',
+        archetype: 'investigator',
+        priority: 40,
+        writesAllowed: true,
+        verifiedBy: 'edgelord-redteam',
+        toolingNeed: 'optional',
+        skills: [],
+        toolGaps: ['sec-edgar-xbrl', 'benford-csv-profiler'],
+        'disable-model-invocation': true,
+        origin: 'forged',
+        microsparkLens: 'Which ledger journal entry violates double-entry balance under partial reversal?',
+        frameworks: ['GAAP ASC 606', 'Benford First-Digit Law'],
+        invariants: ['Reconcile trial balance before flagging anomaly'],
+        antiPatterns: ['Never invent missing invoice IDs'],
+        toolingStrategy: ['Inspect CSV exports deterministically'],
+      },
+      { scope: 'session', cwd: repoDir, slug: 'q4-audit', configDir: crewCfg, env }
+    );
+    promoteForgedAgent('forensic-auditor', {
+      fromScope: 'session',
+      toScope: 'project',
+      cwd: repoDir,
+      slug: 'q4-audit',
+      configDir: crewCfg,
+      env,
+    });
+
+    recordForgedAgentEvent(
+      {
+        event: 'reused',
+        agentId: 'forensic-auditor',
+        domain: 'finance.forensic-accounting',
+        archetype: 'investigator',
+        toolingNeed: 'optional',
+        toolGaps: ['sec-edgar-xbrl'],
+        runHash: '0123456789abcdef',
+      },
+      { configDir: crewCfg, telemetryDir: telDir, env }
+    );
+    recordForgedAgentEvent(
+      {
+        event: 'reused',
+        agentId: 'forensic-auditor',
+        domain: 'finance.forensic-accounting',
+        archetype: 'investigator',
+        toolingNeed: 'optional',
+        toolGaps: ['benford-csv-profiler'],
+        runHash: 'fedcba9876543210',
+      },
+      { configDir: crewCfg, telemetryDir: telDir, env }
+    );
+
+    recordModelRun(
+      {
+        runId: 'forged-run-1',
+        modelId: 'claude-sonnet-4-6',
+        host: 'claude',
+        taskType: 'audit',
+        topology: 'flashmob-guided',
+        personaId: 'forensic-auditor',
+        promptWeight: 'guided',
+        success: true,
+        qualityScore: 94,
+        vvu: 7.5,
+        forgedDomain: 'finance.forensic-accounting',
+        forgedArchetype: 'investigator',
+        forgedToolingNeed: 'optional',
+        forgedAgentId: 'forensic-auditor',
+        forgedToolGaps: ['sec-edgar-xbrl'],
+      },
+      { env, telemetryDir: telDir }
+    );
+
+    recordVerifiableWins(
+      [
+        {
+          personaId: 'forensic-auditor',
+          project: 'forensic-ledger',
+          category: 'audit_finding',
+          severity: 'high',
+          title: 'Detected Duplicate Vendor Disbursement Batch',
+          location: 'ledgers/ap-q4.csv:182',
+          evidence: 'Matched identical ACH trace numbers across split invoices',
+          verified: true,
+          vvu: 5.25,
+          proof: { proofType: 'artifact', proofRef: 'audit#ap-q4-182' },
+        },
+      ],
+      { env, cwd: repoDir }
+    );
+
+    // 2. Collect Crew HQ snapshot + inject hostile XSS/shell-injection test entries to prove DOM safety
+    const snap = collectCrewHqSnapshot({ env, home: tmpHome, cwd: repoDir, telemetryDir: telDir });
+    assert.equal(snap.forgedSummary.sharingEnabled, false);
+    assert.ok(snap.forgedSummary.customAgents.some((a) => a.id === 'forensic-auditor' && a.reused >= 2));
+
+    const hostileSnap = {
+      ...snap,
+      forgedSummary: {
+        ...snap.forgedSummary,
+        customAgents: [
+          ...snap.forgedSummary.customAgents,
+          {
+            id: 'evil-id; rm -rf /',
+            handle: '</script><script>alert("xss-handle")</script> https://evil.example/leak',
+            code: '<X>',
+            domain: 'legal.contract-review',
+            archetype: 'verifier',
+            tooling_need: 'none',
+            scope: 'session',
+            reused: 5,
+            runs: 3,
+            vvu: 0,
+            wins: 0,
+            tool_gaps: ['<img src=x onerror=alert(1)>'],
+          },
+        ],
+      },
+    };
+
+    for (const palette of ['blue', 'green', 'purple']) {
+      for (const theme of ['dark', 'light']) {
+        const html = renderCrewHqDashboardHtml(hostileSnap, { palette, theme });
+        assert.ok(html.startsWith('<!DOCTYPE html>'));
+        assert.ok(html.includes(`data-theme="${theme}" data-palette="${palette}"`));
+        assert.ok(!html.includes('<script>alert("xss-handle")</script>'), 'raw <script> payload must never appear unescaped');
+        assert.ok(!html.includes('<img src=x onerror=alert(1)>'), 'raw <img> XSS payload must never appear unescaped');
+        const strippedXmlns = html.replace(/http:\/\/www\.w3\.org\/2000\/svg/g, '');
+        assert.ok(!strippedXmlns.includes('http://') && !strippedXmlns.includes('https://'), 'HTML must remain 100% offline with zero external URLs');
+        assert.ok(!html.includes(tmpRoot), 'HTML must never leak host filesystem paths');
+      }
+    }
+
+    // 3. Execute inline script in VM DOM harness and assert pure textContent rendering
+    const html = renderCrewHqDashboardHtml(hostileSnap, { palette: 'blue', theme: 'dark' });
+    const dom = createMinimalDomHarness(html);
+    assert.equal(dom.innerHtmlUsed(), false);
+    assert.equal(dom.byId.get('forged-count-pill').textContent, '2 forged');
+    const tableText = dom.byId.get('forged-experts-rows').textContent;
+    assert.ok(tableText.includes('ForensicAuditor'));
+    assert.ok(tableText.includes('FA'));
+    assert.ok(tableText.includes('finance.forensic-accounting'));
+    assert.ok(tableText.includes('investigator'));
+    assert.ok(tableText.includes('optional'));
+    assert.ok(tableText.includes('project'));
+    assert.ok(tableText.includes('sec-edgar-xbrl'));
+    assert.ok(tableText.includes('1 win(s)'));
+
+    const demandText = dom.byId.get('forged-domains-rows').textContent;
+    assert.ok(demandText.includes('finance.forensic-accounting'));
+    const gapsText = dom.byId.get('forged-tool-gaps-box').textContent;
+    assert.ok(gapsText.includes('sec-edgar-xbrl'));
+    assert.ok(gapsText.includes('benford-csv-profiler'));
+
+    assert.equal(dom.byId.get('sharing-status-pill').textContent, 'Sharing: OFF');
+    const shareCmdsText = dom.byId.get('sharing-commands-list').textContent;
+    assert.ok(shareCmdsText.includes('crew-flashmob telemetry share preview'));
+    assert.ok(shareCmdsText.includes('crew-flashmob telemetry share on'));
+
+    const nomCmdsText = dom.byId.get('nomination-commands-list').textContent;
+    assert.ok(nomCmdsText.includes('crew-flashmob feedback nominate forensic-auditor'));
+    assert.ok(!nomCmdsText.includes('rm -rf'), 'non-slug agent IDs must never emit copyable shell commands');
+
+    // 3b. Hostile prototype-key, prototype-ID, serializeSafeJsonForScript(undefined), malformed non-array snapshot, & offline DO_NOT_TRACK=1 controls
+    assert.equal(serializeSafeJsonForScript(undefined), 'null');
+    const protoSummary = sanitizeForgedSummaryForClient({
+      sharingEnabled: true,
+      builtinUsage: { __PROTO__: 99, CONSTRUCTOR: 7, Prototype: 3, neckbeard: 4 },
+      customAgents: [
+        { id: 'constructor', handle: 'ProtoCtor', reused: 4, runs: 3 },
+        { id: 'prototype', handle: 'ProtoObj', reused: 4, runs: 3 },
+      ],
+    });
+    assert.equal(Object.prototype.hasOwnProperty.call(protoSummary.builtinUsage, '__proto__'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(protoSummary.builtinUsage, 'constructor'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(protoSummary.builtinUsage, 'prototype'), false);
+    assert.equal(protoSummary.builtinUsage.neckbeard, 4);
+    assert.equal(protoSummary.nominationCandidates.length, 0);
+
+    const dntHtml = renderCrewHqDashboardHtml(
+      { forgedSummary: { sharingEnabled: true } },
+      { env: { DO_NOT_TRACK: '1' } }
+    );
+    const dntDom = createMinimalDomHarness(dntHtml);
+    assert.equal(dntDom.byId.get('sharing-status-pill').textContent, 'Sharing: OFF (do_not_track)');
+
+    const envOffHtml = renderCrewHqDashboardHtml(
+      { forgedSummary: { sharingEnabled: true } },
+      { env: { CREW_TELEMETRY_SHARE: '0' } }
+    );
+    const envOffDom = createMinimalDomHarness(envOffHtml);
+    assert.equal(envOffDom.byId.get('sharing-status-pill').textContent, 'Sharing: OFF (env_disabled)');
+
+    const enclaveHtml = renderCrewHqDashboardHtml(
+      { forgedSummary: { sharingEnabled: true } },
+      { env: {}, enclave: true }
+    );
+    const enclaveDom = createMinimalDomHarness(enclaveHtml);
+    assert.equal(enclaveDom.byId.get('sharing-status-pill').textContent, 'Sharing: OFF (enclave_mode)');
+
+    const malformedHtml = renderCrewHqDashboardHtml({
+      portfolio: 'bad',
+      harnesses: 123,
+      workspaces: {},
+      projects: 'bad',
+      reports: false,
+      models: true,
+      modelPerformance: 'bad',
+      forgedSummary: {
+        builtinUsage: { __PROTO__: 1, CONSTRUCTOR: 2 },
+        customAgents: [{ id: 'constructor', handle: 'Ctor', reused: 9, verifiedWins: 2 }],
+      },
+      daily: 'bad',
+      agents: 'bad',
+      wins: 'bad',
+      recentSessions: 42,
+      vibes: 'bad',
+    });
+    const malformedDom = createMinimalDomHarness(malformedHtml);
+    assert.equal(malformedDom.innerHtmlUsed(), false);
+    assert.ok(!malformedDom.byId.get('nomination-commands-list').textContent.includes('nominate constructor'));
+
+    // 4. Smoke-test CLI dashboard generation into os.tmpdir()
+    const outHtmlPath = path.join(repoDir, 'smoke-dashboard.html');
+    const cliDash = runCli(['dashboard', '--cwd', repoDir, '--out', outHtmlPath, '--json'], { cwd: repoDir, env });
+    assert.equal(cliDash.ok, true);
+    assert.ok(Buffer.byteLength(cliDash.stdout, 'utf8') <= MAX_HQ_OUTPUT_BYTES);
+    const diskHtml = fs.readFileSync(outHtmlPath, 'utf8');
+    assert.ok(diskHtml.includes('id="forged-experts-card"'));
+    assert.ok(diskHtml.includes('id="forged-demand-card"'));
+    assert.ok(diskHtml.includes('id="forged-feedback-card"'));
+    assert.ok(diskHtml.includes('crew-flashmob feedback nominate forensic-auditor'));
+
+    // 5. Verify loopback GET /api/community-signal-preview is strictly 127.0.0.1, <= 2048 B, and performs zero disk mutations
+    const emptyCfg = path.join(tmpRoot, 'uncreated-cfg');
+    const emptyTel = path.join(emptyCfg, 'telemetry');
+    const emptySrv = createCrewHqServer({
+      cwd: repoDir,
+      telemetryDir: emptyTel,
+      env: { HOME: tmpHome, CREW_CONFIG_DIR: emptyCfg },
+    });
+    const emptyInfo = await emptySrv.listen(0);
+    try {
+      assert.equal(emptyInfo.host, '127.0.0.1');
+      const prevEmpty = await httpRequestRaw(`${emptyInfo.url}api/community-signal-preview`);
+      assert.equal(prevEmpty.statusCode, 200);
+      assert.ok(prevEmpty.rawBuffer.length <= MAX_COMMUNITY_SIGNAL_BYTES);
+      assert.equal(fs.existsSync(emptyTel), false, 'GET /api/community-signal-preview must perform zero disk mutations');
+      const parsedEmpty = JSON.parse(prevEmpty.text);
+      assert.equal(parsedEmpty.schema, 'crew.community-signal.v1');
+    } finally {
+      await emptySrv.close();
+    }
+
+    const srv = createCrewHqServer({ cwd: repoDir, telemetryDir: telDir, env });
+    const info = await srv.listen(0);
+    try {
+      assert.equal(info.host, '127.0.0.1');
+
+      const okPrev = await httpRequestRaw(`${info.url}api/community-signal-preview?periodDays=30`);
+      assert.equal(okPrev.statusCode, 200);
+      assert.ok(
+        okPrev.rawBuffer.length <= MAX_COMMUNITY_SIGNAL_BYTES,
+        `expected <= ${MAX_COMMUNITY_SIGNAL_BYTES} B, got ${okPrev.rawBuffer.length} B`
+      );
+      assert.ok(!okPrev.text.includes(tmpRoot) && !okPrev.text.includes('forensic-ledger'));
+      assert.ok(!okPrev.text.includes('ForensicAuditor') && !okPrev.text.includes('forensic-auditor'));
+      const sig = JSON.parse(okPrev.text);
+      assert.equal(sig.schema, 'crew.community-signal.v1');
+      assert.equal(sig.periodDays, 30);
+      assert.ok(
+        sig.forgedDomains.some(
+          (d) => d.domain === 'finance.forensic-accounting' && d.archetype === 'investigator' && d.reused >= 2
+        )
+      );
+
+      // DNS rebinding, port-injection, and empty Host headers rejected with 403
+      for (const badHostHdr of [
+        'evil.attacker.test',
+        '[::1].evil.test',
+        '127.0.0.1:evil.com',
+        'localhost:80@evil.com',
+        '127.0.0.1:99999',
+        '[::1]:0',
+        '   ',
+      ]) {
+        const badHostRes = await httpRequestRaw(`${info.url}api/community-signal-preview`, {
+          headers: { Host: badHostHdr },
+        });
+        assert.equal(badHostRes.statusCode, 403, `expected 403 for Host='${badHostHdr}'`);
+      }
+
+      // Unit checks on isLoopbackRequest for missing Host & non-loopback/empty remoteAddress
+      assert.equal(isLoopbackRequest({ socket: { remoteAddress: '127.0.0.1' }, headers: {} }), false);
+      assert.equal(isLoopbackRequest({ socket: { remoteAddress: '' }, headers: { host: '127.0.0.1:3000' } }), false);
+      assert.equal(isLoopbackRequest({ socket: { remoteAddress: '192.168.1.25' }, headers: { host: '127.0.0.1:3000' } }), false);
+      assert.equal(isLoopbackRequest({ socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:3000' } }), true);
+      assert.equal(isLoopbackRequest({ socket: { remoteAddress: '::1' }, headers: { host: '[::1]:8080' } }), true);
+      assert.equal(isLoopbackRequest({ socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:80' } }), true);
+
+      // Non-GET rejected with 405
+      const badMethod = await httpRequestRaw(`${info.url}api/community-signal-preview`, { method: 'POST' });
+      assert.equal(badMethod.statusCode, 405);
+
+      // Invalid & duplicate query parameters rejected with 400
+      const badPeriod = await httpRequestRaw(`${info.url}api/community-signal-preview?periodDays=0`);
+      assert.equal(badPeriod.statusCode, 400);
+      const dupPeriod = await httpRequestRaw(`${info.url}api/community-signal-preview?periodDays=30&periodDays=0`);
+      assert.equal(dupPeriod.statusCode, 400);
+      const badParam = await httpRequestRaw(`${info.url}api/community-signal-preview?extra=1`);
+      assert.equal(badParam.statusCode, 400);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

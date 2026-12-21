@@ -80,6 +80,23 @@ const {
   capBrainstormOutput,
 } = require('../lib/brainstorm');
 const { MAX_MODEL_OUTPUT_BYTES } = require('../lib/model-profiles');
+const {
+  MAX_FORGE_OUTPUT_BYTES,
+  MAX_TOPIC_CHECK_PROMPT_BYTES,
+  MAX_FORGED_DIRECTIVE_BYTES,
+  MAX_FORGED_AGENT_FILE_BYTES,
+  MAX_CUSTOM_AGENTS_PER_TIER,
+  MAX_FORGED_SLICES_PER_PLAN,
+  capForgeOutput,
+} = require('../lib/domain-forge');
+const {
+  MAX_FORGE_OUTPUT_BYTES: MAX_FEEDBACK_OUTPUT_BYTES,
+  MAX_COMMUNITY_SIGNAL_BYTES,
+  MAX_SHARING_CONFIG_BYTES,
+  buildAnonymizedCommunitySignal,
+  serializeAllowlistedCommunitySignal,
+  capFeedbackOutput,
+} = require('../lib/community-feedback');
 const { buildAntigravityDiscoveryBridgeBody } = require('../scripts/antigravity-mode');
 const { runCli } = require('../bin/crew-flashmob');
 
@@ -776,7 +793,12 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
   assert.equal(MAX_AUTOFIX_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(MAX_BRAINSTORM_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(MAX_MODEL_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_FORGE_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_FEEDBACK_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_TOPIC_CHECK_PROMPT_BYTES, 4096);
+  assert.equal(MAX_COMMUNITY_SIGNAL_BYTES, 2048);
   assert.equal(MAX_MICROSPARK_DIRECTIVE_BYTES, 512);
+  assert.equal(MAX_FORGED_DIRECTIVE_BYTES, 512);
 
   // Stress-test every runtime capper using its authentic report schema (> 25 KiB -> <= 8 KiB)
   const bloatedSemantic = capSemanticReport({
@@ -1210,6 +1232,10 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
     ['pack', '--files', 'lib/flashmob.js', '--cwd', ROOT, '--json'],
     ['route', '--task-type', 'bugfix', '--files', 'lib/flashmob.js', '--cwd', ROOT, '--json'],
     ['autofix', '--dry-run', '--files', 'lib/flashmob.js', '--cwd', ROOT, '--json'],
+    ['agent', 'list', '--cwd', ROOT, '--json'],
+    ['telemetry', 'share', 'status', '--json'],
+    ['telemetry', 'share', 'preview', '--json'],
+    ['feedback', 'status', '--cwd', ROOT, '--json'],
   ]) {
     const cliOut = runCli(ztcpCliArgs, { cwd: ROOT, env: isolatedEnv });
     assert.equal(cliOut.ok, true, `CLI "${ztcpCliArgs.join(' ')}" must succeed`);
@@ -1218,6 +1244,40 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
       `CLI "${ztcpCliArgs.join(' ')}" stdout exceeded ${MAX_DEFAULT_JSON_BYTES} B`,
     );
   }
+
+  const bloatedForge = capForgeOutput({
+    ok: true,
+    schema: 'crew.agent.v1',
+    agents: Array.from({ length: 90 }, (_, i) => ({
+      id: `forged-agent-${i + 1}`,
+      handle: `ForgedAgent${i + 1}`,
+      code: 'FA',
+      domain: 'finance.forensic-accounting',
+      archetype: 'investigator',
+      invariants: Array.from({ length: 8 }, (__, j) => `Invariant ${i}-${j}: ${'x'.repeat(110)}`),
+    })),
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(bloatedForge), 'utf8') <= MAX_DEFAULT_JSON_BYTES);
+
+  const bloatedFeedback = capFeedbackOutput({
+    ok: true,
+    schema: 'crew.domain-nomination.v1',
+    agentId: 'forensic-auditor',
+    domain: 'finance.forensic-accounting',
+    archetype: 'investigator',
+    toolingNeed: 'optional',
+    issueTitle: '[Domain Nomination] finance.forensic-accounting',
+    issueUrl: `https://github.com/openasocket/CrewFlashMob/issues/new?body=${'x'.repeat(2400)}`,
+    markdown: `## Nomination\n${'- bullet '.concat('y'.repeat(120), '\n').repeat(120)}`,
+    redactedTemplate: `${'- rule '.concat('z'.repeat(120), '\n').repeat(120)}`,
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(bloatedFeedback), 'utf8') <= MAX_DEFAULT_JSON_BYTES);
+
+  const cleanSignal = serializeAllowlistedCommunitySignal(
+    buildAnonymizedCommunitySignal({ configDir: isolatedEnv.CREW_CONFIG_DIR, env: isolatedEnv })
+  );
+  assert.ok(Buffer.byteLength(cleanSignal.json, 'utf8') <= MAX_COMMUNITY_SIGNAL_BYTES);
+  assert.equal(cleanSignal.byteLength, Buffer.byteLength(cleanSignal.json, 'utf8'));
 });
 
 test('docs/LIMITS-AND-CAPS.md + AGENTS.md enforce two-axis cap discipline and prevent cap-mirror regressions', () => {
@@ -1255,19 +1315,44 @@ test('docs/LIMITS-AND-CAPS.md + AGENTS.md enforce two-axis cap discipline and pr
     MAX_LESSON_LINE_BYTES,
     MAX_LESSONS_COUNT,
   } = require('../lib/lessons-store');
+  const { MAX_FORGED_DIRECTIVE_BYTES: PROMPT_COMPILER_FORGED_DIRECTIVE_BYTES } = require('../lib/prompt-compiler');
+  const { MAX_FORGED_SLICES_PER_PLAN: FLASHMOB_FORGED_SLICES_CAP } = require('../lib/flashmob');
+  const { MAX_FORGED_EVENTS_FILE_BYTES } = require('../lib/hq-telemetry');
+
+  const forgeContractPath = path.join(ROOT, 'docs', 'DOMAIN-FORGE-CONTRACT.md');
+  assertNoAncestorSymlinks(forgeContractPath, 'docs/DOMAIN-FORGE-CONTRACT.md', ROOT);
+  const forgeSt = fs.lstatSync(forgeContractPath);
+  assert.equal(forgeSt.isSymbolicLink(), false);
+  assert.equal(forgeSt.isFile(), true);
+  assert.ok(forgeSt.size > 1024, 'docs/DOMAIN-FORGE-CONTRACT.md must lock Domain Forge & Privacy-First Feedback caps');
 
   // Axis A: CLI JSON stdout ceilings stay strictly at 8 KiB
   assert.equal(MAX_CLAIMS_CLI_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(MAX_EXPORT_CLI_JSON_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(MAX_RESOURCE_LIMITS_CLI_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(MAX_LESSONS_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_FORGE_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_FEEDBACK_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(MAX_TOPIC_CHECK_PROMPT_BYTES, 4096);
+  assert.equal(MAX_COMMUNITY_SIGNAL_BYTES, 2048);
   assert.equal(MAX_LESSONS_DIRECTIVE_BYTES, 512);
+  assert.equal(MAX_FORGED_DIRECTIVE_BYTES, 512);
+  assert.equal(PROMPT_COMPILER_FORGED_DIRECTIVE_BYTES, MAX_FORGED_DIRECTIVE_BYTES);
   assert.equal(MAX_INDEX_INLINE_PREVIEW_BYTES, 256 * 1024);
 
   // Axis B: Disk/export/ledger/turn caps mirror canonical CrewFlashMob constants (no silent shrink regressions)
   assert.equal(MAX_RESOURCE_CONFIG_BYTES, 16 * 1024);
   assert.equal(MAX_MICROSPARK_CONFIG_BYTES, 16 * 1024);
+  assert.equal(MAX_FORGED_AGENT_FILE_BYTES, 16 * 1024);
+  assert.equal(MAX_SHARING_CONFIG_BYTES, 16 * 1024);
+  assert.equal(MAX_CUSTOM_AGENTS_PER_TIER, 128);
+  assert.equal(MAX_FORGED_SLICES_PER_PLAN, 4);
+  assert.equal(FLASHMOB_FORGED_SLICES_CAP, MAX_FORGED_SLICES_PER_PLAN);
   assert.equal(MAX_BRAINSTORM_SESSION_BYTES, 1024 * 1024);
+  assert.ok(
+    MAX_FORGED_EVENTS_FILE_BYTES >= 4 * 1024 * 1024 && MAX_FORGED_EVENTS_FILE_BYTES >= WAVE_BOARD_BYTES,
+    `MAX_FORGED_EVENTS_FILE_BYTES (${MAX_FORGED_EVENTS_FILE_BYTES}) must mirror 4 MiB canonical board/lessons ceiling`
+  );
   assert.ok(
     MAX_BRAINSTORM_BOARD_BYTES >= 4 * 1024 * 1024 && MAX_BRAINSTORM_BOARD_BYTES >= WAVE_BOARD_BYTES,
     `MAX_BRAINSTORM_BOARD_BYTES (${MAX_BRAINSTORM_BOARD_BYTES}) must mirror 4 MiB canonical board ceiling`

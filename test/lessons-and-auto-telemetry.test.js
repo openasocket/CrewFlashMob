@@ -416,3 +416,230 @@ test('lessons store fails closed on symlinked .crew/lessons.jsonl and crew-telem
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('forged personaId and domain round-trip through recordLesson, extractLessonsFromBoard, buildLessonsDirective (<= 512 B, 0 B when unmatched), and proposeAgentEvolutionFromLessons', () => {
+  const tmp = makeTempDir('cfm-forged-lessons-');
+  try {
+    const repo = path.join(tmp, 'repo');
+    const cfgDir = path.join(tmp, 'crew-cfg');
+    const env = { ...process.env, HOME: tmp, CREW_CONFIG_DIR: cfgDir };
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+
+    const {
+      recordLesson,
+      extractLessonsFromBoard,
+      buildLessonsDirective,
+      MAX_LESSONS_DIRECTIVE_BYTES,
+    } = require('../lib/lessons-store');
+    const { saveForgedAgent, proposeAgentEvolutionFromLessons } = require('../lib/domain-forge');
+    const { planFlashmob, appendBoardPost } = require('../lib/flashmob');
+
+    // 1. 0 B when no lessons match forged personaId or domain (even if unrelated repo lessons exist)
+    recordLesson(
+      { category: 'testing', personaId: 'neckbeard', title: 'JS test rule', lesson: 'Mock timers cleanly in JS tests.' },
+      { cwd: repo, configDir: cfgDir, scope: 'repo' }
+    );
+    assert.equal(
+      buildLessonsDirective({
+        personaId: 'forensic-auditor',
+        domain: 'finance.forensic-accounting',
+        cwd: repo,
+        configDir: cfgDir,
+      }),
+      null
+    );
+
+    // 2. Verifier pushback on forged specialist board post auto-extracts forged personaId + domain
+    const plan = planFlashmob(
+      {
+        name: 'ledger-audit',
+        host: 'antigravity',
+        slices: [
+          {
+            id: 'forensic-auditor',
+            persona: {
+              id: 'forensic-auditor',
+              name: 'ForensicAuditor',
+              code: 'FA',
+              domain: 'finance.forensic-accounting',
+              archetype: 'investigator',
+              verifiedBy: 'gaap-reviewer',
+              toolingNeed: 'optional',
+            },
+            summary: 'Audit Q4 trial balance',
+            owns: ['reports/trial-balance.md'],
+            writes: true,
+            doneWhen: 'Reconciled',
+          },
+        ],
+      },
+      {
+        customAgents: [
+          {
+            id: 'gaap-reviewer',
+            handle: 'GAAPReviewer',
+            code: 'GR',
+            domain: 'finance.forensic-accounting',
+            archetype: 'verifier',
+            priority: 65,
+            writesAllowed: false,
+          },
+        ],
+      }
+    );
+    let board = appendBoardPost(plan.board, 'ledger-audit', 4, 'forensic-auditor', 'coordinator', 'Drafted Q4 audit.');
+    board = appendBoardPost(
+      board,
+      'ledger-audit',
+      5,
+      'gaap-reviewer',
+      'forensic-auditor',
+      '[PUSHBACK] Never apply Benford distribution checks to sequential invoice IDs under 100 rows.'
+    );
+    const extracted = extractLessonsFromBoard({ boardText: board, cwd: repo, flashmobSlug: 'ledger-audit' });
+    assert.equal(extracted.length, 1);
+    assert.equal(extracted[0].personaId, 'forensic-auditor');
+    assert.equal(extracted[0].domain, 'finance.forensic-accounting');
+
+    recordLesson(extracted, { cwd: repo, configDir: cfgDir, scope: 'both' });
+
+    // Matches by personaId OR by domain across repos, strictly <= 512 B
+    const byIdDir = buildLessonsDirective({ personaId: 'forensic-auditor', cwd: repo, configDir: cfgDir });
+    assert.ok(byIdDir && Buffer.byteLength(byIdDir, 'utf8') <= MAX_LESSONS_DIRECTIVE_BYTES);
+    assert.match(byIdDir, /Benford/);
+
+    const repoOther = path.join(tmp, 'repo-other');
+    fs.mkdirSync(path.join(repoOther, '.git'), { recursive: true });
+    const byDomainGlobalDir = buildLessonsDirective({
+      personaId: 'another-accountant',
+      domain: 'finance.forensic-accounting',
+      cwd: repoOther,
+      configDir: cfgDir,
+    });
+    assert.ok(byDomainGlobalDir && Buffer.byteLength(byDomainGlobalDir, 'utf8') <= MAX_LESSONS_DIRECTIVE_BYTES);
+    assert.match(byDomainGlobalDir, /Benford/);
+
+    // Invalid explicit domain fails closed
+    assert.throws(
+      () =>
+        recordLesson(
+          { title: 'Bad', lesson: 'Invalid domain slug', domain: 'INVALID_DOMAIN' },
+          { cwd: repo, configDir: cfgDir }
+        ),
+      /Invalid lesson domain/i
+    );
+
+    // 3. Drives proposeAgentEvolutionFromLessons --apply
+    saveForgedAgent(
+      {
+        id: 'forensic-auditor',
+        handle: 'ForensicAuditor',
+        code: 'FA',
+        domain: 'finance.forensic-accounting',
+        archetype: 'investigator',
+        priority: 40,
+        writesAllowed: true,
+        verifiedBy: 'gaap-reviewer',
+        toolingNeed: 'optional',
+        skills: [],
+        toolGaps: [],
+        disableModelInvocation: true,
+        origin: 'forged',
+        microsparkLens: 'Which trial-balance invariant breaks first?',
+        frameworks: ['ASC 606 revenue cutoff'],
+        invariants: ['Reconcile debits === credits first.'],
+        antiPatterns: ['Avoid prose arithmetic.'],
+        toolingStrategy: ['Use stdlib CSV scripts.'],
+      },
+      { scope: 'project', cwd: repo, configDir: cfgDir }
+    );
+    const evolved = proposeAgentEvolutionFromLessons('forensic-auditor', {
+      cwd: repo,
+      configDir: cfgDir,
+      apply: true,
+    });
+    assert.equal(evolved.applied, true);
+    assert.equal(evolved.origin, 'edited');
+
+    // 4. Built-in & ephemeral session slices with parenthesized filenames/versions never false-positive as forged
+    const builtinPlan = planFlashmob({
+      name: 'builtin-wave',
+      host: 'antigravity',
+      slices: [
+        {
+          id: 'auth-slice',
+          lane: 'implement',
+          summary: 'Fix auth dependency check (package.json) and (board.md) (v1.20)',
+          owns: ['src/auth.js'],
+          writes: true,
+          doneWhen: 'Unit tests pass',
+        },
+      ],
+    });
+    let builtinBoard = appendBoardPost(builtinPlan.board, 'builtin-wave', 4, 'auth-slice', 'coordinator', 'Implemented.');
+    builtinBoard = appendBoardPost(
+      builtinBoard,
+      'builtin-wave',
+      5,
+      'neckbeard-reviewer',
+      'auth-slice',
+      '[PUSHBACK] Missing null check in src/auth.js:42 when header is absent.'
+    );
+    const extractedBuiltinNoPlan = extractLessonsFromBoard({
+      boardText: builtinBoard,
+      cwd: repo,
+      flashmobSlug: 'builtin-wave',
+    });
+    assert.equal(extractedBuiltinNoPlan.length, 1);
+    assert.equal(extractedBuiltinNoPlan[0].personaId, 'neckbeard');
+    assert.equal(extractedBuiltinNoPlan[0].domain, undefined);
+
+    const ephemPlan = planFlashmob({
+      name: 'ephem-wave',
+      host: 'antigravity',
+      slices: [
+        {
+          id: 'custom-worker',
+          persona: { id: 'custom-worker', name: 'CustomWorker', role: 'implement', basis: 'neckbeard' },
+          summary: 'Parse token stream (plan.json)',
+          owns: ['src/parser.js'],
+          writes: true,
+          doneWhen: 'Parser verified',
+        },
+      ],
+    });
+    let ephemBoard = appendBoardPost(ephemPlan.board, 'ephem-wave', 4, 'custom-worker', 'coordinator', 'Done.');
+    ephemBoard = appendBoardPost(
+      ephemBoard,
+      'ephem-wave',
+      5,
+      'neckbeard-reviewer',
+      'custom-worker',
+      '[PUSHBACK] Off-by-one in src/parser.js:19 on empty token stream.'
+    );
+    for (const maybePlan of [ephemPlan, null]) {
+      const exEphem = extractLessonsFromBoard({
+        boardText: ephemBoard,
+        plan: maybePlan,
+        cwd: repo,
+        flashmobSlug: 'ephem-wave',
+      });
+      assert.equal(exEphem.length, 1);
+      assert.equal(exEphem[0].personaId, 'neckbeard');
+      assert.equal(exEphem[0].domain, undefined);
+    }
+
+    // 5. Symlinked custom agent .md fails closed in buildLessonsDirective
+    if (process.platform !== 'win32') {
+      const outsideMd = path.join(tmp, 'outside-agent.md');
+      fs.writeFileSync(outsideMd, '# outside\n', 'utf8');
+      fs.symlinkSync(outsideMd, path.join(repo, '.crew', 'agents', 'symlinked-auditor.md'));
+      assert.throws(
+        () => buildLessonsDirective({ personaId: 'symlinked-auditor', cwd: repo, configDir: cfgDir, env }),
+        /symlink/i
+      );
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

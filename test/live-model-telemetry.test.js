@@ -739,3 +739,605 @@ test('6. Symlink fail-closed safety in hook-ingest and install-all hook sync upg
   assert.equal(fs.existsSync(agyHook), true);
   assert.equal(fs.existsSync(agyHqLib), true);
 });
+
+test('7. Forged-agent model_runs migration, lifecycle ledger, forgedSummary, opt-in community signal, and scrubbed domain nominations', async (t) => {
+  let sqlite = null;
+  try {
+    sqlite = require('node:sqlite');
+  } catch {
+    // JSON fallback still exercises lifecycle & feedback below
+  }
+
+  const {
+    scaffoldForgedAgentsFromTopicCheck,
+    tweakForgedAgent,
+    promoteForgedAgent,
+    proposeAgentEvolutionFromLessons,
+    deleteCustomAgent,
+  } = require('../lib/domain-forge');
+  const { recordLessons } = require('../lib/lessons-store');
+  const {
+    collectCrewHqSnapshot,
+    readForgedAgentEvents,
+    recordLiveFlashmobFromBoard,
+  } = require('../lib/hq-telemetry');
+  const {
+    COMMUNITY_SIGNAL_SCHEMA,
+    TELEMETRY_SHARING_SCHEMA,
+    MAX_COMMUNITY_SIGNAL_BYTES,
+    readTelemetrySharingConfig,
+    setTelemetrySharingEnabled,
+    isTelemetrySharingBlocked,
+    buildAnonymizedCommunitySignal,
+    serializeAllowlistedCommunitySignal,
+    sendCommunitySignal,
+    buildDomainNomination,
+  } = require('../lib/community-feedback');
+
+  const tmpRoot = makeTempDir('cfm-forge-telemetry-');
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+  const cfgDir = path.join(tmpRoot, 'crew-cfg');
+  const telDir = path.join(cfgDir, 'telemetry');
+  const repoDir = path.join(tmpRoot, 'SecretFinCorpRepo');
+  fs.mkdirSync(telDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  const env = {
+    ...process.env,
+    HOME: tmpRoot,
+    USERPROFILE: tmpRoot,
+    CREW_CONFIG_DIR: cfgDir,
+  };
+  delete env.DO_NOT_TRACK;
+  delete env.CREW_TELEMETRY_SHARE;
+  delete env.CREW_ENCLAVE;
+  delete env.CREW_NO_NETWORK;
+
+  // 7a. Legacy model_runs SQLite migration adds all 5 forged_* columns idempotently + fail-closed validation
+  if (sqlite) {
+    const sqlitePath = path.join(telDir, 'crew-hq.sqlite');
+    const db = new sqlite.DatabaseSync(sqlitePath);
+    db.exec(`
+      CREATE TABLE model_runs (
+        run_id TEXT PRIMARY KEY NOT NULL,
+        recorded_at TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        model_family TEXT NOT NULL,
+        model_version TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        tier TEXT NOT NULL,
+        harness TEXT NOT NULL,
+        task_type TEXT NOT NULL,
+        topology TEXT NOT NULL,
+        prompt_weight TEXT NOT NULL,
+        slice_count INTEGER NOT NULL,
+        success INTEGER NOT NULL,
+        first_pass INTEGER NOT NULL,
+        score REAL NOT NULL,
+        checks_passed INTEGER NOT NULL,
+        checks_total INTEGER NOT NULL,
+        vvu REAL NOT NULL,
+        retries INTEGER NOT NULL,
+        rejections INTEGER NOT NULL,
+        wall_clock_ms INTEGER NOT NULL,
+        input_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        cached_tokens INTEGER NOT NULL,
+        cost_usd REAL NOT NULL,
+        notes TEXT NOT NULL
+      );
+    `);
+    db.prepare(`INSERT INTO model_runs VALUES (${Array(26).fill('?').join(', ')})`).run(
+      'legacy-pre-forge', '2026-12-20T09:00:00Z', 'claude-sonnet-4-6', 'claude-sonnet', '4.6', 'anthropic', 'frontier',
+      'claude', 'single-slice-bugfix', 'single-freehand', 'lean', 1, 1, 1, 100, 3, 3, 1.5, 0, 0, 8000,
+      4000, 900, 5000, 0.04, 'source=crew-bench persona=neckbeard'
+    );
+    db.close();
+  }
+
+  const validForgedRun = recordModelRun(
+    {
+      runId: 'forge-run-1',
+      modelId: 'claude-sonnet-4-6',
+      harness: 'antigravity',
+      topology: 'flashmob-lean',
+      success: true,
+      outcome: 'passed',
+      personaId: 'forensic-auditor',
+      forgedDomain: 'finance.forensic-accounting',
+      forgedArchetype: 'investigator',
+      forgedToolingNeed: 'optional',
+      forgedAgentId: 'forensic-auditor',
+      forgedToolGaps: ['ledger-csv-reconciler', 'benford-digit-scanner'],
+    },
+    { env }
+  );
+  assert.equal(validForgedRun.ok, true);
+  assert.equal(validForgedRun.run.forgedDomain, 'finance.forensic-accounting');
+  assert.equal(validForgedRun.run.forgedArchetype, 'investigator');
+  assert.equal(validForgedRun.run.forgedToolingNeed, 'optional');
+  assert.equal(validForgedRun.run.forgedAgentId, 'forensic-auditor');
+  assert.deepEqual(validForgedRun.run.forgedToolGaps, ['ledger-csv-reconciler', 'benford-digit-scanner']);
+
+  const allRunsAfterMigrate = listModelRuns({ env }).runs;
+  if (sqlite) {
+    const legacyRow = allRunsAfterMigrate.find((r) => r.runId === 'legacy-pre-forge');
+    assert.ok(legacyRow, 'legacy row must survive migration with zero data loss');
+    assert.equal(legacyRow.forgedDomain, null);
+    assert.equal(legacyRow.forgedAgentId, null);
+    assert.equal(legacyRow.forgedToolGaps, null);
+  }
+
+  // Fail-closed validation on invalid forged_* fields
+  assert.throws(
+    () => recordModelRun({ modelId: 'gpt-5', forgedDomain: '../evil/path' }, { env }),
+    /Invalid forgedDomain/
+  );
+  assert.throws(
+    () => recordModelRun({ modelId: 'gpt-5', forgedArchetype: 'superuser' }, { env }),
+    /Invalid forgedArchetype/
+  );
+  assert.throws(
+    () => recordModelRun({ modelId: 'gpt-5', forgedToolingNeed: 'magic' }, { env }),
+    /Invalid forgedToolingNeed/
+  );
+  assert.throws(
+    () => recordModelRun({ modelId: 'gpt-5', forgedAgentId: 'neckbeard' }, { env }),
+    /Invalid forgedAgentId/
+  );
+  assert.throws(
+    () =>
+      recordModelRun(
+        {
+          modelId: 'gpt-5',
+          forgedToolGaps: ['g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8', 'g9'],
+        },
+        { env }
+      ),
+    /Invalid forgedToolGaps count/
+  );
+  assert.throws(
+    () => recordModelRun({ modelId: 'gpt-5', forgedToolGaps: ['bad/path'] }, { env }),
+    /Invalid forgedToolGaps entry/
+  );
+
+  // 7b. Lifecycle events: forged -> edited -> kept_global -> evolved -> board reused (x2) -> deleted
+  const sensitivePath = ['', 'Users', 'secret-corp', 'ledger-q4.xlsx'].join('/');
+  scaffoldForgedAgentsFromTopicCheck(
+    {
+      schema: 'crew.topic-check.v1',
+      domain: 'finance.forensic-accounting',
+      subtopics: ['benford-scan', 'cutoff-testing'],
+      tooling_need: 'optional',
+      fit: 'gap',
+      keep_existing: ['propellerhead'],
+      forge: [
+        {
+          id: 'forensic-auditor',
+          handle: 'ForensicAuditor',
+          code: 'FA',
+          archetype: 'investigator',
+          writes: true,
+          anchor_focus: 'GAAP ASC 606 journal reconciliation and cutoff testing',
+          tool_gaps: ['ledger-csv-reconciler'],
+        },
+        {
+          id: 'gaap-reviewer',
+          handle: 'GAAPReviewer',
+          code: 'GR',
+          archetype: 'verifier',
+          writes: false,
+          anchor_focus: 'Independent read-only GAAP evidentiary verification',
+        },
+      ],
+    },
+    {
+      cwd: repoDir,
+      slug: 'audit-q1',
+      configDir: cfgDir,
+      env,
+      writeFiles: true,
+    }
+  );
+
+  tweakForgedAgent(
+    'forensic-auditor',
+    {
+      addInvariants: [
+        `Reconcile ${sensitivePath} opening balance $4,250,000.00 and USD 850k cutoff for cfo@secret-corp.com in SecretFinCorpRepo using api_key=sk-liveSecretToken123456 before flagging anomalies.`,
+      ],
+    },
+    { cwd: repoDir, slug: 'audit-q1', configDir: cfgDir, env }
+  );
+
+  promoteForgedAgent('forensic-auditor', {
+    fromScope: 'session',
+    toScope: 'global',
+    cwd: repoDir,
+    slug: 'audit-q1',
+    configDir: cfgDir,
+    env,
+  });
+
+  recordLessons(
+    {
+      category: 'verification',
+      personaId: 'forensic-auditor',
+      domain: 'finance.forensic-accounting',
+      severity: 'high',
+      title: 'Cutoff voucher check',
+      lesson: 'Never flag period-end journal timing shifts without verifying shipping voucher timestamps.',
+    },
+    { cwd: repoDir, configDir: cfgDir, env, scope: 'repo' }
+  );
+
+  const evolved = proposeAgentEvolutionFromLessons('forensic-auditor', {
+    cwd: repoDir,
+    slug: 'audit-q1',
+    configDir: cfgDir,
+    env,
+    apply: true,
+  });
+  assert.equal(evolved.applied, true);
+
+  // Ingest two distinct boards reusing forensic-auditor (verifying same-board idempotency too)
+  const makeForgedBoard = (slugName) =>
+    [
+      `<!-- crew-board:v1 flashmob=${slugName} -->`,
+      '<!-- post 1 from=coordinator to=all -->',
+      'Roster: @forensic-auditor implement @gaap-reviewer audit',
+      '<!-- /post -->',
+      '<!-- post 2 from=coordinator to=forensic-auditor -->',
+      'DOMAIN CONTRACT ForensicAuditor [forensic-auditor] | finance.forensic-accounting | investigator p=40 | WRITER | tooling=optional',
+      '<!-- /post -->',
+      '<!-- post 3 from=coordinator to=gaap-reviewer -->',
+      'DOMAIN CONTRACT GAAPReviewer [gaap-reviewer] | finance.forensic-accounting | verifier p=65 | READ-ONLY | tooling=optional',
+      '<!-- /post -->',
+      '<!-- post 4 from=forensic-auditor to=coordinator -->',
+      'Completed reconciliation across all journal batches.',
+      '<!-- /post -->',
+      '<!-- post 5 from=gaap-reviewer to=forensic-auditor -->',
+      '[APPROVED] Verified 100% of journal reconciliation and materiality controls.',
+      '<!-- /post -->',
+      '<!-- /crew-board -->',
+    ].join('\n');
+
+  const recBoard1A = recordLiveFlashmobFromBoard({
+    boardText: makeForgedBoard('audit-q1'),
+    flashmobSlug: 'audit-q1',
+    cwd: repoDir,
+    configDir: cfgDir,
+    env,
+    settleMode: 'audit',
+  });
+  assert.ok(recBoard1A.forgedReusedRecorded >= 1);
+
+  // Re-ingesting the exact same board must NOT double-increment reused
+  const recBoard1B = recordLiveFlashmobFromBoard({
+    boardText: makeForgedBoard('audit-q1'),
+    flashmobSlug: 'audit-q1',
+    cwd: repoDir,
+    configDir: cfgDir,
+    env,
+    settleMode: 'audit',
+  });
+  assert.equal(recBoard1B.forgedReusedRecorded, 0, 'board reuse event must be idempotent per (workspaceHash, slug, agentId)');
+
+  // Second distinct board run brings reused >= 2
+  const recBoard2 = recordLiveFlashmobFromBoard({
+    boardText: makeForgedBoard('audit-q2'),
+    flashmobSlug: 'audit-q2',
+    cwd: repoDir,
+    configDir: cfgDir,
+    env,
+    settleMode: 'audit',
+  });
+  assert.ok(recBoard2.forgedReusedRecorded >= 1);
+
+  deleteCustomAgent('gaap-reviewer', {
+    scope: 'session',
+    slug: 'audit-q1',
+    cwd: repoDir,
+    configDir: cfgDir,
+    env,
+  });
+
+  const events = readForgedAgentEvents({ configDir: cfgDir, env });
+  const eventTypes = new Set(events.map((e) => e.event));
+  for (const expectedType of ['forged', 'edited', 'kept_global', 'evolved', 'reused', 'deleted']) {
+    assert.equal(eventTypes.has(expectedType), true, `expected lifecycle event '${expectedType}' in ledger`);
+  }
+  const rawEventsFile = fs.readFileSync(path.join(telDir, 'forged-agents-events.jsonl'), 'utf8');
+  assert.equal(rawEventsFile.includes(sensitivePath), false, 'events ledger must contain zero file paths');
+  assert.equal(rawEventsFile.includes('SecretFinCorpRepo'), false, 'events ledger must contain zero repo names');
+  assert.equal(rawEventsFile.includes('secret-corp.com'), false, 'events ledger must contain zero emails/prose');
+
+  const snapshot = collectCrewHqSnapshot({
+    cwd: repoDir,
+    configDir: cfgDir,
+    env,
+    skipTranscriptScan: true,
+    skipProjectRegister: true,
+  });
+  assert.ok(snapshot.forgedSummary, 'collectCrewHqSnapshot must expose forgedSummary');
+  assert.equal(snapshot.forgedSummary.sharingEnabled, false);
+  assert.ok(snapshot.forgedSummary.topDomains.some((d) => d.domain === 'finance.forensic-accounting'));
+  assert.ok(snapshot.forgedSummary.topToolGaps.some((g) => g.tag === 'ledger-csv-reconciler'));
+  assert.ok(
+    snapshot.forgedSummary.nominationCandidates.some((c) => c.id === 'forensic-auditor' && c.reused >= 2),
+    'kept forged agent with reused >= 2 must appear in nominationCandidates'
+  );
+
+  // 7c. Privacy-first sharing default OFF, hard egress blocks, sanitizer proof, and mocked fetchImpl send
+  const defaultSharing = readTelemetrySharingConfig({ configDir: cfgDir, env });
+  assert.equal(defaultSharing.schema, TELEMETRY_SHARING_SCHEMA);
+  assert.equal(defaultSharing.enabled, false);
+
+  let fetchCalls = 0;
+  const neverCalledFetch = async () => {
+    fetchCalls += 1;
+    return { ok: true, status: 200 };
+  };
+
+  // Refuses when OFF
+  await assert.rejects(
+    () => sendCommunitySignal({ configDir: cfgDir, env, fetchImpl: neverCalledFetch }),
+    /blocked.*opt_in_disabled/i
+  );
+  assert.equal(fetchCalls, 0);
+
+  // Turn ON, then verify DO_NOT_TRACK=1, CREW_TELEMETRY_SHARE=0, and enclave:true each hard-block
+  setTelemetrySharingEnabled(true, { configDir: cfgDir, env });
+  assert.deepEqual(
+    isTelemetrySharingBlocked({ configDir: cfgDir, env: { ...env, DO_NOT_TRACK: '1' } }),
+    { blocked: true, reason: 'do_not_track' }
+  );
+  assert.deepEqual(
+    isTelemetrySharingBlocked({ configDir: cfgDir, env: { ...env, CREW_TELEMETRY_SHARE: '0' } }),
+    { blocked: true, reason: 'env_disabled' }
+  );
+  assert.deepEqual(
+    isTelemetrySharingBlocked({ configDir: cfgDir, env, enclave: true }),
+    { blocked: true, reason: 'enclave_mode' }
+  );
+
+  await assert.rejects(
+    () => sendCommunitySignal({ configDir: cfgDir, env: { ...env, DO_NOT_TRACK: '1' }, fetchImpl: neverCalledFetch }),
+    /do_not_track/i
+  );
+  await assert.rejects(
+    () => sendCommunitySignal({ configDir: cfgDir, env: { ...env, CREW_TELEMETRY_SHARE: '0' }, fetchImpl: neverCalledFetch }),
+    /env_disabled/i
+  );
+  await assert.rejects(
+    () => sendCommunitySignal({ configDir: cfgDir, env, enclave: true, fetchImpl: neverCalledFetch }),
+    /enclave_mode/i
+  );
+  assert.equal(fetchCalls, 0, 'blocked sendCommunitySignal must never invoke fetchImpl');
+
+  // Preview sanitizer proof
+  const previewRes = runCli(['telemetry', 'share', 'preview', '--json'], { env });
+  assert.equal(previewRes.ok, true);
+  const previewBytes = Buffer.byteLength(previewRes.stdout, 'utf8');
+  assert.ok(previewBytes <= MAX_COMMUNITY_SIGNAL_BYTES, `preview (${previewBytes} B) must be <= ${MAX_COMMUNITY_SIGNAL_BYTES} B`);
+  assert.equal(previewRes.stdout.includes('/'), false);
+  assert.equal(previewRes.stdout.includes('\\'), false);
+  assert.equal(previewRes.stdout.includes('@'), false);
+  assert.equal(previewRes.stdout.includes('SecretFinCorpRepo'), false);
+  assert.equal(previewRes.stdout.includes('forensic-auditor'), false, 'agent IDs/handles must not appear in community signal');
+  assert.equal(previewRes.stdout.includes('sk-live'), false);
+
+  const previewObj = JSON.parse(previewRes.stdout);
+  assert.equal(previewObj.schema, COMMUNITY_SIGNAL_SCHEMA);
+  assert.ok(previewObj.forgedDomains.some((d) => d.domain === 'finance.forensic-accounting' && d.kept >= 1 && d.reused >= 2));
+
+  // Serializer strictly rejects injected unallowlisted keys or path characters
+  assert.throws(
+    () => serializeAllowlistedCommunitySignal({ ...previewObj, leakedPrompt: 'audit secret ledger' }),
+    /Disallowed top-level community signal key/
+  );
+
+  // Opt-in send with mocked fetchImpl posts exact preview JSON and updates lastSentUtc
+  let postedUrl = '';
+  let postedBody = '';
+  const mockOkFetch = async (url, init) => {
+    postedUrl = url;
+    postedBody = init.body;
+    return { ok: true, status: 202 };
+  };
+  const sendCli = runCli(['telemetry', 'share', 'send', '--json'], {
+    env,
+    fetchImpl: mockOkFetch,
+  });
+  const sendCompleted = await sendCli.asyncTask();
+  assert.equal(sendCompleted.ok, true);
+  assert.equal(postedUrl, 'https://thecrewis.here/api/crew-signal');
+  assert.equal(postedBody, previewRes.stdout.trim());
+  const updatedSharing = readTelemetrySharingConfig({ configDir: cfgDir, env });
+  assert.ok(typeof updatedSharing.lastSentUtc === 'string' && updatedSharing.lastSentUtc.length > 10);
+
+  // Turn sharing back OFF and verify voluntary domain nomination still works locally
+  runCli(['telemetry', 'share', 'off', '--json'], { env });
+  assert.equal(readTelemetrySharingConfig({ configDir: cfgDir, env }).enabled, false);
+
+  const statusCli = runCli(['feedback', 'status', '--cwd', repoDir, '--json'], { env });
+  assert.equal(statusCli.ok, true);
+  const statusData = JSON.parse(statusCli.stdout);
+  assert.equal(statusData.sharing.enabled, false);
+  assert.ok(statusData.nominationCandidates.some((c) => c.id === 'forensic-auditor'));
+
+  // Default nomination omits custom persona prose completely
+  const nomDefault = buildDomainNomination({
+    agentId: 'forensic-auditor',
+    includeTemplate: false,
+    cwd: repoDir,
+    configDir: cfgDir,
+    env,
+  });
+  assert.equal(nomDefault.includeTemplate, false);
+  assert.equal(nomDefault.redactedTemplate, undefined);
+  assert.equal(nomDefault.markdown.includes('Hard Invariants'), false);
+  assert.equal(nomDefault.markdown.includes('ASC 606'), false);
+  assert.ok(nomDefault.issueUrl.startsWith('https://github.com/openasocket/CrewFlashMob/issues/new?'));
+
+  // Opt-in --include-template attaches skeleton with paths, repo names, emails, secrets, and amounts scrubbed
+  const nomWithTemplate = buildDomainNomination({
+    agentId: 'forensic-auditor',
+    includeTemplate: true,
+    cwd: repoDir,
+    configDir: cfgDir,
+    env,
+  });
+  assert.equal(nomWithTemplate.includeTemplate, true);
+  assert.ok(typeof nomWithTemplate.redactedTemplate === 'string' && nomWithTemplate.redactedTemplate.includes('## Hard Invariants'));
+  for (const forbidden of [
+    sensitivePath,
+    'ledger-q4.xlsx',
+    'SecretFinCorpRepo',
+    'cfo@secret-corp.com',
+    'secret-corp.com',
+    'sk-liveSecretToken123456',
+    '$4,250,000.00',
+    '4,250,000',
+    '850k',
+  ]) {
+    assert.equal(
+      nomWithTemplate.markdown.includes(forbidden),
+      false,
+      `redacted nomination template leaked sensitive literal: ${forbidden}`
+    );
+  }
+
+  // 7d. Round-2 regression checks for all 6 infrasmith-auditor findings
+  const {
+    redactSensitiveTemplateProse,
+    capFeedbackOutput,
+  } = require('../lib/community-feedback');
+
+  // (1) Spaced key:val / key = val, underscore sk_live_/rk_live_ keys, and AWS STS ASIA keys
+  const scrubbedSecrets = redactSensitiveTemplateProse(
+    'api_key: superSecretValue99 password = MyCompanyPass! sk_live_51abcDEF1234567890xyz ASIAIOSFODNN7EXAMPLE',
+    { cwd: repoDir, env }
+  );
+  for (const leakedSecret of [
+    'superSecretValue99',
+    'MyCompanyPass',
+    'sk_live_51abcDEF1234567890xyz',
+    'ASIAIOSFODNN7EXAMPLE',
+  ]) {
+    assert.equal(scrubbedSecrets.includes(leakedSecret), false, `secret leaked: ${leakedSecret}`);
+  }
+
+  // (2) ../, .crew/, file:// URIs, comma/colon boundaries, and subdirectory cwd repo-name scrubbing
+  const subCwd = path.join(repoDir, 'src');
+  fs.mkdirSync(subCwd, { recursive: true });
+  const winDriveA = ['C:', 'Users', 'alice', 'a.csv'].join('\\');
+  const winDriveB = ['C:', 'Users', 'alice', 'b.csv'].join('\\');
+  const fileUriHome = `file://${['', 'Users', 'alice', 'Documents', 'q4.xlsx'].join('/')}`;
+  const scrubbedPaths = redactSensitiveTemplateProse(
+    `Inspect ../secret-client/ledger.csv and .crew/flashmob/client-run/board.md and ${fileUriHome} and file:/opt/acme/gl.csv and (/etc/acme/a.conf,/var/acme/b.db) and (${winDriveA},${winDriveB}) in SecretFinCorpRepo while preserving GAAP/IFRS.`,
+    { cwd: subCwd, env }
+  );
+  for (const leakedPath of [
+    'secret-client',
+    'ledger.csv',
+    'client-run',
+    'board.md',
+    'file://',
+    'q4.xlsx',
+    '/opt/acme',
+    '/etc/acme',
+    '/var/acme',
+    'a.csv',
+    'b.csv',
+    'SecretFinCorpRepo',
+  ]) {
+    assert.equal(scrubbedPaths.includes(leakedPath), false, `path/repo leaked: ${leakedPath}`);
+  }
+  assert.equal(scrubbedPaths.includes('GAAP/IFRS'), true, 'non-path domain slash notation must remain intact');
+
+  // (3) Spaced currency ($ 950, € 500), single-digit decimals (9.95, 2.5M), and integer+magnitude (250k)
+  const scrubbedAmounts = redactSensitiveTemplateProse(
+    'ARR > 2.5M or 250k or $ 950 or € 500 or 9.95',
+    { cwd: repoDir, env }
+  );
+  for (const leakedAmt of ['2.5M', '250k', '950', '500', '9.95']) {
+    assert.equal(scrubbedAmounts.includes(leakedAmt), false, `financial literal leaked: ${leakedAmt}`);
+  }
+
+  // (4) sendCommunitySignal passes redirect: 'error' and blocks redirected responses
+  setTelemetrySharingEnabled(true, { configDir: cfgDir, env });
+  let observedRedirectOpt = null;
+  await sendCommunitySignal({
+    configDir: cfgDir,
+    env,
+    fetchImpl: async (_url, init) => {
+      observedRedirectOpt = init.redirect;
+      return { ok: true, status: 200, redirected: false };
+    },
+  });
+  assert.equal(observedRedirectOpt, 'error', 'fetch options must enforce redirect: error');
+  await assert.rejects(
+    () =>
+      sendCommunitySignal({
+        configDir: cfgDir,
+        env,
+        fetchImpl: async () => ({ ok: true, status: 200, redirected: true }),
+      }),
+    /redirect/i
+  );
+  setTelemetrySharingEnabled(false, { configDir: cfgDir, env });
+
+  // (5) capFeedbackOutput strictly honors small maxBytes budgets (512..1024 B) across status & nomination shapes
+  for (const smallBudget of [512, 1024]) {
+    const cappedNom = capFeedbackOutput(nomWithTemplate, smallBudget);
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(cappedNom), 'utf8') <= smallBudget,
+      `capFeedbackOutput(nomWithTemplate, ${smallBudget}) overflowed`
+    );
+    const cappedStatus = capFeedbackOutput(statusData, smallBudget);
+    assert.ok(
+      Buffer.byteLength(JSON.stringify(cappedStatus), 'utf8') <= smallBudget,
+      `capFeedbackOutput(statusData, ${smallBudget}) overflowed`
+    );
+  }
+
+  // (6) Read-only preview on JSON-only telemetry dir neither creates crew-hq.sqlite nor shadows sessions-cache.json
+  const roCfgDir = path.join(tmpRoot, 'ro-cfg');
+  const roTelDir = path.join(roCfgDir, 'telemetry');
+  fs.mkdirSync(roTelDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(roTelDir, 'sessions-cache.json'),
+    JSON.stringify({
+      'claude:s1': {
+        mtimeMs: Date.now(),
+        sizeBytes: 120,
+        data: {
+          sessionId: 'sess_ro1',
+          endedAtUtc: new Date().toISOString(),
+          personas: ['infrasmith', 'tinfoil'],
+        },
+      },
+    }),
+    'utf8'
+  );
+  const roSignal = buildAnonymizedCommunitySignal({
+    configDir: roCfgDir,
+    env: { ...env, CREW_CONFIG_DIR: roCfgDir },
+  });
+  assert.equal(roSignal.builtinUsage.infrasmith, 1);
+  assert.equal(roSignal.builtinUsage.tinfoil, 1);
+  assert.equal(
+    fs.existsSync(path.join(roTelDir, 'crew-hq.sqlite')),
+    false,
+    'read-only community signal preview must never create crew-hq.sqlite on disk'
+  );
+
+  // Symlinked sharing.json fails closed
+  const realSharing = path.join(telDir, 'sharing.json');
+  const decoyTarget = path.join(tmpRoot, 'decoy-sharing.json');
+  fs.writeFileSync(decoyTarget, '{"schema":"crew.telemetry-sharing.v1","enabled":true}\n', 'utf8');
+  fs.unlinkSync(realSharing);
+  fs.symlinkSync(decoyTarget, realSharing);
+  assert.throws(() => readTelemetrySharingConfig({ configDir: cfgDir, env }), /symlink/i);
+});

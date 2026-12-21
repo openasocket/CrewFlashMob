@@ -1303,3 +1303,240 @@ test('adversarial & security regressions (EdgeLord + TinFoil): Object.prototype 
   const parsedMultiAuto = JSON.parse(cliPlanMultiAuto.stdout);
   assert.equal(parsedMultiAuto.members[0].brief.includes('Micro-Spark'), true);
 });
+
+test('forged custom agents join Brainstorm Wave 1, Wave 2, and Micro-Spark via microspark_lens while verifier archetype is strictly excluded from Wave 1 divergence', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-forged-bs-'));
+  const cfgDir = path.join(dir, 'cfg');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: dir, CREW_CONFIG_DIR: cfgDir };
+
+  const { saveForgedAgent } = require('../lib/domain-forge');
+  const { planBrainstorm, planMicroSpark, createMicroSparkResolver } = require('../lib/brainstorm');
+
+  saveForgedAgent(
+    {
+      id: 'forensic-auditor',
+      handle: 'ForensicAuditor',
+      code: 'FA',
+      domain: 'finance.forensic-accounting',
+      archetype: 'investigator',
+      priority: 40,
+      writesAllowed: true,
+      verifiedBy: 'gaap-reviewer',
+      toolingNeed: 'optional',
+      skills: [],
+      toolGaps: [],
+      disableModelInvocation: true,
+      origin: 'promoted',
+      microsparkLens: 'Which double-entry period cutoff assumption hides channel stuffing?',
+      frameworks: ['ASC 606'],
+      invariants: ['Debits === credits'],
+      antiPatterns: ['Small-N Benford'],
+      toolingStrategy: ['Stdlib CSV'],
+    },
+    { scope: 'project', cwd: dir, configDir: cfgDir }
+  );
+  saveForgedAgent(
+    {
+      id: 'gaap-reviewer',
+      handle: 'GAAPReviewer',
+      code: 'GR',
+      domain: 'finance.forensic-accounting',
+      archetype: 'verifier',
+      priority: 65,
+      writesAllowed: false,
+      verifiedBy: 'none',
+      toolingNeed: 'optional',
+      skills: [],
+      toolGaps: [],
+      disableModelInvocation: true,
+      origin: 'promoted',
+      microsparkLens: 'Against hard GAAP rules only, which evidentiary link fails audit?',
+      frameworks: ['GAAP audit standards'],
+      invariants: ['Read-only audit'],
+      antiPatterns: ['Unreconciled sign-off'],
+      toolingStrategy: ['Read-only verification'],
+    },
+    { scope: 'project', cwd: dir, configDir: cfgDir }
+  );
+
+  // Even when gaap-reviewer (verifier) is explicitly requested in personas/customAgents,
+  // it MUST be excluded from Wave 1 blind divergence and placed ONLY in Wave 2 as a sharpener!
+  const bs = planBrainstorm({
+    name: 'forensic-bs',
+    prompt: 'Brainstorm forensic accounting ledger anomaly detection workflow',
+    host: 'antigravity',
+    withCritique: true,
+    personas: ['rainmaker', 'propellerhead', 'forensic-auditor', 'gaap-reviewer'],
+    customAgents: ['forensic-auditor', 'gaap-reviewer'],
+    cwd: dir,
+    configDir: cfgDir,
+    env,
+  });
+
+  assert.ok(bs.pipelineOrdering.wave1Personas.includes('forensic-auditor'));
+  assert.equal(bs.pipelineOrdering.wave1Personas.includes('gaap-reviewer'), false, 'verifier MUST NEVER appear in Wave 1');
+  assert.ok(bs.pipelineOrdering.forbiddenWave1Personas.includes('gaap-reviewer'));
+  assert.ok(bs.pipelineOrdering.wave2Personas.includes('gaap-reviewer'), 'verifier allowed in Wave 2 SHARPEN');
+  assert.equal(bs.pluginDirs.some((d) => String(d).includes('forensic-auditor')), false, 'zero eager pluginDirs for forged agents');
+
+  const w1Member = bs.waves[0].members.find((m) => m.personaId === 'forensic-auditor');
+  assert.ok(w1Member);
+  assert.match(w1Member.brief, /channel stuffing/);
+  const w2Verifier = bs.waves[1].members.find((m) => m.personaId === 'gaap-reviewer');
+  assert.ok(w2Verifier);
+  assert.equal(w2Verifier.kind, 'sharpener');
+  assert.match(w2Verifier.brief, /SHARPEN \|/);
+
+  // Micro-Spark plan & resolver support forged lenses <= 512 B
+  const sparkPlan = planMicroSpark({
+    prompt: 'Check forensic accounting period cutoff',
+    host: 'antigravity',
+    personas: ['propellerhead', 'forensic-auditor'],
+    cwd: dir,
+    configDir: cfgDir,
+    sparkFlag: 'on',
+    env,
+  });
+  assert.ok(sparkPlan.members.some((m) => m.personaId === 'forensic-auditor'));
+
+  const resolver = createMicroSparkResolver({ env, cwd: dir, configDir: cfgDir, sparkFlag: 'on' });
+  const dirText = resolver('forensic-auditor', 'worker');
+  assert.ok(dirText.includes('ForensicAuditor lens:') && Buffer.byteLength(dirText, 'utf8') <= 512);
+
+  // Edge regressions:
+  // (a) 43..48-char custom agent IDs stay <= 48 chars (`slugOk`) in Wave 1/2 & Micro-Spark and round-trip through synthesizeBrainstorm
+  // (b) Custom agent IDs ending in `-remix` / `-spark` (e.g. `audio-remix`, `data-spark`) are preserved without false suffix stripping
+  // (c) Saved global agents at $HOME/.crew/agents discover cleanly when CREW_CONFIG_DIR is unset and cwd is omitted
+  // (d) Inline customAgents neutralize HTML comment markers and reject invalid domain / traversal agentPath
+  const { synthesizeBrainstorm } = require('../lib/brainstorm');
+  const { appendBoardPost, parseBoard, slugOk } = require('../lib/flashmob');
+
+  const longIdA = 'senior-forensic-accounting-revenue-specialist'; // 45 chars
+  const longIdB = 'senior-forensic-accounting-revenue-specialis2'; // 45 chars sharing 42-char prefix
+  const longBs = planBrainstorm({
+    name: 'long-forged-bs',
+    prompt: 'Audit forensic accounting revenue cutoff and 3d mesh topology',
+    host: 'antigravity',
+    personas: ['rainmaker', longIdA, longIdB, 'audio-remix'],
+    customAgents: [
+      {
+        id: longIdA,
+        handle: 'SeniorRevenue <!-- marker -->',
+        domain: 'finance.forensic-accounting',
+        archetype: 'investigator',
+        microsparkLens: 'What cutoff breaks <!-- here -->?',
+      },
+      {
+        id: longIdB,
+        handle: 'SeniorRevenueTwo',
+        domain: 'finance.forensic-accounting',
+        archetype: 'investigator',
+        microsparkLens: 'What deferred balance drifts?',
+      },
+      {
+        id: 'audio-remix',
+        handle: 'AudioRemixExpert',
+        domain: 'creative.3d-modeling',
+        archetype: 'producer',
+        microsparkLens: 'Which mesh loop breaks deformation?',
+      },
+      {
+        id: 'bad-inline-domain',
+        handle: 'BadDomain',
+        domain: 'BAD<!--DOMAIN',
+        archetype: 'investigator',
+      },
+      {
+        id: 'bad-inline-path',
+        handle: 'BadPath',
+        domain: 'creative.3d-modeling',
+        archetype: 'investigator',
+        agentPath: '../escape.md',
+      },
+    ],
+    cwd: dir,
+    writeArtifacts: true,
+    env,
+  });
+  const parsedLongBoard = parseBoard(longBs.board);
+  assert.ok(parsedLongBoard.posts.length >= 4);
+  assert.equal(longBs.pipelineOrdering.wave1Personas.includes('bad-inline-domain'), false);
+  assert.equal(longBs.pipelineOrdering.wave1Personas.includes('bad-inline-path'), false);
+  assert.ok(longBs.pipelineOrdering.wave1Personas.includes('audio-remix'));
+  for (const w of longBs.waves) {
+    for (const m of w.members) {
+      assert.ok(m.handle.length <= 48 && slugOk(m.handle), `member handle '${m.handle}' must obey <= 48 slugOk`);
+    }
+  }
+  const w1LongMember = longBs.waves[0].members.find((m) => m.personaId === longIdA);
+  const w1AudioMember = longBs.waves[0].members.find((m) => m.personaId === 'audio-remix');
+  assert.ok(w1LongMember && w1AudioMember);
+  let liveLongBoard = appendBoardPost(
+    longBs.board,
+    'long-forged-bs',
+    parsedLongBoard.posts.length + 1,
+    w1LongMember.handle,
+    'all',
+    'IDEA | id=IDEA-01 | kind=first_principles | breaks=A1 | title=Continuous cutoff | pitch=Event ledger | upside=Zero lag | effort=low'
+  );
+  liveLongBoard = appendBoardPost(
+    liveLongBoard,
+    'long-forged-bs',
+    parsedLongBoard.posts.length + 2,
+    w1AudioMember.handle,
+    'all',
+    'IDEA | id=IDEA-02 | kind=modification | breaks=none | title=Quad loop check | pitch=Check poles | upside=Clean deform | effort=low'
+  );
+  const longSynth = synthesizeBrainstorm({ name: 'long-forged-bs', boardText: liveLongBoard, cwd: dir });
+  assert.ok(longSynth.participatingPersonas.includes(longIdA));
+  assert.ok(longSynth.participatingPersonas.includes('audio-remix'));
+
+  const audioMsPlan = planMicroSpark({
+    prompt: 'Check 3d mesh topology',
+    personas: ['audio-remix'],
+    sparkFlag: 'on',
+    customAgents: [
+      {
+        id: 'audio-remix',
+        handle: 'AudioRemixExpert',
+        domain: 'creative.3d-modeling',
+        archetype: 'producer',
+        microsparkLens: 'Which mesh loop breaks deformation?',
+      },
+    ],
+  });
+  assert.equal(audioMsPlan.members.length, 1);
+  assert.equal(audioMsPlan.members[0].personaId, 'audio-remix');
+
+  const homeOnlyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfm-home-only-bs-'));
+  t.after(() => fs.rmSync(homeOnlyDir, { recursive: true, force: true }));
+  const homeOnlyEnv = { ...process.env, HOME: homeOnlyDir };
+  delete homeOnlyEnv.CREW_CONFIG_DIR;
+  saveForgedAgent(
+    {
+      id: 'data-spark',
+      handle: 'DataSparkAnalyst',
+      code: 'DS',
+      domain: 'science.biostatistics',
+      archetype: 'investigator',
+      priority: 40,
+      writesAllowed: true,
+      verifiedBy: 'edgelord-redteam',
+      toolingNeed: 'optional',
+      skills: [],
+      toolGaps: [],
+      disableModelInvocation: true,
+      origin: 'promoted',
+      microsparkLens: 'Which censoring assumption biases Kaplan-Meier survival curves?',
+      frameworks: ['Kaplan-Meier'],
+      invariants: ['Check proportional hazards'],
+      antiPatterns: ['Uncensored drop-outs'],
+      toolingStrategy: ['Stdlib stats'],
+    },
+    { scope: 'global', cwd: homeOnlyDir, env: homeOnlyEnv }
+  );
+  const homeOnlyResolver = createMicroSparkResolver({ env: homeOnlyEnv, sparkFlag: 'on' });
+  const dataSparkDir = homeOnlyResolver('data-spark', 'worker');
+  assert.ok(dataSparkDir.includes('DataSparkAnalyst lens:') && Buffer.byteLength(dataSparkDir, 'utf8') <= 512);
+});

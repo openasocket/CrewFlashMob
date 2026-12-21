@@ -2184,3 +2184,436 @@ test('planFlashmob emits minimal per-slice activePersonas & pluginDirs, excludes
   assert.deepEqual(gatedNonUi.members.find((m) => m.handle === 'ui-try').activePersonas, []);
   assert.equal(gatedNonUi.activePersonas.includes('hipster'), false);
 });
+
+test('forged .md personas plan cleanly on Antigravity 1x (self/research), enforce verifier & nonCodeOnly fences, inherit resolvers, and render custom HUD codes in roster.js', () => {
+  const roster = require('../lib/roster');
+  const seenResolvers = [];
+
+  // 1. High-stakes / investigator forged slice + paired forged verifier
+  const forensicPlan = planFlashmob(
+    {
+      name: 'q4-ledger-audit',
+      host: 'antigravity',
+      slices: [
+        {
+          id: 'forensic-auditor',
+          persona: {
+            id: 'forensic-auditor',
+            name: 'ForensicAuditor',
+            code: 'FA',
+            agentPath: '.crew/flashmob/q4-ledger-audit/forged/forensic-auditor.md',
+            domain: 'finance.forensic-accounting',
+            archetype: 'investigator',
+            priority: 40,
+            writesAllowed: true,
+            verifiedBy: 'gaap-reviewer',
+            toolingNeed: 'optional',
+            skills: [],
+          },
+          summary: 'Reconcile Q4 journal entries and test Benford distribution',
+          owns: ['reports/q4-reconciliation.md'],
+          writes: true,
+          doneWhen: 'Control totals balance and anomalies cite voucher IDs',
+        },
+      ],
+    },
+    {
+      customAgents: [
+        {
+          id: 'gaap-reviewer',
+          handle: 'GAAPReviewer',
+          code: 'GR',
+          path: '.crew/flashmob/q4-ledger-audit/forged/gaap-reviewer.md',
+          domain: 'finance.forensic-accounting',
+          archetype: 'verifier',
+          priority: 65,
+          writesAllowed: false,
+          verifiedBy: 'none',
+          toolingNeed: 'optional',
+          skills: [],
+        },
+      ],
+      lessonsResolver: (personaId, kind, meta) => {
+        seenResolvers.push({ hook: 'lessons', personaId, kind, domain: meta && meta.domain });
+        return `Past repo lessons: check period cutoff (${personaId})`;
+      },
+      userStyleResolver: (personaId, kind, meta) => {
+        seenResolvers.push({ hook: 'style', personaId, kind, archetype: meta && meta.archetype });
+        return `User style: BLUF (${personaId})`;
+      },
+      microSparkResolver: (personaId, kind, meta) => {
+        seenResolvers.push({ hook: 'spark', personaId, kind, forged: Boolean(meta && meta.forged) });
+        return `Micro-Spark: ${meta && meta.microsparkLens}`;
+      },
+    }
+  );
+
+  const worker = forensicPlan.members.find((m) => m.handle === 'forensic-auditor');
+  const verifier = forensicPlan.members.find((m) => m.handle === 'gaap-reviewer');
+  assert.ok(worker && verifier);
+  assert.equal(worker.writes, true);
+  assert.equal(worker.spawn, 'self');
+  assert.deepEqual(worker.activePersonas, []);
+  assert.deepEqual(worker.pluginDirs, []);
+  assert.match(worker.brief, /reading \.crew\/flashmob\/q4-ledger-audit\/forged\/forensic-auditor\.md directly/);
+  assert.match(worker.brief, /DOMAIN CONTRACT ForensicAuditor/);
+  assert.match(worker.brief, /Past repo lessons: check period cutoff \(forensic-auditor\)/);
+  assert.match(worker.brief, /User style: BLUF \(forensic-auditor\)/);
+
+  assert.equal(verifier.kind, 'verifier');
+  assert.equal(verifier.writes, false);
+  assert.equal(verifier.spawn, 'research');
+  assert.deepEqual(verifier.checks, ['forensic-auditor']);
+  assert.deepEqual(verifier.activePersonas, []);
+  assert.deepEqual(verifier.pluginDirs, []);
+  assert.match(verifier.brief, /reading \.crew\/flashmob\/q4-ledger-audit\/forged\/gaap-reviewer\.md directly/);
+  assert.equal(seenResolvers.length, 6);
+
+  // Board audit validates forged worker + forged verifier end-to-end
+  let liveBoard = appendBoardPost(
+    forensicPlan.board,
+    'q4-ledger-audit',
+    4,
+    'forensic-auditor',
+    'coordinator',
+    '[FORENSICAUDITOR-DONE] Reconciled 1,240 Q4 vouchers.'
+  );
+  liveBoard = appendBoardPost(
+    liveBoard,
+    'q4-ledger-audit',
+    5,
+    'gaap-reviewer',
+    'forensic-auditor',
+    '[APPROVED] Verified all 1,240 vouchers and ASC 606 cutoff controls.'
+  );
+  const auditRes = auditBoard({ boardText: liveBoard, plan: forensicPlan });
+  assert.equal(auditRes.readyToLand, true);
+  const auditWithoutPlan = auditBoard({ boardText: liveBoard });
+  assert.equal(auditWithoutPlan.readyToLand, true);
+
+  // Roster recognizes custom handles and 2-3 char HUD codes on plan & board
+  const customList = [
+    { id: 'forensic-auditor', handle: 'ForensicAuditor', code: 'FA', domain: 'finance.forensic-accounting', archetype: 'investigator', priority: 40 },
+    { id: 'gaap-reviewer', handle: 'GAAPReviewer', code: 'GR', domain: 'finance.forensic-accounting', archetype: 'verifier', priority: 65 },
+  ];
+  assert.equal(roster.resolveRosterEntry('FA', { customAgents: customList }).id, 'forensic-auditor');
+  assert.equal(roster.resolveRosterEntry('@gaap-reviewer', { customAgents: customList }).code, 'GR');
+  const fromPlan = roster.formatEngagedRoster(roster.parseRosterFromPlanObject(forensicPlan), { customAgents: customList });
+  assert.deepEqual(fromPlan.codes, ['FA', 'GR']);
+  const fromBoard = roster.formatEngagedRoster(roster.parseRosterFromBoardText(liveBoard, { customAgents: customList }), { customAgents: customList });
+  assert.deepEqual(fromBoard.codes, ['FA', 'GR']);
+
+  // Stage-order validator blocks forged verifier from leading decomposition
+  const badOrder = roster.validateAgentStageOrder(['headhoncho', 'gaap-reviewer', 'forensic-auditor'], {
+    customAgents: customList,
+    isBuildTask: true,
+  });
+  assert.equal(badOrder.ok, false);
+
+  // 2. Light/advisory non-tool strategist pairs with built-in edgelord-redteam
+  const cfoPlan = planFlashmob({
+    name: 'cfo-board-prep',
+    host: 'antigravity',
+    slices: [
+      {
+        id: 'cfo-strategist',
+        persona: {
+          id: 'cfo-strategist',
+          name: 'CFOStrategist',
+          code: 'CF',
+          domain: 'finance.cfo-fpa',
+          archetype: 'strategist',
+          toolingNeed: 'none',
+        },
+        summary: 'Draft Q4 SaaS unit-economics board memo',
+        owns: ['docs/q4-board-memo.md'],
+        writes: true,
+        doneWhen: 'ARR bridge and Rule of 40 cohorts reconcile cleanly',
+      },
+    ],
+  });
+  assert.ok(cfoPlan.members.some((m) => m.kind === 'verifier' && m.handle === 'edgelord-redteam'));
+
+  // 3. Fail-closed guards: verifier writes, strategist code writes, self-approval, forgeMode=off
+  assert.throws(
+    () =>
+      planFlashmob({
+        name: 'bad-v',
+        host: 'antigravity',
+        slices: [
+          {
+            id: 'bad-v',
+            persona: { id: 'bad-v', name: 'BadV', domain: 'finance.cfo-fpa', archetype: 'verifier' },
+            summary: 'Attempt write as verifier',
+            owns: ['docs/memo.md'],
+            writes: true,
+            doneWhen: 'never',
+          },
+        ],
+      }),
+    (err) => err instanceof FlashmobError && err.code === 'VerifierWriteForbidden'
+  );
+  assert.throws(
+    () =>
+      planFlashmob({
+        name: 'bad-code',
+        host: 'antigravity',
+        slices: [
+          {
+            id: 'cfo-coder',
+            persona: { id: 'cfo-coder', name: 'CFOCoder', domain: 'finance.cfo-fpa', archetype: 'strategist', toolingNeed: 'none' },
+            summary: 'Attempt code write as strategist',
+            owns: ['src/billing.ts'],
+            writes: true,
+            doneWhen: 'never',
+          },
+        ],
+      }),
+    (err) => err instanceof FlashmobError && err.code === 'NonCodeLaneCodeWrite'
+  );
+  assert.throws(
+    () =>
+      planFlashmob({
+        name: 'self-app',
+        host: 'antigravity',
+        slices: [
+          {
+            id: 'auditor-a',
+            persona: { id: 'auditor-a', name: 'AuditorA', domain: 'finance.cfo-fpa', archetype: 'investigator', verifiedBy: 'auditor-a' },
+            summary: 'Attempt self approval',
+            owns: ['docs/memo.md'],
+            writes: true,
+            doneWhen: 'never',
+          },
+        ],
+      }),
+    (err) => err instanceof FlashmobError && err.code === 'SelfApproval'
+  );
+  assert.throws(
+    () =>
+      planFlashmob(
+        {
+          name: 'forge-off',
+          host: 'antigravity',
+          slices: [
+            {
+              id: 'cfo-strategist',
+              persona: { id: 'cfo-strategist', name: 'CFOStrategist', domain: 'finance.cfo-fpa', archetype: 'strategist', toolingNeed: 'none' },
+              summary: 'Blocked by forgeMode=off',
+              owns: ['docs/memo.md'],
+              writes: true,
+              doneWhen: 'never',
+            },
+          ],
+        },
+        { forgeMode: 'off' }
+      ),
+    (err) => err instanceof FlashmobError && err.code === 'ForgeDisabled'
+  );
+
+  // 4. Reviewer Round-1 regressions:
+  // 4a. Read-only (writes: false) forged non-verifier slice compiles READ-ONLY brief without crashing
+  const roInvestigatorPlan = planFlashmob({
+    name: 'ro-forensic',
+    host: 'antigravity',
+    slices: [
+      {
+        id: 'forensic-auditor',
+        persona: {
+          id: 'forensic-auditor',
+          name: 'ForensicAuditor',
+          code: 'FA',
+          domain: 'finance.forensic-accounting',
+          archetype: 'investigator',
+          toolingNeed: 'optional',
+        },
+        summary: 'Read-only scan of Q4 journal entries',
+        owns: ['ledgers/q4.csv'],
+        writes: false,
+        doneWhen: 'Findings posted read-only',
+      },
+    ],
+  });
+  const roMember = roInvestigatorPlan.members.find((m) => m.handle === 'forensic-auditor');
+  assert.equal(roMember.writes, false);
+  assert.equal(roMember.spawn, 'research');
+  assert.match(roMember.brief, /READ-ONLY/);
+  assert.equal(roInvestigatorPlan.members.some((m) => m.kind === 'verifier'), false);
+
+  // 4b. Fail-closed verifiedBy validation on invalid/reserved/traversal targets & writesAllowed=false non-'none'
+  for (const badVb of ['headhoncho', 'rainmaker', 'coordinator', 'verifier-1', '../evil', 'foo --> bar', 'implement']) {
+    assert.throws(
+      () =>
+        planFlashmob({
+          name: 'bad-vb',
+          host: 'antigravity',
+          slices: [
+            {
+              id: 'auditor-x',
+              persona: {
+                id: 'auditor-x',
+                name: 'AuditorX',
+                domain: 'finance.forensic-accounting',
+                archetype: 'investigator',
+                verifiedBy: badVb,
+              },
+              summary: 'Test invalid verifiedBy',
+              owns: ['docs/x.md'],
+              writes: true,
+              doneWhen: 'never',
+            },
+          ],
+        }),
+      (err) => err instanceof FlashmobError
+    );
+  }
+  assert.throws(
+    () =>
+      planFlashmob({
+        name: 'ro-bad-vb',
+        host: 'antigravity',
+        slices: [
+          {
+            id: 'ro-auditor',
+            persona: {
+              id: 'ro-auditor',
+              name: 'RoAuditor',
+              domain: 'finance.forensic-accounting',
+              archetype: 'verifier',
+              writesAllowed: false,
+              verifiedBy: 'edgelord-redteam',
+            },
+            summary: 'Read-only verifier cannot set verifiedBy!=none',
+            owns: ['docs/x.md'],
+            writes: false,
+            doneWhen: 'never',
+          },
+        ],
+      }),
+    (err) => err instanceof FlashmobError && err.code === 'InvalidVerifierTarget'
+  );
+
+  // 4c. Inline forged verifier with slice.id !== persona.id absorbs cleanly & syncs worker verified_by in lean brief
+  const inlineAbsorbPlan = planFlashmob(
+    {
+      name: 'inline-absorb',
+      host: 'antigravity',
+      slices: [
+        {
+          id: 'audit-ledger',
+          persona: {
+            id: 'forensic-auditor',
+            name: 'ForensicAuditor',
+            domain: 'finance.forensic-accounting',
+            archetype: 'investigator',
+            verifiedBy: 'gaap-reviewer',
+          },
+          summary: 'Audit ledger',
+          owns: ['reports/ledger.md'],
+          writes: true,
+          doneWhen: 'Balanced',
+        },
+        {
+          id: 'review-ledger',
+          persona: {
+            id: 'gaap-reviewer',
+            name: 'GAAPReviewer',
+            domain: 'finance.forensic-accounting',
+            archetype: 'verifier',
+            agentPath: '.crew/agents/gaap-reviewer.md',
+          },
+          summary: 'Verify ledger audit',
+          owns: ['reports/ledger.md'],
+          writes: false,
+          doneWhen: 'Verified',
+        },
+      ],
+    },
+    { promptWeight: 'lean' }
+  );
+  assert.equal(inlineAbsorbPlan.members.some((m) => m.handle === 'review-ledger'), false);
+  const absorbedVerifier = inlineAbsorbPlan.members.find((m) => m.kind === 'verifier' && m.handle === 'gaap-reviewer');
+  assert.ok(absorbedVerifier);
+  assert.equal(absorbedVerifier.agentPath, '.crew/agents/gaap-reviewer.md');
+  const writerLean = inlineAbsorbPlan.members.find((m) => m.handle === 'audit-ledger');
+  assert.match(writerLean.brief, /verified_by=gaap-reviewer/);
+
+  // 4d. String slice.persona resolves builtin checker skills & saved verifier ID collision disambiguates cleanly
+  const stringPersonaReq = {
+    name: 'reg-memo',
+    host: 'antigravity',
+    slices: [
+      {
+        id: 'draft-memo',
+        persona: 'reg-strategist',
+        summary: 'Draft regulatory memo',
+        owns: ['docs/reg.md'],
+        writes: true,
+        doneWhen: 'Done',
+      },
+    ],
+  };
+  const regCustom = [
+    {
+      id: 'reg-strategist',
+      handle: 'RegStrategist',
+      code: 'RS',
+      domain: 'regulatory.fda-dossier',
+      archetype: 'strategist',
+      toolingNeed: 'none',
+    },
+  ];
+  assert.deepEqual(collectFlashmobRequestSkills(stringPersonaReq, { customAgents: regCustom }), ['redline-review']);
+
+  // 4e. Roster guards: collapsed handle collision, lane-named forged slice ID, deduplicated derived HUD codes, strategist < verifier
+  assert.equal(
+    roster.resolveRosterEntry('Neck Beard', {
+      customAgents: [{ id: 'custom-nb', handle: 'Neck Beard', code: 'CN' }],
+    }),
+    null
+  );
+  const laneNamedForgedPlan = planFlashmob({
+    name: 'lane-id-forged',
+    host: 'antigravity',
+    slices: [
+      {
+        id: 'metrics',
+        persona: {
+          id: 'cfo-strategist',
+          name: 'CFOStrategist',
+          code: 'CF',
+          domain: 'finance.cfo-fpa',
+          archetype: 'strategist',
+          toolingNeed: 'none',
+        },
+        summary: 'Draft SaaS metrics memo',
+        owns: ['docs/metrics.md'],
+        writes: true,
+        doneWhen: 'Done',
+      },
+    ],
+  });
+  const laneNamedCodes = roster.formatEngagedRoster(roster.parseRosterFromPlanObject(laneNamedForgedPlan)).codes;
+  assert.equal(laneNamedCodes.includes('MU'), false);
+  assert.ok(laneNamedCodes.includes('CF'));
+
+  const dedupCodes = roster.formatEngagedRoster(['forensic-auditor', 'financial-analyst'], {
+    customAgents: [
+      { id: 'forensic-auditor', handle: 'ForensicAuditor' },
+      { id: 'financial-analyst', handle: 'FinancialAnalyst' },
+    ],
+  }).codes;
+  assert.equal(new Set(dedupCodes).size, 2);
+
+  const badStrategistOrder = roster.validateAgentStageOrder(
+    ['headhoncho', 'propellerhead', 'gaap-reviewer', 'cfo-strategist'],
+    {
+      customAgents: [
+        ...customList,
+        { id: 'cfo-strategist', handle: 'CFOStrategist', code: 'CF', domain: 'finance.cfo-fpa', archetype: 'strategist', priority: 25 },
+      ],
+      isBuildTask: true,
+    }
+  );
+  assert.equal(badStrategistOrder.ok, false);
+});

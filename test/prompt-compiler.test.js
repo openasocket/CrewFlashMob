@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const {
   PROMPT_COMPILER_SCHEMA,
   MAX_PROMPT_COMPILE_OUTPUT_BYTES,
+  MAX_FORGED_DIRECTIVE_BYTES,
   MAX_COMPILED_PROMPT_BYTES,
   MAX_CUSTOM_GUIDANCE_CHARS,
   VALID_PROMPT_WEIGHTS,
@@ -17,6 +18,7 @@ const {
   PERSONA_ALIASES,
   resolvePersonaPromptSpec,
   compilePersonaPrompt,
+  compileCustomPersonaPrompt,
   capPromptCompileOutput,
 } = require('../lib/prompt-compiler');
 const { parseBoard } = require('../lib/flashmob');
@@ -449,5 +451,188 @@ test('INV-PROMPT-COMPILER-01 regression: UTF-16 surrogate boundary safety, overs
   for (const [aliasKey, desc] of Object.entries(PERSONA_ALIASES)) {
     assert.equal(Object.isFrozen(desc), true, `PERSONA_ALIASES.${aliasKey} must be frozen`);
   }
+});
+
+test('compileCustomPersonaPrompt compiles deterministic forged personas across all 4x4x3 combinations, pure non-tool anchoring, JIT skill refs, and <= 512 B ultra-lean cap', () => {
+  assert.equal(MAX_FORGED_DIRECTIVE_BYTES, 512);
+
+  const cfoPureAnchor = {
+    id: 'cfo-strategist',
+    handle: 'CFOStrategist',
+    code: 'CF',
+    domain: 'finance.cfo-fpa',
+    archetype: 'strategist',
+    priority: 25,
+    writesAllowed: true,
+    verifiedBy: 'edgelord-redteam',
+    toolingNeed: 'none',
+    skills: [],
+    frameworks: ['Anchor analysis in SaaS Rule of 40, LTV:CAC payback cohorts, and gross-margin burn multiples.'],
+    invariants: ['Reconcile ARR bridge (beginning + new + expansion - churn === ending) before board commentary.'],
+    antiPatterns: ['Never blend gross revenue and net revenue retention without cohort vintage disclosure.'],
+  };
+
+  for (const promptStyle of VALID_PROMPT_STYLES) {
+    for (const boardCeremony of VALID_BOARD_CEREMONIES) {
+      const weights = {};
+      for (const promptWeight of VALID_PROMPT_WEIGHTS) {
+        const first = compileCustomPersonaPrompt(cfoPureAnchor, {
+          promptWeight,
+          promptStyle,
+          boardCeremony,
+          ztcpMode: 'pack-and-gate',
+          customGuidance: 'Check <!-- comment --> & edge quotes "x"',
+        });
+        const second = compileCustomPersonaPrompt(cfoPureAnchor, {
+          promptWeight,
+          promptStyle,
+          boardCeremony,
+          ztcpMode: 'pack-and-gate',
+          customGuidance: 'Check <!-- comment --> & edge quotes "x"',
+        });
+        assert.deepEqual(first, second);
+        assert.equal(first.text.includes('<!--'), false);
+        assert.equal(first.text.includes('-->'), false);
+        assert.equal(first.byteLength, Buffer.byteLength(first.text, 'utf8'));
+        assert.ok(Buffer.byteLength(first.summaryDirective, 'utf8') <= MAX_FORGED_DIRECTIVE_BYTES);
+        // Pure domain anchoring (toolingNeed === 'none'): zero fake CLI/code gates
+        assert.equal(/crew-flashmob pack|crew-flashmob gate|node --test|\$0 Gates/i.test(first.text), false);
+        weights[promptWeight] = first;
+      }
+      assert.ok(weights['ultra-lean'].byteLength <= MAX_FORGED_DIRECTIVE_BYTES);
+      assert.ok(weights['ultra-lean'].byteLength < weights.lean.byteLength);
+      assert.ok(weights.lean.byteLength < weights.guided.byteLength);
+      assert.ok(weights.guided.byteLength < weights.strict.byteLength);
+      assert.ok(weights.strict.byteLength <= MAX_COMPILED_PROMPT_BYTES);
+    }
+  }
+
+  // Non-empty skills emit concise JIT Read(<skillPath>) references
+  const forensicSpec = {
+    id: 'forensic-auditor',
+    handle: 'ForensicAuditor',
+    domain: 'finance.forensic-accounting',
+    archetype: 'investigator',
+    toolingNeed: 'optional',
+    verifiedBy: 'gaap-reviewer',
+    skills: ['ledger-audit', 'skills/csv/SKILL.md'],
+  };
+  const compiledWithSkills = compileCustomPersonaPrompt(forensicSpec, {
+    promptWeight: 'lean',
+    skillPaths: { 'ledger-audit': '/opt/skills/ledger-audit/SKILL.md' },
+  });
+  assert.match(compiledWithSkills.text, /Read\(\/opt\/skills\/ledger-audit\/SKILL\.md\)/);
+  assert.match(compiledWithSkills.text, /Read\(skills\/csv\/SKILL\.md\)/);
+
+  // Fail-closed verifier & self-approval invariants
+  assert.throws(
+    () =>
+      compileCustomPersonaPrompt({
+        id: 'bad-verifier',
+        handle: 'BadVerifier',
+        domain: 'finance.forensic-accounting',
+        archetype: 'verifier',
+        writesAllowed: true,
+      }),
+    RangeError
+  );
+  assert.throws(
+    () =>
+      compileCustomPersonaPrompt({
+        id: 'low-prio-verifier',
+        handle: 'LowPrioVerifier',
+        domain: 'finance.forensic-accounting',
+        archetype: 'verifier',
+        priority: 30,
+        writesAllowed: false,
+      }),
+    RangeError
+  );
+  assert.throws(
+    () =>
+      compileCustomPersonaPrompt({
+        id: 'self-approver',
+        handle: 'SelfApprover',
+        domain: 'finance.forensic-accounting',
+        archetype: 'investigator',
+        writesAllowed: true,
+        verifiedBy: 'self-approver',
+      }),
+    RangeError
+  );
+  assert.throws(
+    () =>
+      compileCustomPersonaPrompt({
+        id: 'bad-skill',
+        handle: 'BadSkill',
+        domain: 'finance.forensic-accounting',
+        archetype: 'investigator',
+        skills: ['../secret'],
+      }),
+    RangeError
+  );
+  assert.throws(
+    () =>
+      compileCustomPersonaPrompt({
+        id: 'abs-skill',
+        handle: 'AbsSkill',
+        domain: 'finance.forensic-accounting',
+        archetype: 'investigator',
+        skills: ['/etc/passwd'],
+      }),
+    RangeError
+  );
+  assert.throws(
+    () =>
+      compileCustomPersonaPrompt({
+        id: 'home-skill',
+        handle: 'HomeSkill',
+        domain: 'finance.forensic-accounting',
+        archetype: 'investigator',
+        skills: ['~/secret-skill'],
+      }),
+    RangeError
+  );
+
+  // Reject official persona IDs, lane IDs, checker handles, and official handle collisions
+  for (const colliding of [
+    { id: 'storyteller', handle: 'CustomStory' },
+    { id: 'implement', handle: 'CustomImpl' },
+    { id: 'userchamp-triage', handle: 'CustomTriage' },
+    { id: 'custom-nb', handle: 'NeckBeard' },
+    { id: 'custom-nb2', handle: 'Neck Beard' },
+  ]) {
+    assert.throws(
+      () =>
+        compileCustomPersonaPrompt({
+          id: colliding.id,
+          handle: colliding.handle,
+          domain: 'finance.cfo-fpa',
+          archetype: 'strategist',
+        }),
+      RangeError
+    );
+  }
+
+  // Pathological quote-heavy handle in xml-structured ultra-lean still closes </persona_prompt> within <= 512 B
+  const quoteHeavyXml = compileCustomPersonaPrompt(
+    {
+      id: 'a'.repeat(48),
+      handle: `A${'"'.repeat(30)}`,
+      domain: `${'a'.repeat(28)}.${'b'.repeat(34)}`,
+      archetype: 'investigator',
+      priority: 190,
+      writesAllowed: false,
+      verifiedBy: 'none',
+      toolingNeed: 'optional',
+    },
+    {
+      promptWeight: 'ultra-lean',
+      promptStyle: 'xml-structured',
+      boardCeremony: 'full',
+    }
+  );
+  assert.ok(quoteHeavyXml.byteLength <= MAX_FORGED_DIRECTIVE_BYTES);
+  assert.ok(quoteHeavyXml.text.endsWith('</persona_prompt>'));
 });
 
