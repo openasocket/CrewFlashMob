@@ -30,6 +30,16 @@ Inspect the first argument or user intent and follow the matching skill:
    - If the task is exploratory or risky, plan first using the installed `crew-plan` skill (`../crew-plan/SKILL.md`) and ask for go-ahead.
    - If the user explicitly asked to execute in parallel across personas, run the installed `crew-flashmob` skill (`../crew-flashmob/SKILL.md`).
 
+## Dynamic Domain Expert Forge (Outside the 16 Built-In Personas)
+
+When `crew-flashmob route --json` reports `topicCheckRecommended: true` (or the prompt clearly sits outside the 16 built-in tech-startup personas and no explicit `/persona` was invoked, unless `--forge off`):
+
+1. Run `crew-flashmob topic-check --prompt "<goal>" --json` to get the succinct Tier-1 prompt (automatically listing saved `.crew/agents/` and `$CREW_CONFIG_DIR/agents/` for reuse first).
+2. Answer the compact `crew.topic-check.v1` response and pipe it into `crew-flashmob topic-check --parse - --scaffold --slug <slug> --json` to write editable `.md` specialist files under `.crew/flashmob/<slug>/forged/`.
+3. Under default `--forge confirm`, show a compact roster confirmation card (kept built-in personas + forged `.md` paths, archetypes, invariants, paired verifiers) so the user can approve, edit the `.md` files, or swap before spawning workers; under `--forge auto`, proceed directly.
+4. Never call `define_subagent` on Antigravity (and never mount forged `.md` files into `--plugin-dir`) — spawn writable forged workers via `self` and read-only forged verifiers via `research`, file-`Read`ing the forged `.md` path directly (never the `Skill` tool).
+5. After wave completion, remind the user in 1 concise line that they can keep/promote (`crew-flashmob agent keep <id> --scope project|global`), tweak (`crew-flashmob agent tweak <id>`), or evolve from lessons (`crew-flashmob agent evolve <id>`).
+
 ## Harness & Quota Rule
 
 Run `crew-flashmob harness` (or let `crew-flashmob plan --json` auto-detect the active harness) and follow only the active harness's spawn policy:
