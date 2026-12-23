@@ -126,6 +126,7 @@ Have each subagent run `crew-flashmob wave ingest-output --file .crew/flashmob/<
 
 Run only when needed (zero standby cost; no auto-installs):
 
+- **TOON tabular reads (`--format toon`):** Prefer `--format toon` over `--json` when reading tabular control-plane outputs directly into agent context (`pack`, `funnel plan|pr-plan`, `board feed`, `claims list`, `agent list`) to save ~35–55% tokens and fit more rows under the `8 KiB` cap; keep `--json` for shell scripts/pipes and NEVER output TOON yourself.
 - **Pre-wave coupling:** `crew-flashmob plan --semantic-check --json` (or `semantic-check --json`) flags cross-slice imports/exports (`<= 8 KiB`).
 - **Topology router (`$0`):** `crew-flashmob route --task-type bugfix|feature|refactor|audit|pr-review [--files <p1,p2>] [--base <ref>] [--model <id>] [--forge confirm|auto|off] --json` selects topology from `.crew/graph.json`, `.neckbeard.json`, local custom-agent roster fit (`topicCheckRecommended`), and `model_runs`.
 - **Domain Forge & custom agents (`$0`):** `crew-flashmob topic-check (--prompt <text>|--parse <file|-> --scaffold --slug <slug>) --json` and `crew-flashmob agent <list|show|keep|tweak|evolve|export|import|delete> ... --json`.
