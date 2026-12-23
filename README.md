@@ -194,18 +194,19 @@ crew-flashmob report --boards .crew/flashmob/full-crew-audit-w1/board.md,.crew/f
   --target src,lib --cwd . --baseline prior-report.json --out audit-run2.md --html audit-run2.html --json
 
 # 8. Zero-Token Control Plane ($0.00 deterministic routing, wave driver, context pack, pre-review gate,
-#    personalized board feed, 3-stage funnel & incremental PR treeHash review cache; <= 8 KiB --json):
+#    personalized board feed, 3-stage funnel & incremental PR treeHash review cache; <= 8 KiB --json or --format toon):
 crew-flashmob route --task-type feature --files src/checkout.js --model claude-sonnet-4-6 --json
 crew-flashmob pack --plan .crew/flashmob/date-utils/plan.json --slice date-tests \
-  --out .crew/flashmob/date-utils/context-pack.json --json
+  --out .crew/flashmob/date-utils/context-pack.json --format toon
 crew-flashmob gate --plan .crew/flashmob/date-utils/plan.json --handle date-tests \
   --max-added-lines 180 --max-files 4 --test-cmd "node --test" --json
 crew-flashmob wave ingest-output --file .crew/flashmob/date-utils/board.md \
   --plan .crew/flashmob/date-utils/plan.json --from date-tests --body "Implemented tests; gate passed." --json
 crew-flashmob wave next --file .crew/flashmob/date-utils/board.md \
   --plan .crew/flashmob/date-utils/plan.json --json
-crew-flashmob board feed --file .crew/flashmob/date-utils/board.md --for neckbeard-reviewer --advance-cursor --json
+crew-flashmob board feed --file .crew/flashmob/date-utils/board.md --for neckbeard-reviewer --advance-cursor --format toon
 crew-flashmob funnel index --name repo-audit --json
+crew-flashmob funnel plan --stage 1 --format toon
 crew-flashmob funnel pr-plan --base origin/main --name repo-audit --write-artifacts --json
 # Opt-in slice-bounded local formatter & 11-manifest lockstep check:
 crew-flashmob autofix --dry-run --check-manifests --cwd . --json
@@ -234,6 +235,7 @@ CrewFlashMob remains **zero-dependency** and **standby-light** — every capabil
 | **Opt-In Local CLI Tool Installer** | [`scripts/install-tools.js`](scripts/install-tools.js) · `npm run tools:check` / `install:tools` | Cross-platform installer for optional local CLIs (`rustygraphify`, `sloptimize`/`st`, `jq`, `sqlite3`) with `--check`, `--dry-run`, `--json`, `shell: false`, scrubbed child env, and zero `curl \| sh` pipes. |
 | **Readiness & 1× Drift Doctor** | [`lib/crew-infra.js`](lib/crew-infra.js) · `crew-flashmob doctor --json` | Local zero-network check for Antigravity `1×` skills-only cleanliness, optional local CLIs, `rustygraphify-out/graph.json` freshness, `.local/wave-telemetry.sqlite`, and offline dataset status (`<= 8 KiB`). |
 | **First-Principles Brainstorm & Toggleable Micro-Sparks** | [`lib/brainstorm.js`](lib/brainstorm.js), [`skills/crew-brainstorm/SKILL.md`](skills/crew-brainstorm/SKILL.md) · `brainstorm`, `microspark` | Lightweight read-only ideation (`brainstorm plan\|synthesize\|deepen\|promote` — Stage 0 First-Principles strip-down, Wave 1 blind divergence, Wave 2 remix/sharpen, zero file locks or readiness scores) plus a toggleable 1-shot **Micro-Spark** sub-method (`$CREW_CONFIG_DIR/microspark.json`) supporting global and per-persona toggles across all 16 standalone Crew personas, `route`, Funnel Stage 1→2, `plan --spark`, and `dispatch_repair` (`<= 8 KiB` JSON, `0 B` when disabled). |
+| **TOON Token-Efficient Serialization** | [`lib/toon-format.js`](lib/toon-format.js), [`docs/TOON-FORMAT-CONTRACT.md`](docs/TOON-FORMAT-CONTRACT.md) · `--format toon` | Zero-dependency encode-only TOON v2.0 serializer (`<= 8 KiB` Axis A cap, fail-closed depth/cycle/marker/bidi sanitization, `O(N log N)` 3-stage structural capping) cutting tabular LLM read payloads (`pack`, `funnel plan`, `board feed`, `plan`, `audit-plan`, `telemetry summary`, `agent list`, `topic-check`) by `>= 30%` on uniform tables while leaving `--json` and on-disk JSON/JSONL 100% unchanged. |
 | **Offline Datasets, Foundry & MCP Fencing** | [`lib/crew-infra.js`](lib/crew-infra.js) · [`crew-persona.json`](crew-persona.json) | Reads `$CREW_CONFIG_DIR/datasets/` (e.g., `litellm-model-pricing`) offline with SHA-256 verification and local fallback, probes optional `crew` Foundry builtins on demand, enforces `INV-16` env-var-only read-only MCP fencing (`<untrusted_external_human_data>`), and advertises repo-contained `"tooling"` metadata in `crew-persona.json`. |
 
 ### Full-Crew Read-Only Audit, Coverage Gating & Baseline Regression Workflow
@@ -378,7 +380,7 @@ npm run assets:build
 ## Testing
 
 ```bash
-# Full release suite (all 4 Hard Release Gates + unit, CLI, Codex accounting, and 9-host boundary tests)
+# Full release suite (all 5 Hard Release Gates + unit, CLI, Codex accounting, and 9-host boundary tests)
 npm run test:release
 
 # Fast offline 9-host CLI/harness boundary suite (codex, claude, agy, grok, gemini, cursor, copilot, opencode, pi)
