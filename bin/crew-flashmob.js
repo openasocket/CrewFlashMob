@@ -303,6 +303,364 @@ function loadCommunityFeedback() {
   return communityFeedbackMod;
 }
 
+let toonFormatMod = null;
+function loadToonFormat() {
+  if (!toonFormatMod) {
+    toonFormatMod = require('../lib/toon-format');
+  }
+  return toonFormatMod;
+}
+
+function resolveCliOutputMode(flags, opts = {}) {
+  const hasJson = flags.has('--json');
+  const hasFullJson = Boolean(opts.hasFullJson);
+  const hasToon = flags.has('--toon');
+  const rawFormat = flags.get('--format');
+  const parsedFormat =
+    rawFormat !== undefined ? loadToonFormat().parseOutputFormatFlag(rawFormat, 'json') : null;
+  if ((hasJson || hasFullJson) && hasToon) {
+    throw new Error('Conflicting output format flags: cannot combine --json with --toon');
+  }
+  if ((hasJson || hasFullJson) && parsedFormat === 'toon') {
+    throw new Error('Conflicting output format flags: cannot combine --json with --format toon');
+  }
+  if (hasToon && parsedFormat === 'json') {
+    throw new Error('Conflicting output format flags: cannot combine --toon with --format json');
+  }
+  if (hasToon || parsedFormat === 'toon') return 'toon';
+  if (hasJson || hasFullJson || parsedFormat === 'json') return 'json';
+  return 'human';
+}
+
+function emitBoundedToon(payload, maxBytes, options = { minTabularRows: 1 }) {
+  const { MAX_TOON_OUTPUT_BYTES, capToonPayload } = loadToonFormat();
+  const effectiveMax = maxBytes !== undefined ? maxBytes : MAX_TOON_OUTPUT_BYTES - 1;
+  const toonBody = capToonPayload(payload, effectiveMax, options);
+  const stdout = `${toonBody}\n`;
+  if (Buffer.byteLength(stdout, 'utf8') > effectiveMax + 1) {
+    throw new Error(`TOON output exceeds ${effectiveMax + 1} byte stdout limit`);
+  }
+  return stdout;
+}
+
+function toToonZtcpSummary(ztcp) {
+  if (!ztcp || typeof ztcp !== 'object') return null;
+  return {
+    mode: ztcp.mode || '',
+    packEnabled: Boolean(ztcp.packEnabled),
+    gateEnabled: Boolean(ztcp.gateEnabled),
+    preVerifierGateRequired: Boolean(ztcp.preVerifierGateRequired),
+    enableWcagPreCheck: Boolean(ztcp.enableWcagPreCheck),
+    preVerifierGateCommand: ztcp.preVerifierGateCommand || '',
+    slicePacks: (ztcp.slicePacks || []).map((sp) => ({
+      handle: sp.handle || '',
+      owns: Array.isArray(sp.owns) ? sp.owns.join(' ') : '',
+      packPath: sp.packPath || '',
+      summary: sp.summary || '',
+      gateCommand: sp.gateCommand || '',
+    })),
+  };
+}
+
+function toToonSemanticWarnings(sw) {
+  if (!sw || typeof sw !== 'object') return null;
+  return {
+    schemaVersion: sw.schemaVersion || 1,
+    source: sw.source || 'none',
+    writerSlicesChecked: sw.writerSlicesChecked ?? 0,
+    ...(sw.scanNotice ? { scanNotice: sw.scanNotice } : {}),
+    warningCount: sw.warningCount ?? 0,
+    truncated: Boolean(sw.truncated),
+    omittedRows: sw.omittedCount ?? 0,
+    warnings: (sw.warnings || []).map((w) => ({
+      severity: w.severity || 'medium',
+      kind: w.kind || '',
+      leftSlice: w.leftSlice || '',
+      rightSlice: w.rightSlice || '',
+      leftPath: w.leftPath || '',
+      rightPath: w.rightPath || '',
+      symbols: Array.isArray(w.symbols) ? w.symbols.join('+') : '',
+      relation: w.relation || '',
+      community: w.community !== null && w.community !== undefined ? String(w.community) : '',
+      advice: w.advice || '',
+    })),
+  };
+}
+
+function toToonFlashmobPlan(plan) {
+  const skillPaths = {};
+  const members = (plan.members || []).map((m) => {
+    if (m.skill && m.skillPath && !Object.hasOwn(skillPaths, m.skill)) {
+      skillPaths[m.skill] = m.skillPath;
+    }
+    return {
+      handle: m.handle,
+      kind: m.kind,
+      personaId: m.personaId,
+      role: m.role || '',
+      skill: m.skill || '',
+      spawn: m.spawn || '',
+      writes: Boolean(m.writes),
+      recommendedMaxTurns: Number.isInteger(m.recommendedMaxTurns) ? m.recommendedMaxTurns : 0,
+      owns: Array.isArray(m.owns) ? m.owns.join(' ') : '',
+      checks: Array.isArray(m.checks) ? m.checks.join(' ') : '',
+      doneWhen: m.doneWhen || '',
+    };
+  });
+  const ztcp = toToonZtcpSummary(plan.ztcp);
+  const semanticWarnings = toToonSemanticWarnings(plan.semanticWarnings);
+  return {
+    name: plan.name,
+    host: plan.host,
+    separateWorkingCopies: Boolean(plan.separateWorkingCopies),
+    hostRule: plan.hostRule,
+    ...(plan.gitTrailer ? { gitTrailer: plan.gitTrailer } : {}),
+    ...(plan.schedulingMode ? { schedulingMode: plan.schedulingMode } : {}),
+    ...(Number.isInteger(plan.activeConcurrency) ? { activeConcurrency: plan.activeConcurrency } : {}),
+    ...(Number.isInteger(plan.maxSlices) ? { maxSlices: plan.maxSlices } : {}),
+    ...(Number.isInteger(plan.maxPosts) ? { maxPosts: plan.maxPosts } : {}),
+    ...(plan.forgeMode ? { forgeMode: plan.forgeMode } : {}),
+    ...(plan.planPath ? { planPath: plan.planPath, boardPath: plan.boardPath, boardSeeded: Boolean(plan.boardSeeded) } : {}),
+    recommendedMaxTurns: plan.recommendedMaxTurns,
+    activePersonas: plan.activePersonas || [],
+    pluginDirs: plan.pluginDirs || [],
+    ...(Object.keys(skillPaths).length > 0 ? { skillPaths } : {}),
+    members,
+    ...(ztcp ? { ztcp } : {}),
+    ...(semanticWarnings ? { semanticWarnings } : {}),
+  };
+}
+
+function toToonFlatAuditPlan(auditPlan) {
+  const { toToonFunnelPlan } = loadFunnelAudit();
+  const baseToon = toToonFunnelPlan(auditPlan);
+  const cm = auditPlan.coverageManifest;
+  return {
+    name: auditPlan.name,
+    host: auditPlan.host,
+    ...(auditPlan.architecture ? { architecture: auditPlan.architecture } : {}),
+    ...(auditPlan.architectureReason ? { architectureReason: auditPlan.architectureReason } : {}),
+    target: auditPlan.target || [],
+    totalAgents: auditPlan.totalAgents,
+    waveCount: auditPlan.waveCount,
+    ...(Number.isInteger(auditPlan.recommendedMaxTurns) ? { recommendedMaxTurns: auditPlan.recommendedMaxTurns } : {}),
+    ...(auditPlan.workSizing ? { workSizing: auditPlan.workSizing } : {}),
+    ...(auditPlan.planPath ? { planPath: auditPlan.planPath } : {}),
+    ...(auditPlan.checkpointPath ? { checkpointPath: auditPlan.checkpointPath } : {}),
+    buckets: (auditPlan.buckets || []).map((b) => ({
+      id: b.id,
+      label: b.label,
+      personas: (b.personas || []).join(' '),
+    })),
+    ...(cm ? {
+      totalFiles: cm.totalFiles,
+      totalBytes: cm.totalBytes,
+      shards: (cm.shards || []).map((s) => ({
+        id: s.id || s.shardId || '',
+        fileCount: s.fileCount ?? 0,
+        totalBytes: s.totalBytes ?? 0,
+        trustBoundaries: Array.isArray(s.trustBoundaryFiles) ? s.trustBoundaryFiles.length : 0,
+      })),
+    } : {}),
+    ...(baseToon.skillPaths ? { skillPaths: baseToon.skillPaths } : {}),
+    waves: baseToon.waves,
+    slices: baseToon.slices,
+  };
+}
+
+function toToonFunnelAuditPlanEnvelope(funnelPlan, rawStage1) {
+  const { toToonFunnelPlan } = loadFunnelAudit();
+  const s1Toon = toToonFunnelPlan(rawStage1);
+  return {
+    schemaVersion: funnelPlan.schemaVersion,
+    mode: funnelPlan.mode,
+    architecture: funnelPlan.architecture,
+    architectureReason: funnelPlan.architectureReason,
+    name: funnelPlan.name,
+    host: funnelPlan.host,
+    target: funnelPlan.target || [],
+    hasWebUi: Boolean(funnelPlan.hasWebUi),
+    ...(funnelPlan.planPath ? { planPath: funnelPlan.planPath } : {}),
+    ...(funnelPlan.checkpointPath ? { checkpointPath: funnelPlan.checkpointPath } : {}),
+    stage0Summary: funnelPlan.stage0Summary,
+    ...(s1Toon.cacheSummary ? { cacheSummary: s1Toon.cacheSummary } : {}),
+    stage2Preview: funnelPlan.stage2Preview,
+    ...(s1Toon.skillPaths ? { skillPaths: s1Toon.skillPaths } : {}),
+    waves: s1Toon.waves,
+    slices: s1Toon.slices,
+  };
+}
+
+function mapAggregateReportTablesToon(fullReport) {
+  const buckets = (fullReport.buckets || []).map((b) => ({
+    id: b.id,
+    label: b.label,
+    critical: (b.counts && b.counts.critical) || 0,
+    high: (b.counts && b.counts.high) || 0,
+    medium: (b.counts && b.counts.medium) || 0,
+    low: (b.counts && b.counts.low) || 0,
+    total: (b.counts && b.counts.total) || 0,
+  }));
+  const agents = (fullReport.agents || []).map((a) => ({
+    displayName: a.displayName,
+    primaryBucket: a.primaryBucket || '',
+    critical: (a.counts && a.counts.critical) || 0,
+    high: (a.counts && a.counts.high) || 0,
+    medium: (a.counts && a.counts.medium) || 0,
+    low: (a.counts && a.counts.low) || 0,
+    total: (a.counts && a.counts.total) || 0,
+    corroboratedCount: a.corroboratedCount || 0,
+  }));
+  const findings = (fullReport.findings || []).map((f) => ({
+    id: f.id,
+    severity: f.severity,
+    bucket: f.bucket || '',
+    riskScore: f.riskScore ?? 0,
+    fanIn: f.fanIn || 0,
+    corroborated: Boolean(f.corroborated),
+    sources: Array.isArray(f.sources)
+      ? f.sources.map((s) => (typeof s === 'string' ? s : s.displayName)).join('+')
+      : '',
+    location: f.location || '',
+    title: f.title || '',
+  }));
+  return { buckets, agents, findings };
+}
+
+function toToonFunnelTelemetry(f) {
+  if (!f || typeof f !== 'object') return null;
+  const ver = f.verification && typeof f.verification === 'object' ? f.verification : null;
+  return {
+    ...(f.schemaVersion !== undefined ? { schemaVersion: f.schemaVersion } : {}),
+    ...(f.architecture ? { architecture: f.architecture } : {}),
+    ...(f.auditName ? { auditName: f.auditName } : {}),
+    ...(f.stage0 ? { stage0: f.stage0 } : {}),
+    ...(f.dossierCache ? { dossierCache: f.dossierCache } : {}),
+    ...(Number.isInteger(f.assumptionPairCount) ? { assumptionPairCount: f.assumptionPairCount } : {}),
+    structuredCoverageLineCount: Array.isArray(f.structuredCoverageLines) ? f.structuredCoverageLines.length : 0,
+    ...(ver ? {
+      verification: {
+        totalVerdicts: ver.totalVerdicts ?? 0,
+        confirmedCount: ver.confirmedCount ?? 0,
+        disputedCount: ver.disputedCount ?? 0,
+        falsePositiveCount: ver.falsePositiveCount ?? 0,
+        quarantinedFalsePositives: (ver.quarantinedFalsePositives || []).map((fp) => ({
+          id: fp.id || '',
+          severity: fp.severity || 'safe',
+          location: fp.location || '',
+          title: fp.title || '',
+          verifierHandle: fp.verifierHandle || '',
+          verifierEvidence: fp.verifierEvidence || '',
+        })),
+      },
+    } : {}),
+  };
+}
+
+function toToonAggregateReport(fullReport, outputs = null) {
+  const { buckets, agents, findings } = mapAggregateReportTablesToon(fullReport);
+  const cov = fullReport.coverage && fullReport.coverage.available ? fullReport.coverage : null;
+  const funnel = toToonFunnelTelemetry(fullReport.funnel);
+  return {
+    schemaVersion: fullReport.schemaVersion || 1,
+    ...(fullReport.scoringModel ? { scoringModel: fullReport.scoringModel } : {}),
+    title: fullReport.title,
+    target: fullReport.target,
+    readinessScore: fullReport.readinessScore,
+    ...(fullReport.headlineScoreSuppressed === true ? { headlineScoreSuppressed: true } : {}),
+    riskGrade: fullReport.riskGrade,
+    overallPosture: fullReport.overallPosture,
+    agentCount: fullReport.agentCount ?? agents.length,
+    severityCounts: fullReport.severityCounts || { critical: 0, high: 0, medium: 0, low: 0, total: 0, corroborated: 0 },
+    ...(fullReport.executionAccounting ? {
+      executionAccounting: {
+        plannedRoles: fullReport.executionAccounting.plannedRoles,
+        launchedWorkers: fullReport.executionAccounting.launchedWorkers,
+        completedWorkers: fullReport.executionAccounting.completedWorkers,
+        failedLaunches: fullReport.executionAccounting.failedLaunches,
+        soloNotes: fullReport.executionAccounting.soloNotes,
+        independentVerdicts: fullReport.executionAccounting.independentVerdicts,
+      },
+    } : {}),
+    ...(cov ? {
+      coverage: {
+        totalFiles: cov.totalFiles ?? 0,
+        fullReadFiles: cov.fullReadFiles ?? 0,
+        byteCoveragePct: cov.byteCoveragePct ?? 0,
+        fileCoveragePct: cov.fileCoveragePct ?? 0,
+        isProvisional: Boolean(cov.isProvisional),
+      },
+    } : {}),
+    ...(outputs ? { outputs } : {}),
+    ...(funnel ? { funnel } : {}),
+    buckets,
+    agents,
+    findings,
+    truncated: false,
+    omittedRows: 0,
+  };
+}
+
+function toToonClaimsSummary(res) {
+  return {
+    schemaVersion: res.schemaVersion || 1,
+    ok: res.ok !== false,
+    ...(res.filePath ? { filePath: res.filePath } : {}),
+    flashmob: res.flashmob || null,
+    totalClaims: res.totalClaims ?? 0,
+    counts: res.counts || {},
+    unconfirmedHighCritical: res.unconfirmedHighCritical || [],
+    openDisputes: res.openDisputes || [],
+    secondAuditorRouting: (res.secondAuditorRouting || []).map((r) => ({
+      id: r.id,
+      severity: r.severity,
+      author: r.author,
+      excludeAuthor: r.excludeAuthor,
+      location: r.location || '',
+      title: r.title || '',
+    })),
+    claims: (res.claims || []).map((c) => ({
+      id: c.id,
+      author: c.author,
+      severity: c.severity,
+      status: c.status,
+      location: c.location || '',
+      title: c.title || '',
+      confirmedBy: Array.isArray(c.confirmedBy) ? c.confirmedBy.join('+') : '',
+      disputedBy: Array.isArray(c.disputedBy) ? c.disputedBy.join('+') : '',
+    })),
+    truncated: false,
+    omittedRows: 0,
+  };
+}
+
+function toToonModelsRecommend(out) {
+  const fmtPatch = (p) =>
+    p && typeof p === 'object'
+      ? Object.entries(p).map(([k, v]) => `${k}=${v}`).join(' ')
+      : '';
+  return {
+    ok: out.ok !== false,
+    totalRuns: out.totalRuns ?? 0,
+    recommendationsTotal: out.recommendationsTotal ?? 0,
+    recommendations: (out.recommendations || []).map((r) => ({
+      modelId: r.modelId || '',
+      taskType: r.taskType || '',
+      winner: r.winner || '',
+      loser: r.loser || '',
+      recalibrate: Boolean(r.recalibrateRecommended),
+      patch: fmtPatch(r.suggestedPatch),
+      evidence: r.evidence || '',
+    })),
+    applied: (out.applied || []).map((a) => ({
+      modelId: a.modelId || '',
+      patch: fmtPatch(a.patch),
+    })),
+    truncated: false,
+    omittedRows: 0,
+  };
+}
+
 function formatResourceLimitsHuman(res) {
   const hw = res.hardware || {};
   const ag = res.agents || {};
@@ -1393,7 +1751,7 @@ function formatUsage() {
     'Usage: crew-flashmob <command> [options]',
     '',
     'Commands:',
-    '  plan [--json] [--host <id>] [--semantic-check] [--graph <p>] [--cwd <d>] [--out <p>]',
+    '  plan [--json|--format json|toon] [--host <id>] [--semantic-check] [--graph <p>] [--cwd <d>] [--out <p>]',
     '       [--timeout-ms <ms>] [--max-files <n>] [--max-total-bytes <n>] [--max-file-bytes <n>] [--max-depth <n>]',
     '                               Validate a JSON FlashmobRequest on stdin (optional semantic check)',
     '  mob plan [options]           Alias for `plan`',
@@ -1409,13 +1767,15 @@ function formatUsage() {
     '  board audit --file <p> [--plan <p>] [--max-rounds <n>] [--cwd <d>] [--json]',
     '                               Verify all 3 CrewFlashMob landing gates on a board (<= 8 KiB)',
     '  board feed --file <p> --for <h> [--plan <p>] [--since <n>] [--urgent-only] [--advance-cursor]',
-    '             [--max-bytes <n>] [--graph <p>] [--cwd <d>] [--json]',
+    '             [--max-bytes <n>] [--graph <p>] [--cwd <d>] [--json] [--format json|toon]',
     '                               Graph-scored personalized For-You board feed & cursor store (<= 4 KiB; 0B when urgent-only empty)',
+    '  claims <init|claim|confirm|dispute|list|summary> --file <claims.md> [--cwd <d>] [--json] [--format json|toon]',
+    '                               Mediated claim/finding ledger & second-auditor confirmation engine (<= 8 KiB)',
     '  wave ingest-output --file <p> --plan <p> --from <h> [--to <h>] [--body <text>] [--cwd <d>] [--json]',
     '                               Lock-safe SHA-256 deduplicated worker/verifier output append (<= 1 KiB)',
     '  wave next --file <p> --plan <p> [--max-rounds <n>] [--cwd <d>] [--json]',
     '                               Deterministic sub-5ms wave state machine & next coordinator action (<= 2 KiB)',
-    '  pack [--files <p1,p2>] [--plan <p> --slice <h>] [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
+    '  pack [--files <p1,p2>] [--plan <p> --slice <h>] [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json] [--format json|toon]',
     '                               Pre-baked 1-hop graph callers/callees, exported signatures, optional structural matches/sinks, and matching tests (<= 8 KiB stdout, <= 16 KiB --out)',
     '  context-pack [options]       Alias for `pack`',
     '  gate [--handle <h>] [--plan <p>] [--base <ref>] [--max-added-lines <n>] [--max-files <n>] [--test-cmd <cmd>] [--graph-pattern <expr>] [--graph-sinks] [--require-graph] [--jobs <n>] [--cwd <d>] [--json]',
@@ -1424,7 +1784,7 @@ function formatUsage() {
     '                               Deterministic <10ms $0 topology router: graph blast radius + trust boundaries + SQLite model_runs + Micro-Spark & Forge gating (<= 8 KiB)',
     '  topic-check [--prompt <text>|--prompt-file <p>] [--parse <file|->] [--scaffold] [--slug <slug>] [--force] [--cwd <d>] [--json]',
     '                               Tier-1 succinct domain topic-check prompt builder, O(N) response parser, and editable .md specialist scaffolder (<= 8 KiB)',
-    '  agent <list|show|keep|tweak|evolve|export|import|delete> [options]',
+    '  agent <list|show|keep|tweak|evolve|export|import|delete> [options] [--format json|toon]',
     '                               Manage editable single-file .md domain experts across session, project (.crew/agents/), and global ($CREW_CONFIG_DIR/agents/) tiers (<= 8 KiB)',
     '  prompt-compile --persona <id> [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--board-ceremony <off|minimal|full>] [--ztcp-mode <m>] [--guidance <text>] [--out <p>] [--cwd <d>] [--json]',
     '                               $0 deterministic persona prompt compiler across 4 weights x 4 framing styles x 3 board ceremonies (<= 8 KiB JSON)',
@@ -1438,7 +1798,7 @@ function formatUsage() {
     '                               Hardware-budgeted crew-graph coordinator: parallel build, structural match, composable -0 paths, and JSONL batch (<= 8 KiB)',
     '  telemetry record [--db <p>] [--cwd <d>] [--json]',
     '                               Record wave event or array (<= 256 KiB JSON on stdin) into SQLite',
-    '  telemetry summary [--db <p>] [--flashmob <slug>] [--persona <id>] [--limit <n>] [--cwd <d>] [--json]',
+    '  telemetry summary [--db <p>] [--flashmob <slug>] [--persona <id>] [--limit <n>] [--cwd <d>] [--json] [--format json|toon]',
     '                               Summarize wave latency, retries, rejections, and token burn (<= 8 KiB)',
     '  telemetry recommend [--db <p>] [--persona <id>] [--flashmob <slug>] [--cwd <d>] [--json]',
     '                               Recommend slice sizing and cross-family reviewer pairing (<= 8 KiB)',
@@ -1458,13 +1818,13 @@ function formatUsage() {
     '                               Record a model run from CLI flags or stdin JSON into SQLite',
     '  models export --out <p> [--format json|ndjson] [--model <m>] [--task-type <t>] [--work-domain <d>] [--topology <t>] [--persona <p>] [--outcome <o>] [--group-by-version] [--cwd <d>] [--json]',
     '                               Atomically export full untruncated model efficacy dataset to --out',
-    '  models recommend [--model <m>] [--task-type <t>] [--apply] [--json]',
+    '  models recommend [--model <m>] [--task-type <t>] [--apply] [--json] [--format json|toon]',
     '                               Derive evidence-backed harness tuning recommendations from passing A/B runs',
     '  models profile <show|set|reset|list> [--model <m>] [--harness <h>] [--prompt-weight <w>] [--prompt-style <s>] [--json]',
     '                               Inspect or customize per-model harness tuning overrides',
     '  models import-calibration <file> [--force] [--no-seed-runs] [--cwd <d>] [--json]',
     '                               Validate & import crew-bench calibrate-model profile artifact (fail-closed vetoes + Day-0 benchmark seeding, <= 8 KiB)',
-    '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--architecture flat|funnel|auto] [--max-shard-kb <n>] [--max-subsystem-kb <n>] [--max-turns <n>] [--write-artifacts] [--no-cache] [--no-shard] [--cwd <d>] [--json]',
+    '  audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--architecture flat|funnel|auto] [--max-shard-kb <n>] [--max-subsystem-kb <n>] [--max-turns <n>] [--write-artifacts] [--no-cache] [--no-shard] [--cwd <d>] [--json] [--format json|toon]',
     '                               Generate multi-wave read-only full-Crew audit plan (<= 8 slices/wave; auto/funnel uses 3-Stage Graph-Guided Funnel)',
     '  audit-resume [--name <slug>] [--plan <p>] [--boards <p1,p2,...>] [--max-turns <n>] [--full-json] [--cwd <d>] [--json]',
     '                               Resume a paused/timed-out audit from on-disk checkpoint & boards without redoing completed agents or covered files',
@@ -1474,18 +1834,18 @@ function formatUsage() {
     '                               Auto-tune per-harness agent concurrency and Cargo/Node/Go/C++/Python/JVM build parallelism from host hardware (<= 8 KiB JSON)',
     '  style <train|set|show|lint|reset> [options]',
     '                               $0 stylometric user writing/thinking style trainer, per-agent/all-agent profile manager, and $0 drift linter',
-    '  funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json]',
-    '                               Stage 0 deterministic full-repo sweep: cohesive subsystems, treeHash cache diff, and Source->Sink chains (<= 8 KiB JSON)',
-    '  funnel plan [--stage 1|2|3|all] [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--max-turns <n>] [--spark auto|on|off] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
+    '  funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json] [--format json|toon]',
+    '                               Stage 0 deterministic full-repo sweep: cohesive subsystems, treeHash cache diff, and Source->Sink chains (<= 8 KiB)',
+    '  funnel plan [--stage 1|2|3|all] [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--max-turns <n>] [--spark auto|on|off] [--write-artifacts] [--no-cache] [--cwd <d>] [--json] [--format json|toon]',
     '                               Generate Stage 1 (Subsystem Readers), Stage 2 (Pull-Based Specialists), or Stage 3 (Adversarial Verifier) waves',
-    '  funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--personas <list>] [--max-turns <n>] [--spark auto|on|off] [--write-artifacts] [--cwd <d>] [--json]',
-    '                               Incremental PR review funnel: treeHash cache hits + mutated Stage 1 + 1-hop Stage 2 blast radius (<= 8 KiB JSON)',
+    '  funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--personas <list>] [--max-turns <n>] [--spark auto|on|off] [--write-artifacts] [--cwd <d>] [--json] [--format json|toon]',
+    '                               Incremental PR review funnel: treeHash cache hits + mutated Stage 1 + 1-hop Stage 2 blast radius (<= 8 KiB)',
     '  funnel ingest --boards <p1,p2,...> [--name <slug>] [--target <paths>] [--graph <p>] [--cwd <d>] [--json]',
     '                               Ingest Stage 1 DOSSIER/EDGE_ASSUMPTION/ANOMALY/COVERAGE lines into treeHash-keyed dossier cache',
-    '  funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--out <md>] [--html <html>] [--remediation-out <md>] [--no-remediation] [--cwd <d>] [--json]',
-    '                               Aggregate Funnel Stage 0-3 boards + cached dossier coverage + Stage 3 FP filtering + companion agent remediation playbook (<= 8 KiB JSON)',
-    '  report --boards <p1,p2,...> [--plan <p>] [--checkpoint <p>] [--route <p>] [--require-verification] [--baseline <p1,p2,...>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--remediation-out <md>] [--no-remediation] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json]',
-    '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML visuals + companion agent remediation playbook + VVU ledger (<= 8 KiB JSON)',
+    '  funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--out <md>] [--html <html>] [--remediation-out <md>] [--no-remediation] [--cwd <d>] [--json] [--format json|toon]',
+    '                               Aggregate Funnel Stage 0-3 boards + cached dossier coverage + Stage 3 FP filtering + companion agent remediation playbook (<= 8 KiB)',
+    '  report --boards <p1,p2,...> [--plan <p>] [--checkpoint <p>] [--route <p>] [--require-verification] [--baseline <p1,p2,...>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--remediation-out <md>] [--no-remediation] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json] [--format json|toon]',
+    '                               Aggregate wave boards into 4-bucket executive report + 7 SVG/HTML visuals + companion agent remediation playbook + VVU ledger (<= 8 KiB)',
     '  remediate (--boards <p1,p2> | --report <json> | --sarif <sarif> | --stdin) [--out <md>] [--title <t>] [--target <t>] [--graph <p>] [--cwd <d>] [--json]',
     '                               $0 deterministic formatter: turn boards, JSON, SARIF 2.1.0, or piped FINDING lines into a single-file Agent Remediation Playbook (.md)',
     '  debrief [--run <slug>] [--board <p>] [--plan <p>] [--report <p>] [--depth foundations|practitioner|principal] [--format markdown|html|json] [--theme dark|light] [--out <p>] [--no-archive] [--cwd <d>] [--json]',
@@ -1666,10 +2026,19 @@ function runCli(argv, io = {}) {
   };
 
   if (cmd === 'plan') {
+    const planHelpText = [
+      'Usage:',
+      '  crew-flashmob plan [--host <id>] [--model <id>] [--prompt-weight <w>] [--prompt-style <s>] [--board-ceremony <c>] [--topology <t>] [--ztcp-mode <m>] [--spark auto|on|off] [--forge confirm|auto|off] [--write-artifacts] [--semantic-check] [--graph <p>] [--cwd <d>] [--out <p>] [--json] [--format json|toon]',
+      '  crew-flashmob mob plan [options]   (alias for `plan`)',
+    ].join('\n');
+    if (args.includes('-h') || args.includes('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${planHelpText}\n` };
+    }
     const flags = parseCommandFlags(args, {
       commandName: 'plan',
       booleans: [
         '--json',
+        '--toon',
         '--semantic-check',
         '--write-artifacts',
         '--write-templates',
@@ -1683,6 +2052,7 @@ function runCli(argv, io = {}) {
         '--gated',
       ],
       values: [
+        '--format',
         '--host',
         '--model',
         '--prompt-weight',
@@ -1718,7 +2088,8 @@ function runCli(argv, io = {}) {
         '--active-concurrency',
       ],
     });
-    const asJson = flags.has('--json');
+    const outputMode = resolveCliOutputMode(flags);
+    const asJson = outputMode === 'json';
     const writeArtifacts = flags.has('--write-artifacts');
     const writeTemplates = flags.has('--write-templates');
     const noLessons = flags.has('--no-lessons');
@@ -2143,6 +2514,13 @@ function runCli(argv, io = {}) {
         planJsonStdout = fullJson;
       }
     }
+    if (outputMode === 'toon') {
+      return {
+        ok: true,
+        stdout: emitBoundedToon(toToonFlashmobPlan(outputPlan)),
+        data: outputPlan,
+      };
+    }
     return {
       ok: true,
       stdout: asJson
@@ -2279,7 +2657,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       '  crew-flashmob board validate --file <board.md> [--json]',
       '  crew-flashmob board post --file <board.md> --flashmob <slug> --number <n> --from <handle> --to <handle> [--body <text>] [--json]',
       '  crew-flashmob board audit --file <board.md> [--plan <plan.json>] [--max-rounds <n>] [--harness <id>] [--model <id>] [--cwd <d>] [--no-record] [--json]',
-      '  crew-flashmob board feed --file <board.md> --for <handle> [--plan <plan.json>] [--since <n>] [--urgent-only] [--advance-cursor] [--max-bytes <n>] [--graph <p>] [--cwd <d>] [--json]',
+      '  crew-flashmob board feed --file <board.md> --for <handle> [--plan <plan.json>] [--since <n>] [--urgent-only] [--advance-cursor] [--max-bytes <n>] [--graph <p>] [--cwd <d>] [--json] [--format json|toon]',
     ].join('\n');
     if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
       return { ok: true, exitCode: 0, stdout: `${boardHelpText}\n` };
@@ -2664,11 +3042,12 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     if (sub === 'feed') {
       const flags = parseCommandFlags(args, {
         commandName: 'board feed',
-        booleans: ['--json', '--urgent-only', '--advance-cursor'],
-        values: ['--file', '--for', '--plan', '--since', '--max-bytes', '--graph', '--active-agents', '--cwd'],
+        booleans: ['--json', '--toon', '--urgent-only', '--advance-cursor'],
+        values: ['--format', '--file', '--for', '--plan', '--since', '--max-bytes', '--graph', '--active-agents', '--cwd'],
         numericValues: ['--since', '--max-bytes', '--active-agents'],
       });
-      const asJson = flags.has('--json');
+      const outputMode = resolveCliOutputMode(flags);
+      const asJson = outputMode === 'json';
       const urgentOnly = flags.has('--urgent-only');
       const advanceCursor = flags.has('--advance-cursor');
       const fileFlag = flags.get('--file');
@@ -2713,6 +3092,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         DEFAULT_FEED_MAX_BYTES,
         MAX_FEED_CLI_OUTPUT_BYTES,
         buildAgentFeed,
+        formatBoardFeedToon,
         formatBoardFeedHuman,
       } = loadBoardFeed();
 
@@ -2748,9 +3128,13 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         }
       }
 
-      const effectiveMaxBytes = asJson
-        ? Math.min(requestedMaxBytes, MAX_FEED_CLI_OUTPUT_BYTES - 1)
-        : requestedMaxBytes;
+      const toonBodyMaxBytes = Math.min(requestedMaxBytes - 1, MAX_FEED_CLI_OUTPUT_BYTES - 1);
+      const effectiveMaxBytes =
+        outputMode === 'toon'
+          ? toonBodyMaxBytes
+          : asJson
+            ? Math.min(requestedMaxBytes, MAX_FEED_CLI_OUTPUT_BYTES - 1)
+            : requestedMaxBytes;
 
       const feed = buildAgentFeed({
         boardPath: fileFlag,
@@ -2763,11 +3147,15 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         graphPath: flags.get('--graph'),
         activeAgentCount,
         cwd: hasExplicitCwd ? rawCwd : undefined,
+        ...(outputMode === 'toon' ? { format: 'toon' } : {}),
       });
 
-      const stdout = asJson
-        ? `${JSON.stringify(feed)}\n`
-        : formatBoardFeedHuman(feed);
+      const stdout =
+        outputMode === 'toon'
+          ? `${formatBoardFeedToon(feed, toonBodyMaxBytes)}\n`
+          : asJson
+            ? `${JSON.stringify(feed)}\n`
+            : formatBoardFeedHuman(feed);
 
       return {
         ok: true,
@@ -3188,7 +3576,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       '  crew-flashmob claims claim --file <claims.md> --id <id> --author <h> --severity <critical|high|medium|low> --location <loc> --evidence <text> [--title <text>] [--flashmob <slug>] [--cwd <d>] [--json]',
       '  crew-flashmob claims confirm --file <claims.md> --id <id> --by <h> [--evidence <text>] [--cwd <d>] [--json]',
       '  crew-flashmob claims dispute --file <claims.md> --id <id> --by <h> [--reason <text>] [--cwd <d>] [--json]',
-      '  crew-flashmob claims summary --file <claims.md> [--cwd <d>] [--json]',
+      '  crew-flashmob claims list --file <claims.md> [--cwd <d>] [--json] [--format json|toon]',
+      '  crew-flashmob claims summary --file <claims.md> [--cwd <d>] [--json] [--format json|toon]',
     ].join('\n');
     if (args.length === 0 || (args.length === 1 && (args[0] === '-h' || args[0] === '--help' || args[0] === 'help'))) {
       return { ok: true, exitCode: 0, stdout: `${claimsHelpText}\n` };
@@ -3355,13 +3744,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       );
     }
 
-    if (sub === 'summary') {
+    if (sub === 'summary' || sub === 'list') {
       const flags = parseCommandFlags(args, {
-        commandName: 'claims summary',
-        booleans: ['--json'],
-        values: ['--file', '--cwd'],
+        commandName: `claims ${sub}`,
+        booleans: ['--json', '--toon'],
+        values: ['--format', '--file', '--cwd'],
       });
-      const asJson = flags.has('--json');
+      const outputMode = resolveCliOutputMode(flags);
+      const asJson = outputMode === 'json';
       const fileFlag = flags.get('--file');
       if (!fileFlag) throw new Error('Missing required --file <claims.md>');
       const explicitCwdFlag = flags.get('--cwd');
@@ -3372,14 +3762,28 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         filePath: fileTarget,
         cwd: enforceContainment ? resolvedCwd : undefined,
       });
-      return formatClaimsReply(
-        res,
-        asJson,
-        `Claims (${res.flashmob}): total=${res.totalClaims}, confirmed=${res.counts.confirmed}, disputed=${res.counts.disputed}, unconfirmedHighCritical=${res.unconfirmedHighCritical.length}`
-      );
+      if (outputMode === 'toon') {
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: emitBoundedToon(toToonClaimsSummary(res), MAX_CLAIMS_CLI_OUTPUT_BYTES - 1),
+          data: res,
+        };
+      }
+      const summaryLine = `Claims (${res.flashmob}): total=${res.totalClaims}, confirmed=${res.counts.confirmed}, disputed=${res.counts.disputed}, unconfirmedHighCritical=${res.unconfirmedHighCritical.length}`;
+      const humanOut =
+        sub === 'list' && Array.isArray(res.claims) && res.claims.length > 0
+          ? [
+              summaryLine,
+              ...res.claims.map(
+                (c) => `  - [${c.severity}] ${c.id} (@${c.author}, ${c.status}) ${c.location}: ${c.title}`
+              ),
+            ].join('\n')
+          : summaryLine;
+      return formatClaimsReply(res, asJson, humanOut);
     }
 
-    throw new Error(`Unknown claims subcommand: ${sub || '(missing)'} (expected init, claim, confirm, dispute, or summary)`);
+    throw new Error(`Unknown claims subcommand: ${sub || '(missing)'} (expected init, claim, confirm, dispute, list, or summary)`);
   }
 
   if (cmd === 'export') {
@@ -3446,8 +3850,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'pack' || cmd === 'context-pack') {
     const packHelpText = [
       'Usage:',
-      '  crew-flashmob pack --files <p1,p2,...> [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
-      '  crew-flashmob pack --plan <plan.json> --slice <handle> [--files <p1,p2>] [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json]',
+      '  crew-flashmob pack --files <p1,p2,...> [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json] [--format json|toon]',
+      '  crew-flashmob pack --plan <plan.json> --slice <handle> [--files <p1,p2>] [--graph <p>] [--pattern <expr>] [--include-sinks] [--jobs <n>] [--max-bytes <n>] [--out <p>] [--cwd <d>] [--json] [--format json|toon]',
       '  crew-flashmob context-pack [options]   (alias for `pack`)',
     ].join('\n');
     if (args.includes('-h') || args.includes('--help')) {
@@ -3456,12 +3860,13 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
 
     const flags = parseCommandFlags(args, {
       commandName: cmd,
-      booleans: ['--json', '--include-sinks'],
-      values: ['--files', '--plan', '--slice', '--handle', '--graph', '--pattern', '--jobs', '--max-bytes', '--out', '--cwd'],
+      booleans: ['--json', '--toon', '--include-sinks'],
+      values: ['--format', '--files', '--plan', '--slice', '--handle', '--graph', '--pattern', '--jobs', '--max-bytes', '--out', '--cwd'],
       allowFreeTextValues: ['--pattern'],
       numericValues: ['--max-bytes', '--jobs'],
     });
-    const asJson = flags.has('--json');
+    const outputMode = resolveCliOutputMode(flags);
+    const asJson = outputMode === 'json';
     const includeSinks = flags.has('--include-sinks');
     const matchPattern = flags.get('--pattern');
     const jobsFlag = parseOptionalPositiveIntFlag(flags, '--jobs');
@@ -3484,6 +3889,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       MAX_PACK_OUT_FILE_BYTES,
       MIN_PACK_MAX_BYTES,
       buildContextPack,
+      formatContextPackToon,
       formatContextPackHuman,
     } = loadContextPack();
 
@@ -3534,9 +3940,10 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const stdoutBudget = parsedMaxBytes !== undefined
       ? Math.min(parsedMaxBytes, DEFAULT_PACK_STDOUT_MAX_BYTES)
       : DEFAULT_PACK_STDOUT_MAX_BYTES;
-    const effectiveStdoutMaxBytes = asJson
-      ? Math.max(MIN_PACK_MAX_BYTES, stdoutBudget - 1)
-      : stdoutBudget;
+    const effectiveStdoutMaxBytes =
+      outputMode !== 'human'
+        ? Math.max(MIN_PACK_MAX_BYTES - 1, stdoutBudget - 1)
+        : stdoutBudget;
 
     const pack = buildContextPack({
       cwd: resolvedCwd,
@@ -3548,11 +3955,25 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       includeSinks,
       jobs: jobsFlag,
       outPath: outFlag,
-      maxBytes: effectiveStdoutMaxBytes,
+      maxBytes: asJson ? Math.max(MIN_PACK_MAX_BYTES, stdoutBudget - 1) : stdoutBudget,
       outMaxBytes: hasOut ? (parsedMaxBytes !== undefined ? parsedMaxBytes : MAX_PACK_OUT_FILE_BYTES) : undefined,
       enforceCwdContainment: enforceContainment,
+      uncapped: outputMode === 'toon',
       env,
     });
+
+    if (outputMode === 'toon') {
+      const toonStdout = `${formatContextPackToon(pack, effectiveStdoutMaxBytes)}\n`;
+      if (Buffer.byteLength(toonStdout, 'utf8') > stdoutBudget) {
+        throw new Error(`pack TOON exceeds ${stdoutBudget} byte stdout limit`);
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: toonStdout,
+        data: pack,
+      };
+    }
 
     if (asJson) {
       const jsonStdout = `${JSON.stringify(pack)}\n`;
@@ -4164,16 +4585,19 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const telemetryHelpText = [
       'Usage:',
       '  crew-flashmob telemetry record [--db <p>] [--cwd <d>] [--json]',
-      '  crew-flashmob telemetry summary [--db <p>] [--flashmob <slug>] [--persona <id>] [--limit <n>] [--cwd <d>] [--json]',
+      '  crew-flashmob telemetry summary [--db <p>] [--flashmob <slug>] [--persona <id>] [--limit <n>] [--cwd <d>] [--json] [--format json|toon]',
       '  crew-flashmob telemetry recommend [--db <p>] [--persona <id>] [--flashmob <slug>] [--cwd <d>] [--json]',
       '  crew-flashmob telemetry export --out <p> [--db <p>] [--flashmob <slug>] [--persona <id>] [--format json|ndjson] [--cwd <d>] [--json]',
       '  crew-flashmob telemetry backfill [--dir <d>] [--boards <p1,p2>] [--db <p>] [--harness <id>] [--model <id>] [--no-wins] [--no-lessons] [--cwd <d>] [--json]',
       '  crew-flashmob telemetry share <status|preview|on|off|send> [--enclave] [--period-days <n>] [--dry-run] [--endpoint <url>] [--json]',
     ].join('\n');
-    if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
+    if (args.length === 0 || (args.length === 1 && (args[0] === '-h' || args[0] === '--help'))) {
       return { ok: true, exitCode: 0, stdout: `${telemetryHelpText}\n` };
     }
     const sub = args.shift();
+    if (sub !== 'share' && (args.includes('-h') || args.includes('--help'))) {
+      return { ok: true, exitCode: 0, stdout: `${telemetryHelpText}\n` };
+    }
     if (sub === 'record') {
       const flags = parseCommandFlags(args, {
         commandName: 'telemetry record',
@@ -4216,11 +4640,12 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     if (sub === 'summary') {
       const flags = parseCommandFlags(args, {
         commandName: 'telemetry summary',
-        booleans: ['--json'],
-        values: ['--db', '--flashmob', '--persona', '--limit', '--cwd'],
+        booleans: ['--json', '--toon'],
+        values: ['--format', '--db', '--flashmob', '--persona', '--limit', '--cwd'],
         numericValues: ['--limit'],
       });
-      const asJson = flags.has('--json');
+      const outputMode = resolveCliOutputMode(flags);
+      const asJson = outputMode === 'json';
       const { hasExplicitCwd, rawCwd, resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd);
       const dbPath = resolveOptionalCwdPath(flags.get('--db'), hasExplicitCwd, rawCwd);
       const flashmob = flags.get('--flashmob');
@@ -4245,8 +4670,20 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         limit,
         cwd: resolvedCwd,
         env,
-        maxBytes: asJson ? MAX_TELEMETRY_OUTPUT_BYTES - 1 : MAX_TELEMETRY_OUTPUT_BYTES,
+        maxBytes:
+          outputMode === 'toon'
+            ? MAX_TELEMETRY_OUTPUT_BYTES * 4
+            : asJson
+              ? MAX_TELEMETRY_OUTPUT_BYTES - 1
+              : MAX_TELEMETRY_OUTPUT_BYTES,
       });
+      if (outputMode === 'toon') {
+        return {
+          ok: true,
+          stdout: emitBoundedToon(report, MAX_TELEMETRY_OUTPUT_BYTES - 1),
+          data: report,
+        };
+      }
       return {
         ok: true,
         stdout: asJson ? `${JSON.stringify(report)}\n` : `${formatTelemetrySummaryHuman(report)}\n`,
@@ -4748,10 +5185,18 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   }
 
   if (cmd === 'audit-plan') {
+    const auditPlanHelpText = [
+      'Usage:',
+      '  crew-flashmob audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--architecture flat|funnel|auto] [--max-shard-kb <n>] [--max-subsystem-kb <n>] [--max-turns <n>] [--spark auto|on|off] [--forge confirm|auto|off] [--graph <p>] [--write-artifacts] [--no-cache] [--no-shard] [--cwd <d>] [--json] [--format json|toon]',
+    ].join('\n');
+    if (args.includes('-h') || args.includes('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${auditPlanHelpText}\n` };
+    }
     const flags = parseCommandFlags(args, {
       commandName: 'audit-plan',
-      booleans: ['--json', '--no-shard', '--write-artifacts', '--no-cache'],
+      booleans: ['--json', '--toon', '--no-shard', '--write-artifacts', '--no-cache'],
       values: [
+        '--format',
         '--name',
         '--host',
         '--target',
@@ -4769,7 +5214,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       ],
       numericValues: ['--max-shard-kb', '--max-subsystem-kb', '--max-turns'],
     });
-    const asJson = flags.has('--json');
+    const outputMode = resolveCliOutputMode(flags);
+    const asJson = outputMode === 'json';
     const noShard = flags.has('--no-shard');
     const writeArtifacts = flags.has('--write-artifacts');
     const useCache = !flags.has('--no-cache');
@@ -4947,6 +5393,13 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         `  Next Stage 2 (after ingesting Stage 1 boards): crew-flashmob funnel ingest --name ${funnelPlan.name} --boards ${stage1.boardPaths.join(',') || '<stage1-boards>'} && crew-flashmob funnel plan --stage 2 --name ${funnelPlan.name}`,
         `  Aggregate & Visualize: crew-flashmob report --boards ${stage1.boardPaths.join(',') || '<boards>'} ${funnelReportFlags} --out audit-report.md --html audit-report.html --assets-dir audit-charts`,
       ].join('\n');
+      if (outputMode === 'toon') {
+        return {
+          ok: true,
+          stdout: emitBoundedToon(toToonFunnelAuditPlanEnvelope(funnelPlan, stage1), MAX_FUNNEL_OUTPUT_BYTES - 1),
+          data: funnelPlan,
+        };
+      }
       return {
         ok: true,
         stdout: asJson ? `${JSON.stringify(funnelPlan)}\n` : `${human}\n`,
@@ -4995,6 +5448,13 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       auditPlan.checkpointPath = persisted.checkpointPath;
     }
 
+    if (outputMode === 'toon') {
+      return {
+        ok: true,
+        stdout: emitBoundedToon(toToonFlatAuditPlan(auditPlan)),
+        data: auditPlan,
+      };
+    }
     return {
       ok: true,
       stdout: asJson ? `${JSON.stringify(auditPlan, null, 2)}\n` : `${formatAuditPlanHuman(auditPlan)}\n`,
@@ -5584,11 +6044,11 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'funnel') {
     const funnelHelpText = [
       'Usage:',
-      '  crew-flashmob funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json]',
-      '  crew-flashmob funnel plan [--stage 1|2|3] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--max-turns <n>] [--feed-mode <m>] [--spark auto|on|off] [--write-artifacts] [--no-cache] [--cwd <d>] [--json]',
-      '  crew-flashmob funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--max-subsystem-kb <n>] [--max-turns <n>] [--feed-mode <m>] [--spark auto|on|off] [--write-artifacts] [--no-cache] [--include-worktree] [--cwd <d>] [--json]',
+      '  crew-flashmob funnel index [--name <slug>] [--target <paths>] [--graph <p>] [--max-subsystem-kb <n>] [--max-files <n>] [--out <p>] [--cwd <d>] [--json] [--format json|toon]',
+      '  crew-flashmob funnel plan [--stage 1|2|3] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--stage2-boards <p1,p2>] [--max-subsystem-kb <n>] [--max-turns <n>] [--feed-mode <m>] [--spark auto|on|off] [--write-artifacts] [--no-cache] [--cwd <d>] [--json] [--format json|toon]',
+      '  crew-flashmob funnel pr-plan [--base <ref>] [--name <slug>] [--host <id>] [--target <paths>] [--graph <p>] [--buckets <list>] [--personas <list>] [--max-subsystem-kb <n>] [--max-turns <n>] [--feed-mode <m>] [--spark auto|on|off] [--write-artifacts] [--no-cache] [--include-worktree] [--cwd <d>] [--json] [--format json|toon]',
       '  crew-flashmob funnel ingest --boards <p1,p2,...> [--name <slug>] [--target <paths>] [--graph <p>] [--cwd <d>] [--json]',
-      '  crew-flashmob funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--out <md>] [--html <html>] [--cwd <d>] [--json]',
+      '  crew-flashmob funnel report [--stage1-boards <p1,p2>] --stage2-boards <p1,p2> [--stage3-boards <p1,p2>] [--name <slug>] [--baseline <p1,p2>] [--title <t>] [--target <t>] [--out <md>] [--html <html>] [--cwd <d>] [--json] [--format json|toon]',
     ].join('\n');
     if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
       return { ok: true, exitCode: 0, stdout: `${funnelHelpText}\n` };
@@ -5598,7 +6058,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     if (!['index', 'plan', 'pr-plan', 'ingest', 'report'].includes(sub)) {
       throw new Error(`Unknown funnel subcommand: ${sub} (expected: index, plan, pr-plan, ingest, report)`);
     }
-    if (subArgs.length === 1 && (subArgs[0] === '-h' || subArgs[0] === '--help')) {
+    if (subArgs.includes('-h') || subArgs.includes('--help')) {
       return { ok: true, exitCode: 0, stdout: `${funnelHelpText}\n` };
     }
     const splitCsv = (val) =>
@@ -5609,11 +6069,12 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     if (sub === 'index') {
       const flags = parseCommandFlags(subArgs, {
         commandName: 'funnel index',
-        booleans: ['--json', '--no-cache'],
-        values: ['--name', '--target', '--graph', '--max-subsystem-kb', '--max-files', '--out', '--cwd'],
+        booleans: ['--json', '--toon', '--no-cache'],
+        values: ['--format', '--name', '--target', '--graph', '--max-subsystem-kb', '--max-files', '--out', '--cwd'],
         numericValues: ['--max-subsystem-kb', '--max-files'],
       });
-      const asJson = flags.has('--json');
+      const outputMode = resolveCliOutputMode(flags);
+      const asJson = outputMode === 'json';
       const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
       const {
         MAX_FUNNEL_OUTPUT_BYTES,
@@ -5621,6 +6082,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         loadDossierCache,
         diffDossierCache,
         capStage0Output,
+        capStage0Toon,
       } = loadFunnelAudit();
       const auditName = flags.get('--name') || 'full-audit';
       const maxSubsystemKb = flags.get('--max-subsystem-kb') ? Number(flags.get('--max-subsystem-kb')) : undefined;
@@ -5656,6 +6118,13 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           cacheHitRatePct: cacheDiff.cacheHitRatePct,
         },
       };
+      if (outputMode === 'toon') {
+        return {
+          ok: true,
+          stdout: `${capStage0Toon(stage0, MAX_FUNNEL_OUTPUT_BYTES - 1, cacheDiff)}\n`,
+          data: payload,
+        };
+      }
       return {
         ok: true,
         stdout: asJson ? `${JSON.stringify(payload)}\n` : `${formatFunnelIndexHuman(stage0, cacheDiff)}\n`,
@@ -5666,8 +6135,9 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     if (sub === 'plan') {
       const flags = parseCommandFlags(subArgs, {
         commandName: 'funnel plan',
-        booleans: ['--json', '--full-json', '--write-artifacts', '--no-write-artifacts', '--no-cache'],
+        booleans: ['--json', '--toon', '--full-json', '--write-artifacts', '--no-write-artifacts', '--no-cache'],
         values: [
+          '--format',
           '--stage',
           '--name',
           '--host',
@@ -5685,7 +6155,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         numericValues: ['--max-subsystem-kb', '--max-turns'],
       });
       const fullJson = flags.has('--full-json');
-      const asJson = flags.has('--json') || fullJson;
+      const outputMode = resolveCliOutputMode(flags, { hasFullJson: fullJson });
+      const asJson = outputMode === 'json';
       const stageRaw = (flags.get('--stage') || '1').trim().toLowerCase();
       if (!['1', '2', '3'].includes(stageRaw)) {
         throw new Error(`Invalid --stage "${stageRaw}": expected 1, 2, or 3`);
@@ -5705,10 +6176,18 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         MAX_FUNNEL_OUTPUT_BYTES,
         planFunnelAudit,
         capFunnelPlanOutput,
+        capFunnelPlanToon,
       } = loadFunnelAudit();
       const auditName = flags.get('--name') || 'full-audit';
       const maxSubsystemKb = flags.get('--max-subsystem-kb') ? Number(flags.get('--max-subsystem-kb')) : undefined;
       const formatPlanOut = (rawPlan) => {
+        if (outputMode === 'toon') {
+          return {
+            ok: true,
+            stdout: `${capFunnelPlanToon(rawPlan, MAX_FUNNEL_OUTPUT_BYTES - 1)}\n`,
+            data: rawPlan,
+          };
+        }
         if (!asJson) {
           return { ok: true, stdout: `${formatFunnelPlanHuman(rawPlan)}\n`, data: rawPlan };
         }
@@ -5762,6 +6241,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         commandName: 'funnel pr-plan',
         booleans: [
           '--json',
+          '--toon',
           '--full-json',
           '--write-artifacts',
           '--no-write-artifacts',
@@ -5769,6 +6249,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           '--include-worktree',
         ],
         values: [
+          '--format',
           '--base',
           '--name',
           '--host',
@@ -5786,7 +6267,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         numericValues: ['--max-subsystem-kb', '--max-files', '--max-turns'],
       });
       const fullJson = flags.has('--full-json');
-      const asJson = flags.has('--json') || fullJson;
+      const outputMode = resolveCliOutputMode(flags, { hasFullJson: fullJson });
+      const asJson = outputMode === 'json';
       const prSparkMode = parseOptionalSparkFlag(flags.get('--spark'));
       let prMaxTurns;
       const prMaxTurnsRaw = flags.get('--max-turns');
@@ -5809,6 +6291,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         MAX_FUNNEL_OUTPUT_BYTES,
         planPrFunnelAudit,
         capPrPlanOutput,
+        capPrPlanToon,
       } = loadFunnelAudit();
 
       const prPlan = planPrFunnelAudit(resolvedCwd, {
@@ -5830,6 +6313,13 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         env,
       });
 
+      if (outputMode === 'toon') {
+        return {
+          ok: true,
+          stdout: `${capPrPlanToon(prPlan, MAX_FUNNEL_OUTPUT_BYTES - 1)}\n`,
+          data: prPlan,
+        };
+      }
       if (!asJson) {
         return { ok: true, stdout: `${formatFunnelPlanHuman(prPlan)}\n`, data: prPlan };
       }
@@ -5880,8 +6370,9 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     // sub === 'report'
     const flags = parseCommandFlags(subArgs, {
       commandName: 'funnel report',
-      booleans: ['--json', '--no-cache', '--no-remediation'],
+      booleans: ['--json', '--toon', '--no-cache', '--no-remediation'],
       values: [
+        '--format',
         '--name',
         '--stage1-boards',
         '--stage2-boards',
@@ -5900,7 +6391,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       ],
       allowFreeTextValues: ['--title', '--target', '--summary'],
     });
-    const asJson = flags.has('--json');
+    const outputMode = resolveCliOutputMode(flags);
+    const asJson = outputMode === 'json';
     const stage1Boards = splitCsv(flags.get('--stage1-boards')) || [];
     const stage2Boards = splitCsv(flags.get('--stage2-boards')) || [];
     const stage3Boards = splitCsv(flags.get('--stage3-boards')) || [];
@@ -6051,6 +6543,16 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       `  Funnel Telemetry: subsystems=${fMeta.stage0.subsystemCount}, chains=${fMeta.stage0.sourceToSinkChainCount} (${fMeta.stage0.crossSubsystemChainCount} cross-subsys), cacheHits=${fMeta.dossierCache.cacheHitCount}/${fMeta.dossierCache.totalSubsystems} (${fMeta.dossierCache.cacheHitRatePct}%), verified=${fMeta.verification.confirmedCount} confirmed / ${fMeta.verification.falsePositiveCount} FP quarantined`,
     ].join('\n');
 
+    if (outputMode === 'toon') {
+      return {
+        ok: true,
+        stdout: emitBoundedToon(
+          toToonAggregateReport(fullReport, hasFunnelOutputs ? outputs : null),
+          MAX_REPORT_OUTPUT_BYTES - 1
+        ),
+        data: finalPayload,
+      };
+    }
     return {
       ok: true,
       stdout: asJson ? `${JSON.stringify(finalPayload)}\n` : `${humanSummary}\n`,
@@ -6059,13 +6561,21 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   }
 
   if (cmd === 'report') {
+    const reportHelpText = [
+      'Usage:',
+      '  crew-flashmob report --boards <p1,p2,...> [--claims <p>] [--plan <p>] [--checkpoint <p>] [--route <p>] [--require-verification] [--baseline <p1,p2,...>] [--title <t>] [--target <t>] [--summary <text>] [--summary-file <p>] [--graph <p>] [--build-graph] [--out <md>] [--html <html>] [--remediation-out <md>] [--no-remediation] [--wins-out <p>] [--assets-dir <d>] [--theme light|dark] [--cwd <d>] [--json] [--format json|toon]',
+    ].join('\n');
+    if (args.includes('-h') || args.includes('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${reportHelpText}\n` };
+    }
     const flags = parseCommandFlags(args, {
       commandName: 'report',
-      booleans: ['--json', '--build-graph', '--no-remediation', '--require-verification'],
-      values: ['--boards', '--claims', '--baseline', '--plan', '--checkpoint', '--route', '--title', '--target', '--summary', '--summary-file', '--graph', '--out', '--html', '--remediation-out', '--wins-out', '--assets-dir', '--theme', '--cwd'],
+      booleans: ['--json', '--toon', '--build-graph', '--no-remediation', '--require-verification'],
+      values: ['--format', '--boards', '--claims', '--baseline', '--plan', '--checkpoint', '--route', '--title', '--target', '--summary', '--summary-file', '--graph', '--out', '--html', '--remediation-out', '--wins-out', '--assets-dir', '--theme', '--cwd'],
       allowFreeTextValues: ['--title', '--target', '--summary'],
     });
-    const asJson = flags.has('--json');
+    const outputMode = resolveCliOutputMode(flags);
+    const asJson = outputMode === 'json';
     const buildGraph = flags.has('--build-graph');
     const boardsRaw = flags.get('--boards');
     if (!boardsRaw || !boardsRaw.trim()) {
@@ -6317,6 +6827,16 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         ? capped
         : payload;
 
+    if (outputMode === 'toon') {
+      return {
+        ok: true,
+        stdout: emitBoundedToon(
+          toToonAggregateReport(fullReport, hasWrittenOutputs ? outputs : null),
+          MAX_REPORT_OUTPUT_BYTES - 1
+        ),
+        data: finalPayload,
+      };
+    }
     return {
       ok: true,
       stdout: asJson
@@ -6975,7 +7495,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       '  crew-flashmob models stats [--model <m>] [--task-type <t>] [--work-domain <d>] [--topology <t>] [--persona <p>] [--outcome <o>] [--group-by-version] [--limit <n>] [--offset <n>] [--json]',
       '  crew-flashmob models record [--model <m>] [--harness <h>] [--task-type <t>] [--topology <t>] [--prompt-weight <w>] [--score <n>] [--spark-mode <off|auto|on>] [--spark-active <true|false>] [--spark-stage <stage>] [--spark-hypotheses <n>] [--json]',
       '  crew-flashmob models export --out <path> [--format json|ndjson] [--model <m>] [--cwd <d>] [--json]',
-      '  crew-flashmob models recommend [--model <m>] [--task-type <t>] [--apply] [--json]',
+      '  crew-flashmob models recommend [--model <m>] [--task-type <t>] [--apply] [--json] [--format json|toon]',
       '  crew-flashmob models profile <show|set|reset|list> [--model <m>] [--harness <h>] [--prompt-weight <w>] [--prompt-style <s>] [--json]',
       '  crew-flashmob models import-calibration <file> [--force] [--no-seed-runs] [--cwd <d>] [--json]',
     ].join('\n');
@@ -7410,12 +7930,16 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     }
 
     if (sub === 'recommend') {
+      if (subArgs.includes('-h') || subArgs.includes('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${modelsHelpText}\n` };
+      }
       const flags = parseCommandFlags(subArgs, {
         commandName: 'models recommend',
-        booleans: ['--json', '--apply', '--group-by-version'],
-        values: ['--model', '--task-type', '--work-domain', '--persona'],
+        booleans: ['--json', '--toon', '--apply', '--group-by-version'],
+        values: ['--format', '--model', '--task-type', '--work-domain', '--persona'],
       });
-      const asJson = flags.has('--json');
+      const outputMode = resolveCliOutputMode(flags);
+      const asJson = outputMode === 'json';
       const apply = flags.has('--apply');
       const summary = summarizeModelPerformance({
         env,
@@ -7444,6 +7968,13 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         truncated: false,
         omittedCount: 0,
       };
+      if (outputMode === 'toon') {
+        return {
+          ok: true,
+          stdout: emitBoundedToon(toToonModelsRecommend(out), MAX_MODEL_OUTPUT_BYTES - 1),
+          data: out,
+        };
+      }
       const limit = asJson ? MAX_MODEL_OUTPUT_BYTES - 1 : MAX_MODEL_OUTPUT_BYTES;
       while (Buffer.byteLength(JSON.stringify(out), 'utf8') > limit && out.recommendations.length > 0) {
         out.recommendations.pop();
@@ -8581,7 +9112,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const subArgs = sub ? args.slice(1) : args;
     const agentHelp = [
       'Usage:',
-      '  crew-flashmob agent list [--cwd <dir>] [--slug <slug>] [--scope all|session|project|global] [--json]',
+      '  crew-flashmob agent list [--cwd <dir>] [--slug <slug>] [--scope all|session|project|global] [--json] [--format json|toon]',
       '  crew-flashmob agent show <id> [--cwd <dir>] [--slug <slug>] [--scope all|session|project|global] [--json]',
       '  crew-flashmob agent keep <id> [--scope project|global] [--slug <slug>] [--cwd <dir>] [--force] [--json]',
       '  crew-flashmob agent tweak <id> [--add-invariant <text>] [--add-antipattern <text>] [--add-framework <text>] [--add-skill <skill>] [--set-tooling <none|optional|required>] [--set-lens <text>] [--scope session|project|global] [--slug <slug>] [--cwd <dir>] [--json]',
@@ -8693,13 +9224,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     if (sub === 'list') {
       const flags = parseCommandFlags(subArgs, {
         commandName: 'agent list',
-        booleans: ['--json', '-h', '--help'],
-        values: ['--cwd', '--slug', '--scope'],
+        booleans: ['--json', '--toon', '-h', '--help'],
+        values: ['--format', '--cwd', '--slug', '--scope'],
       });
       if (flags.has('-h') || flags.has('--help')) {
         return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
       }
-      const asJson = flags.has('--json');
+      const outputMode = resolveCliOutputMode(flags);
+      const asJson = outputMode === 'json';
       const resolvedCwd = resolveSafeAgentCwd(flags.get('--cwd'));
       const scope = (flags.get('--scope') || 'all').trim().toLowerCase();
       const slug = flags.get('--slug');
@@ -8725,6 +9257,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           path: a.path,
         })),
       };
+      if (outputMode === 'toon') {
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: emitBoundedToon(payload, MAX_FORGE_OUTPUT_BYTES - 1),
+          data: payload,
+        };
+      }
       if (asJson) {
         return emitBoundedAgentJson(payload, 'agent list');
       }
