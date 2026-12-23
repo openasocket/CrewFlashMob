@@ -1484,7 +1484,10 @@ function syncSingleClaudeConfigRoot(claudeRoot, home, version, commitSha, opts) 
     }
   }
   writeAtomicNoFollow(settingsFile, `${JSON.stringify(settings, null, 2)}\n`, 'Claude settings.json', 0o600, stopDir);
-  syncClaudeStandbyDiscoveryBridge(claudeRoot, stopDir);
+  syncClaudeStandbyDiscoveryBridge(claudeRoot, stopDir, {
+    defaultClaudeRoot: path.join(home, '.claude'),
+    env: opts.env,
+  });
 
   const skillsDir = path.join(claudeRoot, 'skills');
   let note = `plugin-only${statusBarNote}`;

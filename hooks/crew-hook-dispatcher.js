@@ -337,24 +337,31 @@ function resolvePersonaPluginDir(personaId, hookFile = 'prompt.js', env = proces
     candidates.push({ dir: path.join(cursorRoot, 'plugins', personaId), stopDir: cursorRoot });
   }
 
-  const fromInstalled = readClaudeInstalledPluginPath(claudeRoot, personaId, home);
-  if (fromInstalled) {
-    candidates.push({ dir: fromInstalled, stopDir: home });
-  }
+  const defaultClaudeRoot = path.join(home, '.claude');
+  const claudeRoots = claudeRoot !== defaultClaudeRoot
+    ? [claudeRoot, defaultClaudeRoot]
+    : [claudeRoot];
 
-  const cacheBase = path.join(claudeRoot, 'plugins', 'cache', personaId, personaId);
-  if (hasNoSymlinkAncestors(cacheBase, home) && isRealDirNoSymlink(cacheBase)) {
-    try {
-      const vers = fs.readdirSync(cacheBase).sort(compareSemverDesc).slice(0, 64);
-      for (const v of vers) {
-        candidates.push({ dir: path.join(cacheBase, v), stopDir: claudeRoot });
-      }
-    } catch {
-      // Ignore unreadable cache dir
+  for (const cRoot of claudeRoots) {
+    const fromInstalled = readClaudeInstalledPluginPath(cRoot, personaId, home);
+    if (fromInstalled) {
+      candidates.push({ dir: fromInstalled, stopDir: home });
     }
-  }
 
-  candidates.push({ dir: path.join(claudeRoot, 'plugins', 'marketplaces', personaId), stopDir: claudeRoot });
+    const cacheBase = path.join(cRoot, 'plugins', 'cache', personaId, personaId);
+    if (hasNoSymlinkAncestors(cacheBase, home) && isRealDirNoSymlink(cacheBase)) {
+      try {
+        const vers = fs.readdirSync(cacheBase).sort(compareSemverDesc).slice(0, 64);
+        for (const v of vers) {
+          candidates.push({ dir: path.join(cacheBase, v), stopDir: cRoot });
+        }
+      } catch {
+        // Ignore unreadable cache dir
+      }
+    }
+
+    candidates.push({ dir: path.join(cRoot, 'plugins', 'marketplaces', personaId), stopDir: cRoot });
+  }
 
   if (harness !== 'cursor') {
     candidates.push({ dir: path.join(cursorRoot, 'plugins', personaId), stopDir: cursorRoot });

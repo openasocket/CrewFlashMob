@@ -26,10 +26,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Enforce non-greedy plugin scoping & per-agent loading gate
         run: npm run test:lazy-loading
@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: ['18', '20', '22']
+        node-version: ['20', '22', '24']
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

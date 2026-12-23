@@ -665,6 +665,12 @@ function installPersonas(options = {}) {
     throw new Error(`Invalid --repos-dir (must be a directory): ${reposDir}`);
   }
 
+  const claudeBin = !selectedHarnesses || selectedHarnesses.has('claude') ? findBinaryOnPath('claude', env) : null;
+  const claudeRoots = !selectedHarnesses || selectedHarnesses.has('claude')
+    ? discoverClaudeConfigRoots(home, env, claudeBin)
+    : [];
+  const secondaryClaudeRoots = claudeRoots.length > 1 ? claudeRoots.slice(1) : [];
+
   const results = [];
   for (const persona of targets) {
     try {
@@ -745,6 +751,9 @@ function installPersonas(options = {}) {
         CREW_ANTIGRAVITY_MODE: antigravityMode,
         CREW_MANAGED_INSTALL: personaMode === 'managed' ? '1' : '0',
       };
+      if (claudeRoots.length > 0 && !(typeof env.CLAUDE_CONFIG_DIR === 'string' && env.CLAUDE_CONFIG_DIR.trim())) {
+        childEnv.CLAUDE_CONFIG_DIR = claudeRoots[0];
+      }
       const runRes = runner(
         nodeBin,
         [installer.abs, ...argPlan.argv],
@@ -775,16 +784,62 @@ function installPersonas(options = {}) {
         continue;
       }
 
+      // Sync secondary Claude profiles (e.g. ~/.claude-fyc, ~/.claude-iquint)
+      // strictly with `--harness claude` + `CLAUDE_CONFIG_DIR=<profile>` so every
+      // isolated Claude Code 2.1.356+ profile has all Crew persona plugins cached.
+      let syncedSecondaryProfiles = 0;
+      const secondaryErrors = [];
+      if (secondaryClaudeRoots.length > 0) {
+        const claudeOnlyArgPlan = buildPersonaInstallerArgs(manifest, flags, {
+          selectedHarnesses: new Set(['claude']),
+          antigravityMode,
+          personaMode,
+          dryRun,
+        });
+        const secondaryArgv = claudeOnlyArgPlan.ok ? claudeOnlyArgPlan.argv : argPlan.argv;
+        for (const secRoot of secondaryClaudeRoots) {
+          const secEnv = {
+            ...childEnv,
+            CLAUDE_CONFIG_DIR: secRoot,
+          };
+          const secRes = runner(
+            nodeBin,
+            [installer.abs, ...secondaryArgv],
+            secEnv,
+            INSTALLER_TIMEOUT_MS,
+            checkout.dir
+          );
+          if (secRes.ok) {
+            syncedSecondaryProfiles += 1;
+          } else {
+            const secErr = (secRes.stderr || secRes.stdout || `exit code ${secRes.status}`)
+              .trim()
+              .split(/\r?\n/)
+              .filter(Boolean)
+              .slice(-1)[0] || `exit code ${secRes.status}`;
+            secondaryErrors.push(`${path.basename(secRoot)}: ${secErr.slice(0, 100)}`);
+          }
+        }
+      }
+
+      const profileSuffix = syncedSecondaryProfiles > 0
+        ? ` (+${syncedSecondaryProfiles} Claude profile${syncedSecondaryProfiles === 1 ? '' : 's'})`
+        : '';
       results.push({
         id: persona.id,
         handle: persona.handle,
         repo: `${GITHUB_OWNER}/${persona.repo}`,
         squad: persona.squad,
         version: manifest?.version || null,
-        ok: true,
+        ok: secondaryErrors.length === 0,
         localPath: checkout.dir,
         gitAction: gitSync.action,
-        installAction: dryRun ? `dry-run OK (v${manifest?.version || '?'})` : `synced (v${manifest?.version || '?'})`,
+        installAction: secondaryErrors.length > 0
+          ? `partial (${secondaryErrors.join('; ').slice(0, 200)})`
+          : dryRun
+            ? `dry-run OK (v${manifest?.version || '?'})${profileSuffix}`
+            : `synced (v${manifest?.version || '?'})${profileSuffix}`,
+        ...(secondaryErrors.length > 0 ? { error: secondaryErrors.join('; ') } : {}),
       });
     } catch (err) {
       results.push({
@@ -800,10 +855,6 @@ function installPersonas(options = {}) {
     }
   }
 
-  const claudeBin = !selectedHarnesses || selectedHarnesses.has('claude') ? findBinaryOnPath('claude', env) : null;
-  const claudeRoots = !selectedHarnesses || selectedHarnesses.has('claude')
-    ? discoverClaudeConfigRoots(home, env, claudeBin)
-    : [];
   const managedHooks = applyManagedPersonasMode({
     env,
     home,
