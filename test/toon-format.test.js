@@ -754,3 +754,146 @@ test('5. CLI subprocess parity: pack, funnel plan --stage 1, board feed, plan, a
     assert.notEqual(res.status, 0, `Expected non-zero exit for hostile CLI args: ${badArgs.join(' ')}`);
   }
 });
+
+test('6. Task 3.2 TinFoil & EdgeLord round=1 security/adversarial regression controls (TF-01..04, EL-01..03)', (t) => {
+  const { repoDir, cfgDir, env } = createHermeticWorkspace(t, 'cfm-toon-audit-reg-');
+
+  // TF-01: Unicode LS/PS (U+2028/U+2029) quoted & escaped; C1 controls (0x80..0x9F) & Trojan-Source bidi stripped
+  const lineBreakInject = encodeToon({
+    note: 'ok\u2028  fakeKey',
+    rows: [
+      { id: '1', cell: 'x\u2029  2,evil' },
+      { id: '2', cell: 'clean' },
+    ],
+    role: 'user\u202eadmin\u2066\u2069',
+    c1: 'safe\u0085nel\u009b31mRED',
+  });
+  assert.equal(lineBreakInject.includes('\u2028'), false, 'raw U+2028 must never survive unescaped');
+  assert.equal(lineBreakInject.includes('\u2029'), false, 'raw U+2029 must never survive unescaped');
+  assert.equal(lineBreakInject.includes('\u202e'), false, 'Trojan-Source U+202E bidi override must be stripped');
+  assert.equal(lineBreakInject.includes('\u0085'), false, 'C1 NEL U+0085 must be stripped');
+  assert.equal(lineBreakInject.includes('\u009b'), false, 'C1 CSI U+009B must be stripped');
+  assert.match(lineBreakInject, /note: "ok\\u2028  fakeKey"/);
+  assert.match(lineBreakInject, /"1","x\\u2029  2,evil"/);
+  assert.match(lineBreakInject, /role: useradmin/);
+  assert.match(lineBreakInject, /c1: safenel31mRED/);
+
+  const promptCheck = buildTopicCheckPrompt({
+    prompt: 'Audit\u2028injected-line\u2029paragraph\u202ebidi\u009b31m ledger',
+    cwd: repoDir,
+    configDir: cfgDir,
+    env,
+  });
+  const taskHeaderLine = promptCheck.promptText.split('\n')[1];
+  assert.equal(taskHeaderLine, 'Task: Audit injected-line paragraphbidi 31m ledger');
+
+  // TF-02: DLP redaction on citedPaths in board feed (--format toon and --json)
+  const dlpPlan = planFlashmob({
+    name: 'dlp-cited-paths',
+    host: 'antigravity',
+    slices: [
+      { id: 'auth-worker', lane: 'implement', summary: 'Auth', owns: ['src/auth.js'], writes: true, doneWhen: 'ok' },
+      { id: 'api-worker', lane: 'implement', summary: 'API', owns: ['src/api.js'], writes: true, doneWhen: 'ok' },
+    ],
+  });
+  const runtimeSecret = ['sk', 'live', '1234567890abcdef12345678'].join('_');
+  const runtimeJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'].join('.');
+  let dlpBoard = dlpPlan.board;
+  const nextPostNum = parseBoard(dlpBoard).posts.length + 1;
+  dlpBoard = appendBoardPost(
+    dlpBoard,
+    'dlp-cited-paths',
+    nextPostNum,
+    'api-worker',
+    'auth-worker',
+    `Inspect secrets/${runtimeSecret}.js and jwt/${runtimeJwt}.json alongside src/auth.js`
+  );
+  const dlpBoardPath = writeRel(repoDir, '.crew/flashmob/dlp-cited-paths/board.md', dlpBoard);
+  const dlpPlanPath = writeRel(repoDir, '.crew/flashmob/dlp-cited-paths/plan.json', JSON.stringify(dlpPlan));
+  for (const fmtArgs of [['--format', 'toon'], ['--json']]) {
+    const feedRes = runCliSubprocess(
+      ['board', 'feed', '--file', dlpBoardPath, '--plan', dlpPlanPath, '--for', 'auth-worker', ...fmtArgs],
+      { cwd: repoDir, env }
+    );
+    assert.equal(feedRes.status, 0);
+    assert.equal(feedRes.stdout.includes(runtimeSecret), false, `citedPaths leaked secret under ${fmtArgs.join(' ')}`);
+    assert.equal(feedRes.stdout.includes(runtimeJwt), false, `citedPaths leaked JWT under ${fmtArgs.join(' ')}`);
+    assert.equal(feedRes.stdout.includes('src/auth.js'), true, 'legitimate repo path must remain intact');
+  }
+
+  // TF-03: Control-suffixed FORBIDDEN_PROTO_KEYS & post-sanitization duplicate column collisions
+  const protoBypass = encodeToon({
+    ['__proto__\x00']: 'polluted1',
+    ['constructor\x1f']: 'polluted2',
+    ['prototype\x7f']: 'polluted3',
+    ['__proto__\u202e']: 'polluted4',
+    safe: 'ok',
+  });
+  assert.equal(protoBypass, 'safe: ok');
+
+  const collidingCols = [
+    { ['col\x00a']: 1, cola: 2 },
+    { ['col\x00a']: 3, cola: 4 },
+  ];
+  assert.equal(isUniformPrimitiveObjectArray(collidingCols).uniform, false);
+  const collidingEncoded = encodeToon({ rows: collidingCols });
+  assert.equal(collidingEncoded.includes('{cola,cola}'), false, 'colliding sanitized keys must fall back to YAML list');
+  assert.match(collidingEncoded, /rows\[2\]:\n  - cola: 1\n    cola: 2/);
+
+  // TF-04 & EL-01: Legal root arrays at maxDepth (and empty-object arrays at maxDepth - 1) never crash capToonPayload
+  let rootArr16 = 'X'.repeat(300);
+  for (let i = 0; i < MAX_TOON_DEPTH; i += 1) rootArr16 = [rootArr16, 'pad'];
+  assert.doesNotThrow(() => encodeToon(rootArr16));
+  const cappedRoot16 = capToonPayload(rootArr16, 128);
+  assert.ok(Buffer.byteLength(cappedRoot16, 'utf8') <= 128);
+
+  let rootTab15 = [{ a: 'X'.repeat(200), b: 1 }, { a: 'Y'.repeat(200), b: 2 }];
+  for (let i = 0; i < MAX_TOON_DEPTH - 2; i += 1) rootTab15 = [rootTab15, 'pad'];
+  assert.doesNotThrow(() => encodeToon(rootTab15));
+  const cappedTab15 = capToonPayload(rootTab15, 256);
+  assert.ok(Buffer.byteLength(cappedTab15, 'utf8') <= 256);
+
+  const rootArrDepth2 = [[1, 'X'.repeat(200)], [2, 'Y'.repeat(200)]];
+  assert.doesNotThrow(() => encodeToon(rootArrDepth2, { maxDepth: 2 }));
+  const cappedDepth2 = capToonPayload(rootArrDepth2, 64, { maxDepth: 2 });
+  assert.ok(Buffer.byteLength(cappedDepth2, 'utf8') <= 64);
+
+  let emptyObjsAt15 = [{}, {}];
+  for (let i = 0; i < MAX_TOON_DEPTH - 1; i += 1) emptyObjsAt15 = { [`d${i}`]: emptyObjsAt15 };
+  assert.doesNotThrow(() => encodeToon(emptyObjsAt15, { minTabularRows: 1 }));
+
+  // EL-02: O(N log N) Stage A & Stage B capping (< 120 ms on 3,200 1-item arrays and 1,600 140-byte strings)
+  const manyArrs = {};
+  for (let i = 0; i < 3200; i += 1) manyArrs[`k_${i}`] = [i];
+  const tStageA = performance.now();
+  const cappedManyArrs = capToonPayload(manyArrs, MAX_TOON_OUTPUT_BYTES);
+  const stageAMs = performance.now() - tStageA;
+  assert.ok(Buffer.byteLength(cappedManyArrs, 'utf8') <= MAX_TOON_OUTPUT_BYTES);
+  assert.ok(stageAMs < 120, `Stage A 3,200-array cap must run in O(N log N) (< 120 ms), took ${stageAMs.toFixed(2)} ms`);
+
+  const manyStrs = {};
+  for (let i = 0; i < 1600; i += 1) manyStrs[`s_${i}`] = 'x'.repeat(140);
+  const tStageB = performance.now();
+  const cappedManyStrs = capToonPayload(manyStrs, MAX_TOON_OUTPUT_BYTES);
+  const stageBMs = performance.now() - tStageB;
+  assert.ok(Buffer.byteLength(cappedManyStrs, 'utf8') <= MAX_TOON_OUTPUT_BYTES);
+  assert.ok(stageBMs < 120, `Stage B 1,600-string cap must run in O(N log N) (< 120 ms), took ${stageBMs.toFixed(2)} ms`);
+
+  // EL-03: Reconciled single omittedRows counter (zero stale omittedCount) in capToonPayload & telemetry summary --format toon
+  const preTruncatedReport = {
+    schemaVersion: 1,
+    flashmobs: Array.from({ length: 100 }, (_, i) => ({
+      flashmobSlug: `fm-long-identifier-${String(i + 1).padStart(4, '0')}-alpha-beta`,
+      eventCount: 12,
+      acceptedCount: 10,
+      rejectedCount: 2,
+      medianLatencyMs: 950,
+    })),
+    truncated: true,
+    omittedCount: 150,
+  };
+  const cappedTelemetryToon = capToonPayload(preTruncatedReport, 2048, { minTabularRows: 1 });
+  assert.equal(cappedTelemetryToon.includes('omittedCount:'), false, 'stale omittedCount must not coexist with omittedRows');
+  const keptFm = extractTabularHeaderCount(cappedTelemetryToon, 'flashmobs');
+  assert.match(cappedTelemetryToon, new RegExp(`\\nomittedRows: ${150 + (100 - keptFm)}(\\n|$)`));
+});

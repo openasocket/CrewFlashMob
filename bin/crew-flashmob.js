@@ -634,6 +634,18 @@ function toToonClaimsSummary(res) {
   };
 }
 
+function toToonTelemetrySummary(report) {
+  if (!report || typeof report !== 'object') return report;
+  const { omittedCount, ...rest } = report;
+  return {
+    ...rest,
+    truncated: Boolean(report.truncated),
+    omittedRows: Number.isInteger(report.omittedRows)
+      ? report.omittedRows
+      : (Number.isInteger(omittedCount) ? omittedCount : 0),
+  };
+}
+
 function toToonModelsRecommend(out) {
   const fmtPatch = (p) =>
     p && typeof p === 'object'
@@ -4672,7 +4684,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         env,
         maxBytes:
           outputMode === 'toon'
-            ? MAX_TELEMETRY_OUTPUT_BYTES * 4
+            ? MAX_TELEMETRY_OUTPUT_BYTES * 64
             : asJson
               ? MAX_TELEMETRY_OUTPUT_BYTES - 1
               : MAX_TELEMETRY_OUTPUT_BYTES,
@@ -4680,7 +4692,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       if (outputMode === 'toon') {
         return {
           ok: true,
-          stdout: emitBoundedToon(report, MAX_TELEMETRY_OUTPUT_BYTES - 1),
+          stdout: emitBoundedToon(toToonTelemetrySummary(report), MAX_TELEMETRY_OUTPUT_BYTES - 1),
           data: report,
         };
       }

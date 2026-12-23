@@ -145,7 +145,7 @@ All quoting predicates and string escapes MUST run via single-pass character-cod
         This single deterministic \(O(N)\) character-code scan quotes `"0"`, `"42"`, `"01"`, `"0x1f"`, `"0x10"`, `"0o755"`, `"0b1010"`, `"3.14"`, `"-3.14"`, `"+1"`, `".5"`, `"1e-6"`, `"100_000"`, and `"2026-12-23"` identically in every language while keeping identifiers/paths like `F-01`, `src/auth.js`, and `v1.2.0` unquoted.
      5. Contains the active delimiter (default `,`, or configured `\t` / `|`), colon (`:`), double quote (`"`), backslash (`\`), brackets (`[`, `]`), or braces (`{`, `}`).
      6. Starts with `-` (`0x2D`) or `#` (`0x23`).
-     7. Contains any newline, carriage return, or tab (`\n`, `\r`, `\t`).
+     7. Contains any newline, carriage return, tab, or Unicode line/paragraph separator (`\n`, `\r`, `\t`, `\u2028`, `\u2029`).
 
 3. **Single-Pass Escape Sequence Table (Inside `"..."`):**
    - `\` (`0x5C`) → `\\`
@@ -153,11 +153,13 @@ All quoting predicates and string escapes MUST run via single-pass character-cod
    - `\n` (`0x0A`) → `\n`
    - `\r` (`0x0D`) → `\r`
    - `\t` (`0x09`) → `\t`
+   - `LS` (`0x2028`) → `\u2028`
+   - `PS` (`0x2029`) → `\u2029`
 
 ### 2.5 Security Sanitization, Board-Marker Neutralization & Depth/Cycle Guards
 
-1. **NUL & Control-Character Stripping:**
-   - Strip NUL (`0x00`) and disallowed ASCII C0/DEL control bytes (`0x01..0x08`, `0x0B`, `0x0C`, `0x0E..0x1F`, `0x7F`) in \(O(N)\) time.
+1. **NUL, C0/C1 Control & Bidi-Override Stripping:**
+   - Strip NUL (`0x00`), disallowed ASCII C0/DEL/C1 control codepoints (`0x01..0x08`, `0x0B`, `0x0C`, `0x0E..0x1F`, `0x7F..0x9F`, including `0x85` NEL and `0x9B` CSI), and Trojan-Source Unicode bidi overrides (`0x061C`, `0x200E`, `0x200F`, `0x202A..0x202E`, `0x2066..0x2069`) in \(O(N)\) time across both keys/column names and scalar values prior to `FORBIDDEN_PROTO_KEYS` filtering or quoting.
    - Replace lone UTF-16 surrogates with `\uFFFD` so `Buffer.byteLength(out, 'utf8')` is deterministic across engines.
 2. **Closed-Marker `board.md` Safety (`safeBoardMarkers = true` by default):**
    - CrewFlashMob coordination boards wrap posts in HTML comment open (`"<!" + "--"` / `0x3C 0x21 0x2D 0x2D`) and close (`"--" + ">"` / `0x2D 0x2D 0x3E`) post tags. Unescaped HTML comment delimiters inside tool outputs or dynamic keys pasted onto a board could break or spoof post boundaries in `parseBoard()`.
