@@ -97,6 +97,12 @@ const {
   serializeAllowlistedCommunitySignal,
   capFeedbackOutput,
 } = require('../lib/community-feedback');
+const {
+  MAX_TOON_OUTPUT_BYTES,
+  DEFAULT_FEED_TOON_MAX_BYTES,
+  MAX_TOON_DEPTH,
+  capToonPayload,
+} = require('../lib/toon-format');
 const { buildAntigravityDiscoveryBridgeBody } = require('../scripts/antigravity-mode');
 const { runCli } = require('../bin/crew-flashmob');
 
@@ -799,6 +805,21 @@ test('lib/flashmob.js planFlashmob schema stays parity-locked when semantic chec
   assert.equal(MAX_COMMUNITY_SIGNAL_BYTES, 2048);
   assert.equal(MAX_MICROSPARK_DIRECTIVE_BYTES, 512);
   assert.equal(MAX_FORGED_DIRECTIVE_BYTES, 512);
+  assert.equal(MAX_TOON_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(DEFAULT_FEED_TOON_MAX_BYTES, DEFAULT_FEED_MAX_BYTES);
+  assert.equal(MAX_TOON_DEPTH, 16);
+
+  const bloatedToon = capToonPayload({
+    schemaVersion: 1,
+    rows: Array.from({ length: 240 }, (_, i) => ({
+      id: `T-${i + 1}`,
+      path: `src/module_${i}_${'t'.repeat(32)}.js`,
+      line: i + 10,
+      severity: i % 2 === 0 ? 'high' : 'medium',
+    })),
+  });
+  assert.ok(Buffer.byteLength(bloatedToon, 'utf8') <= MAX_TOON_OUTPUT_BYTES);
+  assert.match(bloatedToon, /\ntruncated: true(\n|$)/);
 
   // Stress-test every runtime capper using its authentic report schema (> 25 KiB -> <= 8 KiB)
   const bloatedSemantic = capSemanticReport({
@@ -1326,7 +1347,21 @@ test('docs/LIMITS-AND-CAPS.md + AGENTS.md enforce two-axis cap discipline and pr
   assert.equal(forgeSt.isFile(), true);
   assert.ok(forgeSt.size > 1024, 'docs/DOMAIN-FORGE-CONTRACT.md must lock Domain Forge & Privacy-First Feedback caps');
 
-  // Axis A: CLI JSON stdout ceilings stay strictly at 8 KiB
+  const toonContractPath = path.join(ROOT, 'docs', 'TOON-FORMAT-CONTRACT.md');
+  assertNoAncestorSymlinks(toonContractPath, 'docs/TOON-FORMAT-CONTRACT.md', ROOT);
+  const toonSt = fs.lstatSync(toonContractPath);
+  assert.equal(toonSt.isSymbolicLink(), false);
+  assert.equal(toonSt.isFile(), true);
+  assert.ok(toonSt.size > 1024, 'docs/TOON-FORMAT-CONTRACT.md must lock TOON encode-only caps & invariants');
+
+  const limitsDocText = fs.readFileSync(limitsDocPath, 'utf8');
+  assert.match(limitsDocText, /MAX_TOON_OUTPUT_BYTES/, 'docs/LIMITS-AND-CAPS.md must document MAX_TOON_OUTPUT_BYTES');
+  assert.match(limitsDocText, /MAX_TOON_DEPTH/, 'docs/LIMITS-AND-CAPS.md must document MAX_TOON_DEPTH');
+
+  // Axis A: CLI JSON & TOON stdout ceilings stay strictly at 8 KiB
+  assert.equal(MAX_TOON_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
+  assert.equal(DEFAULT_FEED_TOON_MAX_BYTES, 4096);
+  assert.equal(MAX_TOON_DEPTH, 16);
   assert.equal(MAX_CLAIMS_CLI_OUTPUT_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(MAX_EXPORT_CLI_JSON_BYTES, MAX_DEFAULT_JSON_BYTES);
   assert.equal(MAX_RESOURCE_LIMITS_CLI_BYTES, MAX_DEFAULT_JSON_BYTES);
