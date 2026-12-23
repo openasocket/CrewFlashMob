@@ -1,6 +1,6 @@
 # CrewFlashMob — Limits, Caps & Budget Calculation Guide
 
-This document is the canonical memory and engineering contract for **all byte limits, turn budgets, count ceilings, and timeouts** in CrewFlashMob (paired with [[BRAINSTORM-MICROSPARK-CONTRACT]] in `docs/BRAINSTORM-MICROSPARK-CONTRACT.md` for Brainstorm & Micro-Spark wire parity and [[DOMAIN-FORGE-CONTRACT]] in `docs/DOMAIN-FORGE-CONTRACT.md` for Dynamic Domain Expert Forge & Privacy-First Feedback caps). Read this before introducing or modifying any `MAX_*` or `DEFAULT_*` constant.
+This document is the canonical memory and engineering contract for **all byte limits, turn budgets, count ceilings, and timeouts** in CrewFlashMob (paired with [[BRAINSTORM-MICROSPARK-CONTRACT]] in `docs/BRAINSTORM-MICROSPARK-CONTRACT.md` for Brainstorm & Micro-Spark wire parity, [[DOMAIN-FORGE-CONTRACT]] in `docs/DOMAIN-FORGE-CONTRACT.md` for Dynamic Domain Expert Forge & Privacy-First Feedback caps, and [[TOON-FORMAT-CONTRACT]] in `docs/TOON-FORMAT-CONTRACT.md` for TOON encode-only tabular serialization caps). Read this before introducing or modifying any `MAX_*` or `DEFAULT_*` constant.
 
 ---
 
@@ -13,7 +13,7 @@ Regressions happen when **Axis A (LLM context / stdout caps)** is accidentally a
 | **Axis A — LLM Stdout / Inline Context Caps** | Protect agent context windows and browser rendering from token/DOM bloat. | Fixed small ceilings (`1 KiB`–`8 KiB` for CLI `--json` stdout; `256 KiB` for inline HTML `<pre>` previews). Always truncate/summarize with `truncated: true` and point to full on-disk artifacts. |
 | **Axis B — Disk Read / Export / Corpus Caps** | Guard against OOM / DoS while handling real-world multi-wave Crew repos without breaking legitimate runs. | Must clear observed real-world `Max` with **>= 4x–10x headroom**, mirror existing canonical constants, and support explicit env overrides with a hard ceiling for large CLI exports. |
 
-**Rule of thumb:** `8 KiB` is for **CLI `--json` stdout receipts**, NEVER for `--out` export files, boards, claims ledgers, logs, or archives.
+**Rule of thumb:** `8 KiB` is for **CLI `--json` and `--format toon` stdout receipts** (`MAX_CLI_JSON_BYTES` / `MAX_TOON_OUTPUT_BYTES = 8192`), NEVER for `--out` export files, boards, claims ledgers, logs, or archives. Tabular `--format toon` surfaces cap *after* TOON encoding so agents receive higher row density within the same `<= 8 KiB` Axis A budget.
 
 ---
 
@@ -25,13 +25,14 @@ Always import or mirror these canonical constants rather than inventing new ad-h
 
 | Surface | Canonical Constant | Value | Canonical File |
 | --- | --- | ---: | --- |
-| All CLI `--json` stdout payloads | `MAX_*_OUTPUT_BYTES` / `MAX_CLI_JSON_BYTES` / `MAX_RESOURCE_LIMITS_CLI_BYTES` / `MAX_LESSONS_OUTPUT_BYTES` / `MAX_BRAINSTORM_OUTPUT_BYTES` / `MAX_FORGE_OUTPUT_BYTES` | **8,192 B (8 KiB)** | `lib/report-aggregate.js`, `lib/wave-driver.js`, `lib/claim-ledger.js`, `lib/evidence-bundle.js`, `lib/turn-cap-control.js`, `lib/resource-limits.js`, `lib/hq-telemetry.js`, `lib/wave-telemetry.js`, `lib/lessons-store.js`, `lib/policy-router.js`, `lib/pre-review-gate.js`, `lib/semantic-overlap.js`, `lib/slice-audit.js`, `lib/board-audit.js`, `lib/board-feed.js`, `lib/context-pack.js`, `lib/brainstorm.js`, `lib/domain-forge.js`, `lib/community-feedback.js` |
+| All CLI `--json` & `--format toon` stdout payloads | `MAX_*_OUTPUT_BYTES` / `MAX_CLI_JSON_BYTES` / `MAX_RESOURCE_LIMITS_CLI_BYTES` / `MAX_LESSONS_OUTPUT_BYTES` / `MAX_BRAINSTORM_OUTPUT_BYTES` / `MAX_FORGE_OUTPUT_BYTES` / `MAX_TOON_OUTPUT_BYTES` | **8,192 B (8 KiB)** | `lib/report-aggregate.js`, `lib/wave-driver.js`, `lib/claim-ledger.js`, `lib/evidence-bundle.js`, `lib/turn-cap-control.js`, `lib/resource-limits.js`, `lib/hq-telemetry.js`, `lib/wave-telemetry.js`, `lib/lessons-store.js`, `lib/policy-router.js`, `lib/pre-review-gate.js`, `lib/semantic-overlap.js`, `lib/slice-audit.js`, `lib/board-audit.js`, `lib/board-feed.js`, `lib/context-pack.js`, `lib/brainstorm.js`, `lib/domain-forge.js`, `lib/community-feedback.js`, `lib/toon-format.js` |
+| TOON `--format toon` stdout cap & max structural depth | `MAX_TOON_OUTPUT_BYTES` (`8192`) / `MAX_TOON_DEPTH` (`16`) | **8,192 B (8 KiB)** (`MAX_TOON_DEPTH = 16`) | `lib/toon-format.js` (caps *after* TOON encoding; fail-closed above depth `16`; see [[TOON-FORMAT-CONTRACT]]) |
 | Closed-loop lessons, Micro-Spark & forged ultra-lean brief directives | `MAX_LESSONS_DIRECTIVE_BYTES` / `MAX_MICROSPARK_DIRECTIVE_BYTES` / `MAX_FORGED_DIRECTIVE_BYTES` | **512 B** (`0 B` when empty/disabled) | `lib/lessons-store.js`, `lib/brainstorm.js`, `lib/domain-forge.js`, `lib/prompt-compiler.js` |
 | Tier-1 succinct topic-check classifier prompt | `MAX_TOPIC_CHECK_PROMPT_BYTES` | **4,096 B (4 KiB)** | `lib/domain-forge.js` |
 | Opt-in anonymized community signal payload (`crew.community-signal.v1`) | `MAX_COMMUNITY_SIGNAL_BYTES` | **2,048 B (2 KiB)** (`< 1 KiB` target) | `lib/community-feedback.js`, `lib/hq-server.js` |
 | `wave next` verdict envelope | `MAX_WAVE_NEXT_OUTPUT_BYTES` | **2,048 B (2 KiB)** | `lib/wave-driver.js` |
 | `wave ingest-output` receipt | `MAX_WAVE_INGEST_OUTPUT_BYTES` | **1,024 B (1 KiB)** | `lib/wave-driver.js` |
-| `board feed` default page | `DEFAULT_FEED_MAX_BYTES` | **4,096 B (4 KiB)** | `lib/board-feed.js` |
+| `board feed` default page (`--json` & `--format toon`) | `DEFAULT_FEED_MAX_BYTES` / `DEFAULT_FEED_TOON_MAX_BYTES` | **4,096 B (4 KiB)** | `lib/board-feed.js`, `lib/toon-format.js` |
 | Static HTML inline `<pre>` preview | `MAX_INDEX_INLINE_PREVIEW_BYTES` | **256 KiB** | `lib/evidence-bundle.js` (full file always preserved inside the ZIP) |
 | Loopback HTTP JSON POST body | `MAX_POST_BODY_BYTES` | **16 KiB** | `lib/hq-server.js` |
 
