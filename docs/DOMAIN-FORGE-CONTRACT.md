@@ -25,7 +25,7 @@ All implementations across `lib/domain-forge.js`, `lib/community-feedback.js`, `
 
 ## 1. Tier-1 Succinct Topic-Check Contract (`crew.topic-check.v1`)
 
-When a task spans domains outside (or only partially covered by) the 16 built-in tech-startup Crew personas — such as forensic accounting, CFO FP&A unit economics, 3D hard-surface modeling, clinical biostatistics, or contract review — CrewFlashMob uses an ultra-lean **Tier-1 Succinct Topic-Check** to evaluate roster fit, reuse already-saved domain experts first, and seed minimal forged `.md` personas only when needed.
+When a task spans domains outside (or only partially covered by) the 16 built-in tech-startup Crew personas — such as supply chain risk & resilience, enterprise procurement & RFP strategy, 3D hard-surface modeling, clinical biostatistics, or contract review — CrewFlashMob uses an ultra-lean **Tier-1 Succinct Topic-Check** to evaluate roster fit, reuse already-saved domain experts first, and seed minimal forged `.md` personas only when needed.
 
 ### 1.1 Bounded Topic-Check Prompt (`buildTopicCheckPrompt`)
 
@@ -43,32 +43,32 @@ When a task spans domains outside (or only partially covered by) the 16 built-in
 
 ```yaml
 schema: crew.topic-check.v1
-domain: finance.forensic-accounting
-subtopics: [benford-anomaly-scan, cutoff-testing, journal-reconciliation]
+domain: operations.supply-chain-risk
+subtopics: [single-source-exposure, lead-time-tails, buffer-stock-reconciliation]
 tooling_need: optional
 fit: gap
 keep_existing: [propellerhead]
 forge:
-  - id: forensic-auditor
-    handle: ForensicAuditor
-    code: FA
+  - id: supply-chain-auditor
+    handle: SupplyChainAuditor
+    code: SC
     archetype: investigator
     writes: true
-    anchor_focus: "GAAP/IFRS journal reconciliation, Benford/duplicate detection, and period-cutoff anomalies"
+    anchor_focus: "Tier-1/Tier-2 supplier concentration, lead-time tail risk, and safety-stock reconciliation"
     skills: []
-    tool_gaps: [ledger-csv-reconciler]
-  - id: gaap-reviewer
-    handle: GAAPReviewer
-    code: GR
+    tool_gaps: [bom-csv-reconciler]
+  - id: continuity-reviewer
+    handle: ContinuityReviewer
+    code: CR
     archetype: verifier
     writes: false
-    anchor_focus: "Independent read-only audit of evidentiary chain, materiality thresholds, and false-positive controls"
+    anchor_focus: "Independent read-only audit of failover assumptions, SLA recovery windows, and false-positive controls"
 ```
 
 | Field (Wire / Normalized JS) | Type & Validation Constraint |
 | --- | --- |
 | `schema` | `"crew.topic-check.v1"` (defaulted/validated fail-closed if another incompatible schema string is supplied). |
-| `domain` | Coarse 2-level lowercase slug `<category>.<specialty>` (`^[a-z][a-z0-9-]{0,26}[a-z0-9]\.[a-z0-9][a-z0-9-]{0,32}[a-z0-9]$`, `<category>` `2..28` chars starting `[a-z]`, `<specialty>` `2..34` chars starting `[a-z0-9]`, both ending `[a-z0-9]`, total `5..63 <= 64` chars, zero trailing hyphens; e.g., `finance.forensic-accounting`, `finance.cfo-fpa`, `creative.3d-modeling`). |
+| `domain` | Coarse 2-level lowercase slug `<category>.<specialty>` (`^[a-z][a-z0-9-]{0,26}[a-z0-9]\.[a-z0-9][a-z0-9-]{0,32}[a-z0-9]$`, `<category>` `2..28` chars starting `[a-z]`, `<specialty>` `2..34` chars starting `[a-z0-9]`, both ending `[a-z0-9]`, total `5..63 <= 64` chars, zero trailing hyphens; e.g., `operations.supply-chain-risk`, `enterprise.procurement-rfp`, `creative.3d-modeling`). |
 | `subtopics` | `string[]` (`0..8` sanitized slugs/short phrases, each `<= 48` chars). |
 | `tooling_need` / `toolingNeed` | `"none" \| "optional" \| "required"` (`VALID_TOOLING_NEEDS`). |
 | `fit` | `"strong" \| "partial" \| "gap"` (`VALID_ROSTER_FITS`). |
@@ -76,7 +76,7 @@ forge:
 | `forge` | `ForgeSeed[]` (`0..MAX_FORGED_SLICES_PER_PLAN` = `4`): each entry specifies `id`, `handle`, `code`, `archetype`, `writes`, `anchor_focus` (`anchorFocus`), and optional `skills[]`, `tool_gaps[]` (`toolGaps`), `verified_by` (`verifiedBy`), `microspark_lens` (`microsparkLens`). |
 
 > [!IMPORTANT]
-> **Explicit Non-Tool Anchoring Principle (`tooling_need === "none"`):** Many high-value domains (CFO SaaS unit-economics & board prep, M&A memo synthesis, clinical protocol review, accounting standard interpretation) require **zero specialized CLI tools**. When `tooling_need === "none"`, forged `.md` personas and compiled prompts MUST focus purely on anchoring the LLM in governing frameworks, domain standards, quantitative/qualitative invariants, nuanced context, edge cases, and anti-patterns — **NEVER** inventing fake CLI flags, nonexistent binaries, phantom MCP tools, or irrelevant code-linting gates.
+> **Explicit Non-Tool Anchoring Principle (`tooling_need === "none"`):** Many high-value domains (enterprise procurement & RFP strategy, M&A memo synthesis, clinical protocol review, regulatory policy interpretation) require **zero specialized CLI tools**. When `tooling_need === "none"`, forged `.md` personas and compiled prompts MUST focus purely on anchoring the LLM in governing frameworks, domain standards, quantitative/qualitative invariants, nuanced context, edge cases, and anti-patterns — **NEVER** inventing fake CLI flags, nonexistent binaries, phantom MCP tools, or irrelevant code-linting gates.
 
 ---
 
@@ -86,11 +86,11 @@ Every forged persona maps onto one of **five structural archetypes** so it autom
 
 | Archetype | Default `priority` | Enforced Priority Bounds (Recommended Band) | `writes_allowed` | Code Writes | `user-style` `writingVoice` | Brainstorm Wave 1 (Divergence) | Brainstorm Wave 2 (`SHARPEN`) | Typical Role |
 | --- | ---: | :---: | :---: | :---: | :---: | :---: | :---: | --- |
-| `strategist` | `25` | `20..190` (`20..39`) | `true` (non-code/plan) | `false` | **`true`** | **Allowed** | Allowed | CFO FP&A framer, clinical study strategist, domain cutline lead |
-| `investigator` | `40` | `20..190` (`35..59`) | `true` | `true` | `false` | **Allowed** | Allowed | Forensic auditor, data anomaly investigator, empirical analyst |
-| `producer` | `45` | `20..190` (`35..59`) | `true` | `true` | `false` | **Allowed** | Allowed | Hard-surface 3D artist, shader/pipeline builder, financial modeler |
-| `verifier` | `65` | **`60..190`** (hard floor `>= 60`) | **`false` (READ-ONLY)** | **`false`** | `false` | **FORBIDDEN** | **Allowed** | GAAP reviewer, topology QA, biostats method reviewer |
-| `synthesizer` | `80` | `20..190` (`70..140`) | `true` (non-code/memo) | `false` | **`true`** | **Allowed** | Allowed | Board memo author, regulatory dossier compiler, executive synthesizer |
+| `strategist` | `25` | `20..190` (`20..39`) | `true` (non-code/plan) | `false` | **`true`** | **Allowed** | Allowed | Enterprise procurement strategist, clinical study strategist, domain cutline lead |
+| `investigator` | `40` | `20..190` (`35..59`) | `true` | `true` | `false` | **Allowed** | Allowed | Supply chain risk auditor, data anomaly investigator, empirical analyst |
+| `producer` | `45` | `20..190` (`35..59`) | `true` | `true` | `false` | **Allowed** | Allowed | Hard-surface 3D artist, shader/pipeline builder, capacity modeler |
+| `verifier` | `65` | **`60..190`** (hard floor `>= 60`) | **`false` (READ-ONLY)** | **`false`** | `false` | **FORBIDDEN** | **Allowed** | Continuity reviewer, topology QA, biostats method reviewer |
+| `synthesizer` | `80` | `20..190` (`70..140`) | `true` (non-code/memo) | `false` | **`true`** | **Allowed** | Allowed | Executive memo author, regulatory dossier compiler, RFP synthesizer |
 
 ### 2.1 Hard Archetype Invariants
 
@@ -107,7 +107,7 @@ Crew's anti-self-approval invariant (`author !== reviewer`) holds unconditionall
    - **Pairing:** Pair the single forged specialist with built-in **`edgelord-redteam`** (`EdgeLord`) — or built-in **`redline-auditor`** (`RedLine`) when `domain` starts with `legal.`, `compliance.`, `policy.`, `regulatory.`, or `privacy.` — saving an extra forged verifier turn while maintaining independent read-only review.
 2. **High-Stakes, Quantitative, or Technical Tier (`pairingMode: "forged-verifier"`):**
    - **Condition:** `archetype` is `"investigator"` or `"producer"`, OR `tooling_need !== "none"` (`"optional"` / `"required"`), OR `context.multiArtifact === true`, `context.highStakes === true`, or `context.quantitative === true`.
-   - **Pairing:** Pair the writable forged specialist with an independent read-only forged **`verifier`** (`archetype: "verifier"`, `writes_allowed: false`, `priority >= 60`, `verifier.id !== specialist.id`) in the **same `domain`** — e.g., `ForensicAuditor` ↔ `GAAPReviewer`, `HardSurface3DArtist` ↔ `TopologyQA`. Saved verifiers from unrelated domains MUST NOT be auto-paired across domains unless explicitly named in `verified_by`. When `topicCheck.forge[]` (and same-domain saved custom agents) omits a matching domain verifier for such a specialist, `scaffoldForgedAgentsFromTopicCheck()` deterministically scaffolds its paired domain `verifier` `.md` persona and links `verified_by: <verifier.id>`.
+   - **Pairing:** Pair the writable forged specialist with an independent read-only forged **`verifier`** (`archetype: "verifier"`, `writes_allowed: false`, `priority >= 60`, `verifier.id !== specialist.id`) in the **same `domain`** — e.g., `SupplyChainAuditor` ↔ `ContinuityReviewer`, `HardSurface3DArtist` ↔ `TopologyQA`. Saved verifiers from unrelated domains MUST NOT be auto-paired across domains unless explicitly named in `verified_by`. When `topicCheck.forge[]` (and same-domain saved custom agents) omits a matching domain verifier for such a specialist, `scaffoldForgedAgentsFromTopicCheck()` deterministically scaffolds its paired domain `verifier` `.md` persona and links `verified_by: <verifier.id>`.
 
 ---
 
@@ -122,39 +122,39 @@ Forged personas are plain, human-editable single-file Markdown documents (`.md`)
 ```markdown
 ---
 schema: crew.agent.v1
-id: forensic-auditor
-handle: ForensicAuditor
-code: FA
-domain: finance.forensic-accounting
+id: supply-chain-auditor
+handle: SupplyChainAuditor
+code: SC
+domain: operations.supply-chain-risk
 archetype: investigator
 priority: 40
 writes_allowed: true
-verified_by: gaap-reviewer
+verified_by: continuity-reviewer
 tooling_need: optional
 skills: []
-tool_gaps: [ledger-csv-reconciler]
+tool_gaps: [bom-csv-reconciler]
 disable-model-invocation: true
 origin: forged
-microspark_lens: "Which ledger invariant (double-entry balance, period cutoff, or counterparty uniqueness) breaks if the books were smoothed?"
+microspark_lens: "Which hidden Tier-2 supplier dependency or port-congestion tail breaks our recovery window if the primary vendor halts?"
 content_hash: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 updated_at_utc: 2026-12-21T00:00:00.000Z
 ---
 
-# ForensicAuditor (finance.forensic-accounting · investigator)
+# SupplyChainAuditor (operations.supply-chain-risk · investigator)
 
 ## Domain Anchor & Frameworks
-- Anchor analysis in GAAP/IFRS revenue recognition (ASC 606 / IFRS 15), double-entry trial-balance reconciliation, period-end cutoff testing, and Benford's Law first-two-digit distribution checks.
+- Anchor analysis in ISO 28000 supply-chain security, Tier-1/Tier-2 BOM concentration mapping, P95 lead-time variance testing, and regional failover capacity checks.
 
 ## Hard Invariants
-- Reconcile control totals (debits === credits, opening + delta === closing) before flagging individual line-item anomalies.
-- Cite exact row/voucher IDs, materiality impact, and benign operational explanations to rule out before alleging irregularity.
+- Reconcile BOM quantities, safety-stock days of cover, and qualified alternate SKUs before flagging single-source risk.
+- Cite exact SKU/supplier IDs, recovery-time impact, and existing contractual buffer clauses before recommending supplier re-qualification.
 
 ## Domain Anti-Patterns
-- Never apply Benford's Law to assigned IDs, bounded fee schedules, or small sample sizes (< 100 transactions) where distributional assumptions fail.
-- Never conflate timing cutoff differences with fabricated entries without voucher/timestamp verification.
+- Never rely on nominal mean lead times while ignoring P95 customs/port congestion spikes or seasonal factory shutdown windows.
+- Never classify two Tier-1 distributors as independent redundancy without verifying they do not share the same Tier-2 upstream plant.
 
 ## Tooling & Fallback Strategy
-- Prefer deterministic Node/Python stdlib CSV aggregation or workspace spreadsheet scripts for arithmetic totals; never eyeball multi-row sums in prose.
+- Prefer deterministic Node/Python stdlib CSV aggregation or workspace spreadsheet scripts for BOM rollups; never eyeball multi-row inventory sums in prose.
 ```
 
 ### 3.2 Frontmatter Validation Rules (`validateForgedAgentSpec`)
