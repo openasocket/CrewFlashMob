@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "flashmob",
   "handle": "CrewFlashMob",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "kind": "domaincraft",
   "squad": "governance",
   "pipelinePriority": 200,
@@ -30,7 +30,8 @@
     "crew-plan",
     "crew-flashmob",
     "crew-mob",
-    "crew-brainstorm"
+    "crew-brainstorm",
+    "crew-teams"
   ],
   "memoryNamespace": "memory/agents/flashmob",
   "enclaveAware": true,

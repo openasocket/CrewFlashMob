@@ -1,0 +1,5 @@
+interface:
+  display_name: "Crew Teams & Agents"
+  short_description: "Manage reusable Crew teams and individual custom/forged domain agents."
+policy:
+  allow_implicit_invocation: false

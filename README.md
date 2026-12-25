@@ -28,7 +28,7 @@
   <img src="https://img.shields.io/badge/board-Idempotent%20Monotonic%20board.md-9A3412?style=flat-square&labelColor=F4EFE6&color=9A3412" alt="Idempotent Monotonic board.md">
   <img src="https://img.shields.io/badge/antigravity-1%C3%97%20Skills--Only%20Quota%20Guard-C84B31?style=flat-square&labelColor=F4EFE6&color=C84B31" alt="1x Skills-Only Quota Guard">
   <img src="https://img.shields.io/badge/harnesses-9%20Harnesses%20%C2%B7%20Zero%20Deps-B45309?style=flat-square&labelColor=F4EFE6&color=B45309" alt="9 Harnesses, Zero Dependencies">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.9.0%20%C2%B7%20AGPL--3.0-1F7A53?style=flat-square&labelColor=F4EFE6&color=1F7A53" alt="v0.9.0 AGPL-3.0-only"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.10.0%20%C2%B7%20AGPL--3.0-1F7A53?style=flat-square&labelColor=F4EFE6&color=1F7A53" alt="v0.10.0 AGPL-3.0-only"></a>
 </p>
 
 <p align="center">
@@ -41,7 +41,7 @@
 
 <p align="center">
   <strong>Disjoint parallel execution, deterministic path-conflict guards, independent read-only verification, and zero-dependency cross-harness orchestration.</strong><br>
-  <sub>Standalone coordinator plugin, slash skills (<code>/crew</code> · <code>/crew-plan</code> · <code>/crew-flashmob</code> · <code>/crew-mob</code> · <code>/crew-brainstorm</code>), and deterministic planner CLI for the <strong>Crew Universe</strong>.</sub>
+  <sub>Standalone coordinator plugin, slash skills (<code>/crew</code> · <code>/crew-plan</code> · <code>/crew-flashmob</code> · <code>/crew-mob</code> · <code>/crew-brainstorm</code> · <code>/crew-teams</code>), and deterministic planner CLI for the <strong>Crew Universe</strong>.</sub>
 </p>
 
 | **Ensemble Emblem & App Icon** | **Verification Seal & Adaptive Badge** |
@@ -60,11 +60,12 @@ If the full `crew` Rust CLI is also installed on `PATH`, the skills interoperate
 
 | Skill | Use When | Launches Workers? |
 | :--- | :--- | :---: |
-| [`/crew`](skills/crew/SKILL.md) | Top-level router (`plan`, `mob`/`flashmob`, `status`) | Depends on subcommand |
+| [`/crew`](skills/crew/SKILL.md) | Top-level router (`plan`, `mob`/`flashmob`, `status`, `report`, `teams`, `agents`) | Depends on subcommand |
 | [`/crew-plan`](skills/crew-plan/SKILL.md) | Break a task into 1–8 disjoint slices + verifiers and preview ownership before running | **No** (plan only) |
 | [`/crew-flashmob`](skills/crew-flashmob/SKILL.md) | Run parallel independent slices across installed Crew personas on a shared board | **Yes** |
 | [`/crew-mob`](skills/crew-mob/SKILL.md) | Shorthand alias for `/crew-flashmob` | **Yes** |
 | [`/crew-brainstorm`](skills/crew-brainstorm/SKILL.md) | Read-only multi-lens brainstorming (`balanced`, `refine`, `first-principles`) + Micro-Spark toggle | **Read-only** |
+| [`/crew-teams`](skills/crew-teams/SKILL.md) | Interactive manager for saved reusable Crew teams and individual custom/forged domain agents | **No** (manager) |
 
 ## Quick Install (All Detected Local Harnesses)
 
@@ -210,6 +211,14 @@ crew-flashmob funnel plan --stage 1 --format toon
 crew-flashmob funnel pr-plan --base origin/main --name repo-audit --write-artifacts --json
 # Opt-in slice-bounded local formatter & 11-manifest lockstep check:
 crew-flashmob autofix --dry-run --check-manifests --cwd . --json
+
+# 9. Dynamic Domain Expert Forge (Agent Forge), Saved Reusable Teams & Interactive CLI Menu:
+crew-flashmob topic-check --prompt "Reconcile Q4 GAAP revenue cutoff and Benford ledger anomalies" --json
+crew-flashmob agent create saas-cfo --handle SaaSCFO --domain finance.cfo-fpa --archetype strategist --tooling none --scope project
+crew-flashmob agent keep forensic-auditor --scope project
+crew-flashmob team create finance-audit --name "Finance Audit Squad" --members rainmaker,saas-cfo,forensic-auditor,edgelord --scope project
+crew-flashmob brainstorm plan --team finance-audit --prompt "Rethink Q1 close checklist" --json
+crew-flashmob menu                                   # Interactive terminal manager for both Teams & Individual Agents
 ```
 
 ## Upgraded Local Engines, Auditors & Shared Crew Bridges
@@ -235,7 +244,9 @@ CrewFlashMob remains **zero-dependency** and **standby-light** — every capabil
 | **Opt-In Local CLI Tool Installer** | [`scripts/install-tools.js`](scripts/install-tools.js) · `npm run tools:check` / `install:tools` | Cross-platform installer for optional local CLIs (`rustygraphify`, `sloptimize`/`st`, `jq`, `sqlite3`) with `--check`, `--dry-run`, `--json`, `shell: false`, scrubbed child env, and zero `curl \| sh` pipes. |
 | **Readiness & 1× Drift Doctor** | [`lib/crew-infra.js`](lib/crew-infra.js) · `crew-flashmob doctor --json` | Local zero-network check for Antigravity `1×` skills-only cleanliness, optional local CLIs, `rustygraphify-out/graph.json` freshness, `.local/wave-telemetry.sqlite`, and offline dataset status (`<= 8 KiB`). |
 | **First-Principles Brainstorm & Toggleable Micro-Sparks** | [`lib/brainstorm.js`](lib/brainstorm.js), [`skills/crew-brainstorm/SKILL.md`](skills/crew-brainstorm/SKILL.md) · `brainstorm`, `microspark` | Lightweight read-only ideation (`brainstorm plan\|synthesize\|deepen\|promote` — Stage 0 First-Principles strip-down, Wave 1 blind divergence, Wave 2 remix/sharpen, zero file locks or readiness scores) plus a toggleable 1-shot **Micro-Spark** sub-method (`$CREW_CONFIG_DIR/microspark.json`) supporting global and per-persona toggles across all 16 standalone Crew personas, `route`, Funnel Stage 1→2, `plan --spark`, and `dispatch_repair` (`<= 8 KiB` JSON, `0 B` when disabled). |
-| **TOON Token-Efficient Serialization** | [`lib/toon-format.js`](lib/toon-format.js), [`docs/TOON-FORMAT-CONTRACT.md`](docs/TOON-FORMAT-CONTRACT.md) · `--format toon` | Zero-dependency encode-only TOON v2.0 serializer (`<= 8 KiB` Axis A cap, fail-closed depth/cycle/marker/bidi sanitization, `O(N log N)` 3-stage structural capping) cutting tabular LLM read payloads (`pack`, `funnel plan`, `board feed`, `plan`, `audit-plan`, `telemetry summary`, `agent list`, `topic-check`) by `>= 30%` on uniform tables while leaving `--json` and on-disk JSON/JSONL 100% unchanged. |
+| **Dynamic Domain Expert Forge (Agent Forge)** | [`lib/domain-forge.js`](lib/domain-forge.js), [`docs/AGENT-FORGE-AND-TEAMS.md`](docs/AGENT-FORGE-AND-TEAMS.md), [`docs/DOMAIN-FORGE-CONTRACT.md`](docs/DOMAIN-FORGE-CONTRACT.md) · `topic-check`, `agent` | On-demand domain specialist forging for tasks outside the 16 built-in tech-startup personas (forensic accounting, CFO FP&A, biostatistics, 3D modeling, contract review): compact Tier-1 `topic-check` (`<= 4 KiB`), editable single-file `crew.agent.v1` `.md` personas across a 3-tier overlay registry (`session` > `project` `.crew/agents/` > `global` `$CREW_CONFIG_DIR/agents/`), 5 structural archetypes with automatic independent read-only verifier pairing, edit protection, lesson-driven `agent evolve`, and full CLI CRUD (`create\|list\|show\|keep\|tweak\|rename\|export\|import\|delete`). |
+| **Saved Reusable Teams & Interactive CLI Menu** | [`lib/team-store.js`](lib/team-store.js), [`lib/cli-menu.js`](lib/cli-menu.js), [`skills/crew-teams/SKILL.md`](skills/crew-teams/SKILL.md) · `team`, `menu`, `/crew-teams`, `--team` | Persist named, reusable `crew.team.v1` Markdown teams across `project` (`.crew/teams/`) and `global` (`$CREW_CONFIG_DIR/teams/`) tiers mixing any combination of the 16 built-in Crew personas and saved custom/forged agents (`1..16` members, sorted in canonical `pipelinePriority` order, with optional `prompt-weight`/`spark`/`forge` defaults). Manage both Teams and Individual Agents interactively via `crew-flashmob menu` (terminal TUI) or `/crew-teams` (in every AI CLI harness), and invoke saved teams with `--team <id>` across `route`, `plan`, `brainstorm plan`, `audit-plan`, and `funnel plan\|pr-plan`. |
+| **TOON Token-Efficient Serialization** | [`lib/toon-format.js`](lib/toon-format.js), [`docs/TOON-FORMAT-CONTRACT.md`](docs/TOON-FORMAT-CONTRACT.md) · `--format toon` | Zero-dependency encode-only TOON v2.0 serializer (`<= 8 KiB` Axis A cap, fail-closed depth/cycle/marker/bidi sanitization, `O(N log N)` 3-stage structural capping) cutting tabular LLM read payloads (`pack`, `funnel plan`, `board feed`, `plan`, `audit-plan`, `telemetry summary`, `agent list`, `team list`, `topic-check`) by `>= 30%` on uniform tables while leaving `--json` and on-disk JSON/JSONL 100% unchanged. |
 | **Offline Datasets, Foundry & MCP Fencing** | [`lib/crew-infra.js`](lib/crew-infra.js) · [`crew-persona.json`](crew-persona.json) | Reads `$CREW_CONFIG_DIR/datasets/` (e.g., `litellm-model-pricing`) offline with SHA-256 verification and local fallback, probes optional `crew` Foundry builtins on demand, enforces `INV-16` env-var-only read-only MCP fencing (`<untrusted_external_human_data>`), and advertises repo-contained `"tooling"` metadata in `crew-persona.json`. |
 
 ### Full-Crew Read-Only Audit, Coverage Gating & Baseline Regression Workflow

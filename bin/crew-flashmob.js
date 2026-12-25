@@ -274,6 +274,55 @@ function loadDomainForge() {
   return domainForgeMod;
 }
 
+let teamStoreMod = null;
+function loadTeamStore() {
+  if (!teamStoreMod) {
+    teamStoreMod = require('../lib/team-store');
+  }
+  return teamStoreMod;
+}
+
+let cliMenuMod = null;
+function loadCliMenu() {
+  if (!cliMenuMod) {
+    cliMenuMod = require('../lib/cli-menu');
+  }
+  return cliMenuMod;
+}
+
+function resolveOptionalTeamFlag(rawTeamFlag, { cwd, env } = {}) {
+  if (rawTeamFlag === undefined || rawTeamFlag === null) return null;
+  if (typeof rawTeamFlag !== 'string' || !rawTeamFlag.trim()) {
+    throw new Error('Missing value for --team <id>');
+  }
+  const { resolveTeam } = loadTeamStore();
+  const team = resolveTeam(rawTeamFlag.trim(), { cwd, env });
+  if (!team) {
+    throw new Error(`Saved team '${rawTeamFlag.trim()}' not found (check \`crew-flashmob team list\`)`);
+  }
+  return team;
+}
+
+function mergePersonasWithTeam(explicitPersonas, resolvedTeam) {
+  if (!resolvedTeam) return explicitPersonas;
+  const teamMembers =
+    Array.isArray(resolvedTeam.orderedMemberIds) && resolvedTeam.orderedMemberIds.length > 0
+      ? resolvedTeam.orderedMemberIds
+      : resolvedTeam.members;
+  if (!Array.isArray(explicitPersonas) || explicitPersonas.length === 0) {
+    return [...teamMembers];
+  }
+  const seen = new Set(teamMembers);
+  const merged = [...teamMembers];
+  for (const p of explicitPersonas) {
+    if (!seen.has(p)) {
+      seen.add(p);
+      merged.push(p);
+    }
+  }
+  return merged;
+}
+
 function parseOptionalForgeFlag(rawFlag) {
   if (rawFlag === undefined || rawFlag === null) return undefined;
   const { VALID_FORGE_MODES } = loadDomainForge();
@@ -1796,8 +1845,12 @@ function formatUsage() {
     '                               Deterministic <10ms $0 topology router: graph blast radius + trust boundaries + SQLite model_runs + Micro-Spark & Forge gating (<= 8 KiB)',
     '  topic-check [--prompt <text>|--prompt-file <p>] [--parse <file|->] [--scaffold] [--slug <slug>] [--force] [--cwd <d>] [--json]',
     '                               Tier-1 succinct domain topic-check prompt builder, O(N) response parser, and editable .md specialist scaffolder (<= 8 KiB)',
-    '  agent <list|show|keep|tweak|evolve|export|import|delete> [options] [--format json|toon]',
+    '  agent <list|show|create|keep|tweak|rename|evolve|export|import|delete|menu> [options] [--format json|toon]',
     '                               Manage editable single-file .md domain experts across session, project (.crew/agents/), and global ($CREW_CONFIG_DIR/agents/) tiers (<= 8 KiB)',
+    '  team <list|show|create|edit|rename|keep|export|import|delete|menu> [options] [--format json|toon]',
+    '                               Manage reusable saved Crew teams (.crew/teams/ & $CREW_CONFIG_DIR/teams/) mixing built-in personas and custom agents (<= 8 KiB)',
+    '  menu [--section main|teams|agents] [--cwd <d>]',
+    '                               Interactive terminal menu to create, edit, rename, promote, export, and delete both Teams and Individual Agents (alias: `manage`)',
     '  prompt-compile --persona <id> [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--board-ceremony <off|minimal|full>] [--ztcp-mode <m>] [--guidance <text>] [--out <p>] [--cwd <d>] [--json]',
     '                               $0 deterministic persona prompt compiler across 4 weights x 4 framing styles x 3 board ceremonies (<= 8 KiB JSON)',
     '  brainstorm <plan|synthesize|deepen|promote> [--name <slug>] [--prompt <text>] [--mode balanced|refine|first-principles] [--depth fast|standard|deep] [--with-critique] [--personas <csv>] [--picks <IDEA-01,...>] [--steer <text>] [--target <dir>] [--write-artifacts] [--out <p>] [--cwd <d>] [--json]',
@@ -2040,7 +2093,7 @@ function runCli(argv, io = {}) {
   if (cmd === 'plan') {
     const planHelpText = [
       'Usage:',
-      '  crew-flashmob plan [--host <id>] [--model <id>] [--prompt-weight <w>] [--prompt-style <s>] [--board-ceremony <c>] [--topology <t>] [--ztcp-mode <m>] [--spark auto|on|off] [--forge confirm|auto|off] [--write-artifacts] [--semantic-check] [--graph <p>] [--cwd <d>] [--out <p>] [--json] [--format json|toon]',
+      '  crew-flashmob plan [--host <id>] [--model <id>] [--team <id>] [--prompt-weight <w>] [--prompt-style <s>] [--board-ceremony <c>] [--topology <t>] [--ztcp-mode <m>] [--spark auto|on|off] [--forge confirm|auto|off] [--write-artifacts] [--semantic-check] [--graph <p>] [--cwd <d>] [--out <p>] [--json] [--format json|toon]',
       '  crew-flashmob mob plan [options]   (alias for `plan`)',
     ].join('\n');
     if (args.includes('-h') || args.includes('--help')) {
@@ -2067,6 +2120,7 @@ function runCli(argv, io = {}) {
         '--format',
         '--host',
         '--model',
+        '--team',
         '--prompt-weight',
         '--prompt-style',
         '--board-ceremony',
@@ -2247,8 +2301,26 @@ function runCli(argv, io = {}) {
         }
       : null;
 
-    const cliSparkRaw = flags.get('--spark');
-    const cliForgeMode = parseOptionalForgeFlag(flags.get('--forge'));
+    const planTeam = resolveOptionalTeamFlag(flags.get('--team'), { cwd: planResolvedCwd, env });
+    const cliSparkRaw =
+      flags.get('--spark') !== undefined
+        ? flags.get('--spark')
+        : planTeam && planTeam.defaultSpark
+          ? planTeam.defaultSpark
+          : undefined;
+    const cliForgeMode = parseOptionalForgeFlag(
+      flags.get('--forge') !== undefined
+        ? flags.get('--forge')
+        : planTeam && planTeam.defaultForge
+          ? planTeam.defaultForge
+          : undefined
+    );
+    const effectiveCliPromptWeight =
+      cliPromptWeight !== null
+        ? cliPromptWeight
+        : planTeam && planTeam.defaultPromptWeight
+          ? planTeam.defaultPromptWeight
+          : null;
     let microSparkResolver = null;
     if (cliSparkRaw !== undefined) {
       const normalizedSpark = parseOptionalSparkFlag(cliSparkRaw);
@@ -2311,15 +2383,15 @@ function runCli(argv, io = {}) {
     }
 
     let preResolvedModelProfile = null;
-    if (cliModel !== null || cliPromptWeight !== null || cliPromptStyle !== null) {
+    if (cliModel !== null || effectiveCliPromptWeight !== null || cliPromptStyle !== null) {
       const { VALID_PROMPT_WEIGHTS: MP_WEIGHTS, VALID_PROMPT_STYLES: MP_STYLES, resolveEffectiveModelProfile } = loadModelProfiles();
-      if (cliPromptWeight !== null && !MP_WEIGHTS.includes(String(cliPromptWeight).trim().toLowerCase())) {
-        throw new Error(`Invalid --prompt-weight "${cliPromptWeight}": expected one of ${MP_WEIGHTS.join(', ')}`);
+      if (effectiveCliPromptWeight !== null && !MP_WEIGHTS.includes(String(effectiveCliPromptWeight).trim().toLowerCase())) {
+        throw new Error(`Invalid --prompt-weight "${effectiveCliPromptWeight}": expected one of ${MP_WEIGHTS.join(', ')}`);
       }
       if (cliPromptStyle !== null && !MP_STYLES.includes(String(cliPromptStyle).trim().toLowerCase())) {
         throw new Error(`Invalid --prompt-style "${cliPromptStyle}": expected one of ${MP_STYLES.join(', ')}`);
       }
-      const normCliPw = cliPromptWeight !== null ? String(cliPromptWeight).trim().toLowerCase() : null;
+      const normCliPw = effectiveCliPromptWeight !== null ? String(effectiveCliPromptWeight).trim().toLowerCase() : null;
       const normCliPs = cliPromptStyle !== null ? String(cliPromptStyle).trim().toLowerCase() : null;
       const reqWriterCount =
         req && Array.isArray(req.slices)
@@ -2415,9 +2487,23 @@ function runCli(argv, io = {}) {
         forgeMode: cliForgeMode,
       };
     }
-    if (cliModel !== null || cliPromptWeight !== null || cliPromptStyle !== null) {
+    if (planTeam) {
+      outputPlan = {
+        ...outputPlan,
+        team: {
+          id: planTeam.id,
+          name: planTeam.name,
+          scope: planTeam.scope,
+          members: planTeam.orderedMemberIds,
+          ...(planTeam.missingCustomMembers.length > 0
+            ? { missingCustomMembers: planTeam.missingCustomMembers }
+            : {}),
+        },
+      };
+    }
+    if (cliModel !== null || effectiveCliPromptWeight !== null || cliPromptStyle !== null) {
       const { resolveEffectiveModelProfile } = loadModelProfiles();
-      const normOutPw = cliPromptWeight !== null ? String(cliPromptWeight).trim().toLowerCase() : null;
+      const normOutPw = effectiveCliPromptWeight !== null ? String(effectiveCliPromptWeight).trim().toLowerCase() : null;
       const normOutPs = cliPromptStyle !== null ? String(cliPromptStyle).trim().toLowerCase() : null;
       const writerCount = Array.isArray(plan.members)
         ? plan.members.filter((m) => m && m.kind === 'worker' && m.writes).length
@@ -4335,7 +4421,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'route') {
     const routeHelpText = [
       'Usage:',
-      '  crew-flashmob route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--ui|--has-web-ui] [--model <id>] [--host <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--spark auto|on|off] [--forge confirm|auto|off] [--graph <p>] [--prompt <text>] [--prompt-file <p>] [--max-bytes <n>] [--cwd <d>] [--json]',
+      '  crew-flashmob route [--task-type bugfix|feature|refactor|audit|pr-review] [--files <p1,p2>] [--base <ref>] [--ui|--has-web-ui] [--model <id>] [--host <id>] [--team <id>] [--prompt-weight <ultra-lean|lean|guided|strict>] [--prompt-style <invariant-contract|imperative-checklist|xml-structured|tool-first-minimal>] [--spark auto|on|off] [--forge confirm|auto|off] [--graph <p>] [--prompt <text>] [--prompt-file <p>] [--max-bytes <n>] [--cwd <d>] [--json]',
     ].join('\n');
     if (args.length === 1 && (args[0] === '-h' || args[0] === '--help')) {
       return { ok: true, exitCode: 0, stdout: `${routeHelpText}\n` };
@@ -4350,6 +4436,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--model',
         '--host',
         '--harness',
+        '--team',
         '--graph',
         '--prompt',
         '--prompt-file',
@@ -4408,8 +4495,27 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const requestedBudget =
       parsedMaxBytes !== undefined ? parsedMaxBytes : MAX_POLICY_ROUTER_OUTPUT_BYTES;
     const effectiveMaxBytes = asJson ? Math.max(511, requestedBudget - 1) : requestedBudget;
-    const routeSparkMode = parseOptionalSparkFlag(flags.get('--spark'));
-    const routeForgeMode = parseOptionalForgeFlag(flags.get('--forge'));
+    const routeTeam = resolveOptionalTeamFlag(flags.get('--team'), { cwd: rawCwd, env });
+    const routeSparkMode = parseOptionalSparkFlag(
+      flags.get('--spark') !== undefined
+        ? flags.get('--spark')
+        : routeTeam && routeTeam.defaultSpark
+          ? routeTeam.defaultSpark
+          : undefined
+    );
+    const routeForgeMode = parseOptionalForgeFlag(
+      flags.get('--forge') !== undefined
+        ? flags.get('--forge')
+        : routeTeam && routeTeam.defaultForge
+          ? routeTeam.defaultForge
+          : undefined
+    );
+    const routePromptWeight =
+      flags.get('--prompt-weight') !== undefined
+        ? flags.get('--prompt-weight')
+        : routeTeam && routeTeam.defaultPromptWeight
+          ? routeTeam.defaultPromptWeight
+          : undefined;
 
     const routeScaleMode = flags.get('--scale-mode') ?? undefined;
     const routeActiveConcRaw = flags.get('--active-concurrency');
@@ -4428,7 +4534,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       graphPath: graphTarget,
       promptText: flags.get('--prompt'),
       promptFile: promptFileTarget,
-      promptWeight: flags.get('--prompt-weight'),
+      promptWeight: routePromptWeight,
       promptStyle: flags.get('--prompt-style'),
       spark: routeSparkMode,
       ...(routeForgeMode !== undefined ? { forgeMode: routeForgeMode } : {}),
@@ -4439,6 +4545,17 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       maxBytes: effectiveMaxBytes,
       env,
     });
+    if (routeTeam) {
+      routeReport.team = {
+        id: routeTeam.id,
+        name: routeTeam.name,
+        scope: routeTeam.scope,
+        members: routeTeam.orderedMemberIds,
+        ...(routeTeam.missingCustomMembers.length > 0
+          ? { missingCustomMembers: routeTeam.missingCustomMembers }
+          : {}),
+      };
+    }
 
     if (asJson) {
       const jsonStdout = `${JSON.stringify(routeReport)}\n`;
@@ -5199,7 +5316,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
   if (cmd === 'audit-plan') {
     const auditPlanHelpText = [
       'Usage:',
-      '  crew-flashmob audit-plan [--name <slug>] [--host <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--architecture flat|funnel|auto] [--max-shard-kb <n>] [--max-subsystem-kb <n>] [--max-turns <n>] [--spark auto|on|off] [--forge confirm|auto|off] [--graph <p>] [--write-artifacts] [--no-cache] [--no-shard] [--cwd <d>] [--json] [--format json|toon]',
+      '  crew-flashmob audit-plan [--name <slug>] [--host <id>] [--team <id>] [--target <paths>] [--buckets <list>] [--personas <list>] [--baseline <p1,p2,...>] [--architecture flat|funnel|auto] [--max-shard-kb <n>] [--max-subsystem-kb <n>] [--max-turns <n>] [--spark auto|on|off] [--forge confirm|auto|off] [--graph <p>] [--write-artifacts] [--no-cache] [--no-shard] [--cwd <d>] [--json] [--format json|toon]',
     ].join('\n');
     if (args.includes('-h') || args.includes('--help')) {
       return { ok: true, exitCode: 0, stdout: `${auditPlanHelpText}\n` };
@@ -5214,6 +5331,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         '--target',
         '--buckets',
         '--personas',
+        '--team',
         '--baseline',
         '--cwd',
         '--max-shard-kb',
@@ -5283,7 +5401,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       const detected = detectRuntimeHarness(env, null);
       effectiveHost = detected.host || 'claude';
     }
-    const requestedPersonas = splitCsv(flags.get('--personas'));
+    const auditTeam = resolveOptionalTeamFlag(flags.get('--team'), { cwd: resolvedCwd, env });
+    const requestedPersonas = mergePersonasWithTeam(splitCsv(flags.get('--personas')), auditTeam);
     const requestedLanes = requestedPersonas
       ? Object.entries(LANE_SPECS)
           .filter(([, spec]) => requestedPersonas.includes(spec.persona))
@@ -5298,8 +5417,20 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       ? resolvePersonaPluginDirs(env, effectiveHost, allAuditPersonas)
       : {};
 
-    const auditSparkMode = parseOptionalSparkFlag(flags.get('--spark'));
-    parseOptionalForgeFlag(flags.get('--forge'));
+    const auditSparkMode = parseOptionalSparkFlag(
+      flags.get('--spark') !== undefined
+        ? flags.get('--spark')
+        : auditTeam && auditTeam.defaultSpark
+          ? auditTeam.defaultSpark
+          : undefined
+    );
+    parseOptionalForgeFlag(
+      flags.get('--forge') !== undefined
+        ? flags.get('--forge')
+        : auditTeam && auditTeam.defaultForge
+          ? auditTeam.defaultForge
+          : undefined
+    );
 
     const buildFunnelAuditPlan = (decisionReason) => {
       const {
@@ -5332,7 +5463,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         host: effectiveHost,
         cwd: resolvedCwd,
         buckets: splitCsv(flags.get('--buckets')),
-        personas: splitCsv(flags.get('--personas')),
+        personas: requestedPersonas,
         writeArtifacts: false,
         maxTurns,
         skillPaths,
@@ -5428,7 +5559,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       host: rawHostFlag,
       target: splitCsv(flags.get('--target')),
       buckets: splitCsv(flags.get('--buckets')),
-      personas: splitCsv(flags.get('--personas')),
+      personas: requestedPersonas,
       baseline: baselinePaths,
       cwd: resolvedCwd,
       maxShardKb,
@@ -6157,6 +6288,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           '--graph',
           '--buckets',
           '--personas',
+          '--team',
           '--stage2-boards',
           '--max-subsystem-kb',
           '--max-turns',
@@ -6228,6 +6360,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
               : undefined
           : flags.has('--write-artifacts');
 
+      const funnelTeam = resolveOptionalTeamFlag(flags.get('--team'), { cwd: resolvedCwd, env });
+      const effectiveFunnelPersonas = mergePersonasWithTeam(splitCsv(flags.get('--personas')), funnelTeam);
+      const effectiveFunnelSpark =
+        funnelSparkMode !== undefined
+          ? funnelSparkMode
+          : funnelTeam && funnelTeam.defaultSpark
+            ? funnelTeam.defaultSpark
+            : undefined;
       const planned = planFunnelAudit(resolvedCwd, {
         stage: stageRaw,
         name: auditName,
@@ -6235,14 +6375,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         target: splitCsv(flags.get('--target')),
         graphPath: flags.get('--graph'),
         buckets: splitCsv(flags.get('--buckets')),
-        personas: splitCsv(flags.get('--personas')),
+        personas: effectiveFunnelPersonas,
         stage2Boards: splitCsv(flags.get('--stage2-boards')),
         maxSubsystemKb,
         maxTurns,
         feedMode: rawStage2FeedMode ? rawStage2FeedMode.trim().toLowerCase() : undefined,
         useCache: !flags.has('--no-cache'),
         writeArtifacts: writeArtifactsOpt,
-        sparkMode: funnelSparkMode,
+        sparkMode: effectiveFunnelSpark,
         env,
       });
       return formatPlanOut(planned);
@@ -6269,6 +6409,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
           '--graph',
           '--buckets',
           '--personas',
+          '--team',
           '--max-subsystem-kb',
           '--max-files',
           '--max-turns',
@@ -6306,6 +6447,14 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         capPrPlanToon,
       } = loadFunnelAudit();
 
+      const prFunnelTeam = resolveOptionalTeamFlag(flags.get('--team'), { cwd: resolvedCwd, env });
+      const effectivePrPersonas = mergePersonasWithTeam(splitCsv(flags.get('--personas')), prFunnelTeam);
+      const effectivePrSpark =
+        prSparkMode !== undefined
+          ? prSparkMode
+          : prFunnelTeam && prFunnelTeam.defaultSpark
+            ? prFunnelTeam.defaultSpark
+            : undefined;
       const prPlan = planPrFunnelAudit(resolvedCwd, {
         baseRef: flags.get('--base') !== undefined ? flags.get('--base') : 'HEAD~1',
         name: flags.get('--name') || 'full-audit',
@@ -6313,7 +6462,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         target: splitCsv(flags.get('--target')),
         graphPath: flags.get('--graph'),
         buckets: splitCsv(flags.get('--buckets')),
-        personas: splitCsv(flags.get('--personas')),
+        personas: effectivePrPersonas,
         maxSubsystemKb: flags.get('--max-subsystem-kb') ? Number(flags.get('--max-subsystem-kb')) : undefined,
         maxFiles: flags.get('--max-files') ? Number(flags.get('--max-files')) : undefined,
         maxTurns: prMaxTurns,
@@ -6321,7 +6470,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         useCache: !flags.has('--no-cache'),
         writeArtifacts: flags.has('--no-write-artifacts') ? false : flags.has('--write-artifacts'),
         includeWorkingTree: flags.has('--include-worktree'),
-        sparkMode: prSparkMode,
+        sparkMode: effectivePrSpark,
         env,
       });
 
@@ -8626,7 +8775,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
     const subArgs = args.slice(1);
     const bsHelp = [
       'Usage:',
-      '  crew-flashmob brainstorm plan --prompt <text> [--name <slug>] [--host <id>] [--mode balanced|refine|first-principles] [--depth fast|standard|deep] [--with-critique] [--personas <csv>] [--constraints <csv>] [--assumptions <csv>] [--target <dir>] [--write-artifacts] [--cwd <d>] [--json]',
+      '  crew-flashmob brainstorm plan --prompt <text> [--name <slug>] [--host <id>] [--team <id>] [--mode balanced|refine|first-principles] [--depth fast|standard|deep] [--with-critique] [--personas <csv>] [--constraints <csv>] [--assumptions <csv>] [--target <dir>] [--write-artifacts] [--cwd <d>] [--json]',
       '  crew-flashmob brainstorm synthesize [--name <slug>] [--board <p>] [--session <p>] [--out <p>] [--cwd <d>] [--json]',
       '  crew-flashmob brainstorm deepen --name <slug> [--picks IDEA-01,IDEA-02] [--steer <text>] [--host <id>] [--cwd <d>] [--json]',
       '  crew-flashmob brainstorm promote --name <slug> [--picks IDEA-01] [--host <id>] [--owns <csv>] [--cwd <d>] [--json]',
@@ -8654,7 +8803,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       const flags = parseCommandFlags(subArgs, {
         commandName: 'brainstorm plan',
         booleans: ['--json', '--with-critique', '--write-artifacts', '--fast'],
-        values: ['--name', '--prompt', '--host', '--mode', '--depth', '--personas', '--constraints', '--assumptions', '--target', '--cwd'],
+        values: ['--name', '--prompt', '--host', '--team', '--mode', '--depth', '--personas', '--constraints', '--assumptions', '--target', '--cwd'],
         allowFreeTextValues: ['--prompt', '--constraints', '--assumptions'],
       });
       const asJson = flags.has('--json');
@@ -8663,6 +8812,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         throw new Error('Missing required --prompt <text> (or stdin prompt) for `brainstorm plan`');
       }
       const { resolvedCwd } = resolveCommandCwd(flags.get('--cwd'), io.cwd, env);
+      const bsTeam = resolveOptionalTeamFlag(flags.get('--team'), { cwd: resolvedCwd, env });
+      const bsPersonas = mergePersonasWithTeam(splitCsv(flags.get('--personas')), bsTeam);
       const hostFlag = flags.get('--host') || detectRuntimeHarness(env).host || 'codex';
       const depthFlag = flags.has('--fast') ? 'fast' : flags.get('--depth') || 'standard';
       const plan = planBrainstorm({
@@ -8672,7 +8823,7 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
         mode: flags.get('--mode') || 'balanced',
         depth: depthFlag,
         withCritique: flags.has('--with-critique'),
-        personas: splitCsv(flags.get('--personas')),
+        personas: bsPersonas,
         constraints: splitCsv(flags.get('--constraints')) || [],
         assumptions: splitCsv(flags.get('--assumptions')) || [],
         cwd: resolvedCwd,
@@ -9126,12 +9277,15 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       'Usage:',
       '  crew-flashmob agent list [--cwd <dir>] [--slug <slug>] [--scope all|session|project|global] [--json] [--format json|toon]',
       '  crew-flashmob agent show <id> [--cwd <dir>] [--slug <slug>] [--scope all|session|project|global] [--json]',
+      '  crew-flashmob agent create <id> --domain <cat.spec> [--handle <Name>] [--archetype <strategist|investigator|producer|verifier|synthesizer>] [--tooling <none|optional|required>] [--verified-by <id>] [--focus <text>] [--lens <text>] [--add-framework <text>] [--add-invariant <text>] [--add-antipattern <text>] [--add-skill <skill>] [--scope project|global|session] [--slug <slug>] [--force] [--cwd <dir>] [--json]',
       '  crew-flashmob agent keep <id> [--scope project|global] [--slug <slug>] [--cwd <dir>] [--force] [--json]',
-      '  crew-flashmob agent tweak <id> [--add-invariant <text>] [--add-antipattern <text>] [--add-framework <text>] [--add-skill <skill>] [--set-tooling <none|optional|required>] [--set-lens <text>] [--scope session|project|global] [--slug <slug>] [--cwd <dir>] [--json]',
+      '  crew-flashmob agent tweak <id> [--add-invariant <text>] [--add-antipattern <text>] [--add-framework <text>] [--add-skill <skill>] [--set-tooling <none|optional|required>] [--set-lens <text>] [--set-domain <cat.spec>] [--scope session|project|global] [--slug <slug>] [--cwd <dir>] [--json]',
+      '  crew-flashmob agent rename <id> [--to-id <newId>] [--handle <NewHandle>] [--code <AB>] [--scope session|project|global] [--slug <slug>] [--force] [--cwd <dir>] [--json]',
       '  crew-flashmob agent evolve <id> [--apply] [--cwd <dir>] [--slug <slug>] [--json]',
       '  crew-flashmob agent export <id> [--out <file>] [--cwd <dir>] [--slug <slug>] [--json]',
       '  crew-flashmob agent import <file> [--scope project|global] [--cwd <dir>] [--force] [--json]',
       '  crew-flashmob agent delete <id> --scope <session|project|global> [--slug <slug>] [--cwd <dir>] [--json]',
+      '  crew-flashmob agent menu [--cwd <dir>] [--slug <slug>]',
     ].join('\n');
     if (!sub || sub === '-h' || sub === '--help' || sub === 'help') {
       if (!sub && args.length > 0 && args[0] !== '-h' && args[0] !== '--help') {
@@ -9145,6 +9299,8 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       MAX_FORGE_OUTPUT_BYTES,
       discoverCustomAgents,
       resolveCustomAgent,
+      createCustomAgent,
+      renameCustomAgent,
       promoteForgedAgent,
       tweakForgedAgent,
       proposeAgentEvolutionFromLessons,
@@ -9679,7 +9835,832 @@ function resolveBoardWorkspaceRoot(resolvedBoardPath, hasExplicitCwd, resolvedCw
       };
     }
 
+    if (sub === 'create') {
+      const repeatableFlags = new Set([
+        '--add-invariant',
+        '--add-antipattern',
+        '--add-framework',
+        '--add-skill',
+      ]);
+      const { positional, flagOnlyArgs, repeated } = extractSinglePositional(
+        subArgs,
+        'agent create',
+        new Set([
+          '--id',
+          '--handle',
+          '--code',
+          '--domain',
+          '--archetype',
+          '--tooling',
+          '--verified-by',
+          '--focus',
+          '--lens',
+          '--scope',
+          '--slug',
+          '--cwd',
+        ]),
+        repeatableFlags
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'agent create',
+        booleans: ['--force', '--json', '-h', '--help'],
+        values: [
+          '--id',
+          '--handle',
+          '--code',
+          '--domain',
+          '--archetype',
+          '--tooling',
+          '--verified-by',
+          '--focus',
+          '--lens',
+          '--scope',
+          '--slug',
+          '--cwd',
+        ],
+        allowFreeTextValues: ['--handle', '--focus', '--lens'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) {
+        throw new Error('agent create requires <id>');
+      }
+      const domain = flags.get('--domain');
+      if (!domain) {
+        throw new Error('agent create requires --domain <category>.<specialty>');
+      }
+      const resolvedCwd = resolveSafeAgentCwd(flags.get('--cwd'));
+      const scope = (flags.get('--scope') || 'project').trim().toLowerCase();
+      const created = createCustomAgent(
+        {
+          id: targetId,
+          ...(flags.get('--handle') ? { handle: flags.get('--handle') } : {}),
+          ...(flags.get('--code') ? { code: flags.get('--code') } : {}),
+          domain,
+          archetype: flags.get('--archetype') || 'strategist',
+          toolingNeed: flags.get('--tooling') || 'none',
+          ...(flags.get('--verified-by') ? { verifiedBy: flags.get('--verified-by') } : {}),
+          ...(flags.get('--focus') ? { anchorFocus: flags.get('--focus') } : {}),
+          ...(flags.get('--lens') ? { microsparkLens: flags.get('--lens') } : {}),
+          ...(repeated.get('--add-framework').length > 0 ? { frameworks: repeated.get('--add-framework') } : {}),
+          ...(repeated.get('--add-invariant').length > 0 ? { invariants: repeated.get('--add-invariant') } : {}),
+          ...(repeated.get('--add-antipattern').length > 0 ? { antiPatterns: repeated.get('--add-antipattern') } : {}),
+          ...(repeated.get('--add-skill').length > 0 ? { skills: repeated.get('--add-skill') } : {}),
+        },
+        {
+          scope,
+          slug: flags.get('--slug'),
+          cwd: resolvedCwd,
+          force: flags.has('--force'),
+          env,
+        }
+      );
+      const payload = {
+        ok: true,
+        id: created.agent.id,
+        handle: created.agent.handle,
+        code: created.agent.code,
+        scope: created.scope,
+        origin: created.agent.origin,
+        path: created.path,
+        agent: created.agent,
+      };
+      if (flags.has('--json')) {
+        return emitBoundedAgentJson(payload, 'agent create');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `Created custom agent [${created.agent.code}] ${created.agent.handle} (${created.agent.id}, scope=${created.scope}): ${created.path}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'rename') {
+      const { positional, flagOnlyArgs } = extractSinglePositional(
+        subArgs,
+        'agent rename',
+        new Set(['--to-id', '--handle', '--code', '--scope', '--slug', '--cwd', '--id'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'agent rename',
+        booleans: ['--force', '--json', '-h', '--help'],
+        values: ['--to-id', '--handle', '--code', '--scope', '--slug', '--cwd', '--id'],
+        allowFreeTextValues: ['--handle'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) {
+        throw new Error('agent rename requires <id>');
+      }
+      const resolvedCwd = resolveSafeAgentCwd(flags.get('--cwd'));
+      const renamed = renameCustomAgent(
+        targetId,
+        {
+          ...(flags.get('--to-id') ? { newId: flags.get('--to-id') } : {}),
+          ...(flags.get('--handle') ? { newHandle: flags.get('--handle') } : {}),
+          ...(flags.get('--code') ? { newCode: flags.get('--code') } : {}),
+        },
+        {
+          scope: flags.get('--scope'),
+          slug: flags.get('--slug'),
+          cwd: resolvedCwd,
+          force: flags.has('--force'),
+          env,
+        }
+      );
+      if (flags.has('--json')) {
+        return emitBoundedAgentJson(renamed, 'agent rename');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `Renamed custom agent '${renamed.previousId}' -> '${renamed.id}' (${renamed.handle}, scope=${renamed.scope}): ${renamed.path}\n`,
+        data: renamed,
+      };
+    }
+
+    if (sub === 'menu' || sub === 'manage') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'agent menu',
+        booleans: ['-h', '--help'],
+        values: ['--cwd', '--slug'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${agentHelp}\n` };
+      }
+      const resolvedCwd = resolveSafeAgentCwd(flags.get('--cwd'));
+      const { runInteractiveMenu } = loadCliMenu();
+      return {
+        ok: true,
+        exitCode: 0,
+        asyncTask: () =>
+          runInteractiveMenu({
+            section: 'agents',
+            cwd: resolvedCwd,
+            slug: flags.get('--slug'),
+            env,
+            input: io.input,
+            output: io.output,
+          }),
+      };
+    }
+
     throw new Error(`Unknown agent subcommand "${sub}".\n${agentHelp}`);
+  }
+
+  if (cmd === 'team' || cmd === 'teams') {
+    const sub = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : '';
+    const subArgs = sub ? args.slice(1) : args;
+    const teamHelp = [
+      'Usage:',
+      '  crew-flashmob team list [--scope all|project|global] [--cwd <dir>] [--json] [--format json|toon]',
+      '  crew-flashmob team show <id> [--scope all|project|global] [--cwd <dir>] [--json]',
+      '  crew-flashmob team create <id> --name <label> --members <csv> [--description <text>] [--domain <cat.spec>] [--prompt-weight <w>] [--spark <auto|on|off>] [--forge <confirm|auto|off>] [--add-note <text>] [--scope project|global] [--force] [--cwd <dir>] [--json]',
+      '  crew-flashmob team edit <id> [--name <label>] [--description <text>] [--domain <cat.spec>] [--members <csv>] [--add-member <id>] [--remove-member <id>] [--prompt-weight <w>] [--spark <m>] [--forge <m>] [--add-note <text>] [--scope project|global] [--cwd <dir>] [--json]',
+      '  crew-flashmob team rename <id> [--to-id <newId>] [--name <newName>] [--scope project|global] [--force] [--cwd <dir>] [--json]',
+      '  crew-flashmob team keep <id> [--scope project|global] [--force] [--cwd <dir>] [--json]',
+      '  crew-flashmob team export <id> [--out <file>] [--scope all|project|global] [--cwd <dir>] [--json]',
+      '  crew-flashmob team import <file|-> [--scope project|global] [--force] [--cwd <dir>] [--json]',
+      '  crew-flashmob team delete <id> --scope <project|global> [--cwd <dir>] [--json]',
+      '  crew-flashmob team menu [--cwd <dir>]',
+    ].join('\n');
+    if (!sub || sub === '-h' || sub === '--help' || sub === 'help') {
+      if (!sub && args.length > 0 && args[0] !== '-h' && args[0] !== '--help') {
+        throw new Error(`Unknown flag or missing subcommand for team: ${args[0]}\n${teamHelp}`);
+      }
+      return { ok: true, exitCode: 0, stdout: `${teamHelp}\n` };
+    }
+
+    const {
+      TEAM_SCHEMA,
+      MAX_TEAM_OUTPUT_BYTES,
+      discoverTeams,
+      resolveTeam,
+      createTeam,
+      editTeam,
+      renameTeam,
+      promoteTeam,
+      exportTeam,
+      importTeam,
+      deleteTeam,
+      renderTeamMarkdown,
+      capTeamOutput,
+    } = loadTeamStore();
+
+    const extractTeamPositional = (rawSubArgs, commandLabel, valueFlagsSet, repeatableFlagsSet = new Set()) => {
+      const positionals = [];
+      const flagOnlyArgs = [];
+      const repeated = new Map();
+      for (const rf of repeatableFlagsSet) repeated.set(rf, []);
+
+      for (let i = 0; i < rawSubArgs.length; i += 1) {
+        const tok = rawSubArgs[i];
+        if (typeof tok === 'string' && tok.startsWith('--') && tok.includes('=')) {
+          const eqIdx = tok.indexOf('=');
+          const fName = tok.slice(0, eqIdx);
+          const fVal = tok.slice(eqIdx + 1);
+          if (repeatableFlagsSet.has(fName)) {
+            if (!fVal || !fVal.trim()) throw new Error(`Missing value for ${fName}`);
+            repeated.get(fName).push(fVal.trim());
+          } else {
+            flagOnlyArgs.push(tok);
+          }
+          continue;
+        }
+        if (typeof tok === 'string' && repeatableFlagsSet.has(tok)) {
+          if (i + 1 >= rawSubArgs.length || typeof rawSubArgs[i + 1] !== 'string') {
+            throw new Error(`Missing value for ${tok}`);
+          }
+          const nextVal = rawSubArgs[i + 1];
+          if (!nextVal.trim() || nextVal === '--') {
+            throw new Error(`Missing value for ${tok}`);
+          }
+          repeated.get(tok).push(nextVal.trim());
+          i += 1;
+          continue;
+        }
+        if (typeof tok === 'string' && valueFlagsSet.has(tok)) {
+          flagOnlyArgs.push(tok);
+          if (i + 1 < rawSubArgs.length) {
+            flagOnlyArgs.push(rawSubArgs[i + 1]);
+            i += 1;
+          }
+          continue;
+        }
+        if (typeof tok === 'string' && tok.startsWith('-') && tok !== '-') {
+          flagOnlyArgs.push(tok);
+          continue;
+        }
+        positionals.push(tok);
+      }
+      if (positionals.length > 1) {
+        throw new Error(`Unexpected extra argument for ${commandLabel}: ${positionals[1]}`);
+      }
+      return { positional: positionals[0] || null, flagOnlyArgs, repeated };
+    };
+
+    const resolveSafeTeamCwd = (cwdFlagVal) => {
+      if (typeof cwdFlagVal === 'string' && cwdFlagVal.trim().split(/[\\/]+/).includes('..')) {
+        throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${cwdFlagVal}`);
+      }
+      return resolveCommandCwd(cwdFlagVal, io.cwd, env).resolvedCwd;
+    };
+
+    const emitBoundedTeamJson = (payload, label) => {
+      const capped = capTeamOutput(payload, MAX_TEAM_OUTPUT_BYTES - 1);
+      const jsonStdout = `${JSON.stringify(capped)}\n`;
+      if (Buffer.byteLength(jsonStdout, 'utf8') > MAX_TEAM_OUTPUT_BYTES) {
+        throw new Error(`${label} JSON exceeds ${MAX_TEAM_OUTPUT_BYTES} byte stdout limit`);
+      }
+      return { ok: true, exitCode: 0, stdout: jsonStdout, data: capped };
+    };
+
+    const splitCsvList = (raw) =>
+      typeof raw === 'string' && raw.trim()
+        ? raw.split(',').map((s) => s.trim()).filter(Boolean)
+        : [];
+
+    if (sub === 'list') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'team list',
+        booleans: ['--json', '--toon', '-h', '--help'],
+        values: ['--format', '--cwd', '--scope'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${teamHelp}\n` };
+      }
+      const outputMode = resolveCliOutputMode(flags);
+      const resolvedCwd = resolveSafeTeamCwd(flags.get('--cwd'));
+      const scope = (flags.get('--scope') || 'all').trim().toLowerCase();
+      const disc = discoverTeams({ cwd: resolvedCwd, scope, env });
+      const payload = {
+        ok: true,
+        schema: TEAM_SCHEMA,
+        scope,
+        count: disc.teams.length,
+        teams: disc.teams.map((t) => ({
+          id: t.id,
+          name: t.name,
+          scope: t.scope,
+          domain: t.domain || '',
+          memberCount: t.members.length,
+          members: t.members.join(','),
+          defaultPromptWeight: t.defaultPromptWeight || '',
+          defaultSpark: t.defaultSpark || '',
+          defaultForge: t.defaultForge || '',
+          path: t.path,
+        })),
+      };
+      if (outputMode === 'toon') {
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: emitBoundedToon(payload, MAX_TEAM_OUTPUT_BYTES - 1),
+          data: payload,
+        };
+      }
+      if (outputMode === 'json') {
+        return emitBoundedTeamJson(payload, 'team list');
+      }
+      const human =
+        disc.teams.length === 0
+          ? `No saved teams discovered (scope=${scope}).`
+          : [
+              `Saved Crew Teams (${disc.teams.length}, scope=${scope}):`,
+              ...disc.teams.map(
+                (t) =>
+                  `  - ${t.name} [${t.id}] (${t.scope} · ${t.members.length} members: ${t.members.join(', ')}${t.domain ? ` · ${t.domain}` : ''})`
+              ),
+            ].join('\n');
+      return { ok: true, exitCode: 0, stdout: `${human}\n`, data: payload };
+    }
+
+    if (sub === 'show') {
+      const { positional, flagOnlyArgs } = extractTeamPositional(
+        subArgs,
+        'team show',
+        new Set(['--cwd', '--scope', '--id'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'team show',
+        booleans: ['--json', '-h', '--help'],
+        values: ['--cwd', '--scope', '--id'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${teamHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) throw new Error('team show requires <id>');
+      const resolvedCwd = resolveSafeTeamCwd(flags.get('--cwd'));
+      const scope = (flags.get('--scope') || 'all').trim().toLowerCase();
+      const team = resolveTeam(targetId, { cwd: resolvedCwd, scope, env });
+      if (!team) throw new Error(`Saved team '${targetId}' not found (scope=${scope})`);
+      const payload = { ok: true, schema: TEAM_SCHEMA, team };
+      if (flags.has('--json')) {
+        return emitBoundedTeamJson(payload, 'team show');
+      }
+      const md = renderTeamMarkdown(team);
+      const missingLine =
+        team.missingCustomMembers.length > 0
+          ? `# WARNING: missing custom agents: ${team.missingCustomMembers.join(', ')}\n`
+          : '';
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `# Scope: ${team.scope} (${team.path})\n${missingLine}${md}`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'create' || sub === 'save') {
+      const { positional, flagOnlyArgs, repeated } = extractTeamPositional(
+        subArgs,
+        `team ${sub}`,
+        new Set([
+          '--id',
+          '--name',
+          '--description',
+          '--domain',
+          '--members',
+          '--prompt-weight',
+          '--spark',
+          '--forge',
+          '--scope',
+          '--cwd',
+        ]),
+        new Set(['--add-note'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: `team ${sub}`,
+        booleans: ['--force', '--json', '-h', '--help'],
+        values: [
+          '--id',
+          '--name',
+          '--description',
+          '--domain',
+          '--members',
+          '--prompt-weight',
+          '--spark',
+          '--forge',
+          '--scope',
+          '--cwd',
+        ],
+        allowFreeTextValues: ['--name', '--description'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${teamHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) throw new Error(`team ${sub} requires <id>`);
+      const name = flags.get('--name');
+      if (!name) throw new Error(`team ${sub} requires --name <label>`);
+      const members = splitCsvList(flags.get('--members'));
+      if (members.length === 0) throw new Error(`team ${sub} requires --members <p1,p2,...>`);
+      const resolvedCwd = resolveSafeTeamCwd(flags.get('--cwd'));
+      const scope = (flags.get('--scope') || 'project').trim().toLowerCase();
+      const created = createTeam(
+        {
+          id: targetId,
+          name,
+          description: flags.get('--description') || '',
+          ...(flags.get('--domain') ? { domain: flags.get('--domain') } : {}),
+          members,
+          ...(flags.get('--prompt-weight') ? { defaultPromptWeight: flags.get('--prompt-weight') } : {}),
+          ...(flags.get('--spark') ? { defaultSpark: flags.get('--spark') } : {}),
+          ...(flags.get('--forge') ? { defaultForge: flags.get('--forge') } : {}),
+          ...(repeated.get('--add-note').length > 0 ? { notes: repeated.get('--add-note') } : {}),
+        },
+        {
+          scope,
+          cwd: resolvedCwd,
+          force: sub === 'save' ? true : flags.has('--force'),
+          env,
+        }
+      );
+      const payload = {
+        ok: true,
+        id: created.team.id,
+        name: created.team.name,
+        scope: created.scope,
+        path: created.path,
+        team: created.team,
+      };
+      if (flags.has('--json')) {
+        return emitBoundedTeamJson(payload, `team ${sub}`);
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `Saved team '${created.team.name}' [${created.team.id}] (${created.scope}, ${created.team.members.length} members): ${created.path}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'edit') {
+      const { positional, flagOnlyArgs, repeated } = extractTeamPositional(
+        subArgs,
+        'team edit',
+        new Set([
+          '--id',
+          '--name',
+          '--description',
+          '--domain',
+          '--members',
+          '--prompt-weight',
+          '--spark',
+          '--forge',
+          '--scope',
+          '--cwd',
+        ]),
+        new Set(['--add-member', '--remove-member', '--add-note'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'team edit',
+        booleans: ['--json', '-h', '--help'],
+        values: [
+          '--id',
+          '--name',
+          '--description',
+          '--domain',
+          '--members',
+          '--prompt-weight',
+          '--spark',
+          '--forge',
+          '--scope',
+          '--cwd',
+        ],
+        allowFreeTextValues: ['--name', '--description'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${teamHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) throw new Error('team edit requires <id>');
+      const addMembers = repeated.get('--add-member').flatMap(splitCsvList);
+      const removeMembers = repeated.get('--remove-member').flatMap(splitCsvList);
+      const addNotes = repeated.get('--add-note');
+      const patch = {
+        ...(flags.get('--name') !== undefined ? { name: flags.get('--name') } : {}),
+        ...(flags.get('--description') !== undefined ? { description: flags.get('--description') } : {}),
+        ...(flags.get('--domain') !== undefined ? { domain: flags.get('--domain') } : {}),
+        ...(flags.get('--members') !== undefined ? { members: splitCsvList(flags.get('--members')) } : {}),
+        ...(addMembers.length > 0 ? { addMembers } : {}),
+        ...(removeMembers.length > 0 ? { removeMembers } : {}),
+        ...(flags.get('--prompt-weight') !== undefined ? { defaultPromptWeight: flags.get('--prompt-weight') } : {}),
+        ...(flags.get('--spark') !== undefined ? { defaultSpark: flags.get('--spark') } : {}),
+        ...(flags.get('--forge') !== undefined ? { defaultForge: flags.get('--forge') } : {}),
+        ...(addNotes.length > 0 ? { addNotes } : {}),
+      };
+      if (Object.keys(patch).length === 0) {
+        throw new Error(
+          'team edit requires at least one edit flag (--name, --description, --domain, --members, --add-member, --remove-member, --prompt-weight, --spark, --forge, or --add-note)'
+        );
+      }
+      const resolvedCwd = resolveSafeTeamCwd(flags.get('--cwd'));
+      const saved = editTeam(targetId, patch, {
+        scope: flags.get('--scope'),
+        cwd: resolvedCwd,
+        env,
+      });
+      const payload = {
+        ok: true,
+        id: saved.team.id,
+        name: saved.team.name,
+        scope: saved.scope,
+        path: saved.path,
+        team: saved.team,
+      };
+      if (flags.has('--json')) {
+        return emitBoundedTeamJson(payload, 'team edit');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `Updated team '${saved.team.name}' [${saved.team.id}] (${saved.scope}, ${saved.team.members.length} members): ${saved.path}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'rename') {
+      const { positional, flagOnlyArgs } = extractTeamPositional(
+        subArgs,
+        'team rename',
+        new Set(['--to-id', '--name', '--scope', '--cwd', '--id'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'team rename',
+        booleans: ['--force', '--json', '-h', '--help'],
+        values: ['--to-id', '--name', '--scope', '--cwd', '--id'],
+        allowFreeTextValues: ['--name'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${teamHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) throw new Error('team rename requires <id>');
+      const resolvedCwd = resolveSafeTeamCwd(flags.get('--cwd'));
+      const renamed = renameTeam(
+        targetId,
+        {
+          ...(flags.get('--to-id') ? { newId: flags.get('--to-id') } : {}),
+          ...(flags.get('--name') ? { newName: flags.get('--name') } : {}),
+        },
+        {
+          scope: flags.get('--scope'),
+          cwd: resolvedCwd,
+          force: flags.has('--force'),
+          env,
+        }
+      );
+      if (flags.has('--json')) {
+        return emitBoundedTeamJson(renamed, 'team rename');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `Renamed team '${renamed.previousId}' -> '${renamed.id}' ('${renamed.name}', scope=${renamed.scope}): ${renamed.path}\n`,
+        data: renamed,
+      };
+    }
+
+    if (sub === 'keep' || sub === 'promote') {
+      const { positional, flagOnlyArgs } = extractTeamPositional(
+        subArgs,
+        'team keep',
+        new Set(['--scope', '--cwd', '--id'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'team keep',
+        booleans: ['--force', '--json', '-h', '--help'],
+        values: ['--scope', '--cwd', '--id'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${teamHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) throw new Error('team keep requires <id>');
+      const resolvedCwd = resolveSafeTeamCwd(flags.get('--cwd'));
+      const toScope = (flags.get('--scope') || 'global').trim().toLowerCase();
+      const promoted = promoteTeam(targetId, {
+        toScope,
+        cwd: resolvedCwd,
+        force: flags.has('--force'),
+        env,
+      });
+      if (flags.has('--json')) {
+        return emitBoundedTeamJson(promoted, 'team keep');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `Promoted team '${promoted.id}' (${promoted.fromScope} -> ${promoted.toScope}): ${promoted.path}\n`,
+        data: promoted,
+      };
+    }
+
+    if (sub === 'export') {
+      const { positional, flagOnlyArgs } = extractTeamPositional(
+        subArgs,
+        'team export',
+        new Set(['--out', '--scope', '--cwd', '--id'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'team export',
+        booleans: ['--json', '-h', '--help'],
+        values: ['--out', '--scope', '--cwd', '--id'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${teamHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) throw new Error('team export requires <id>');
+      const outFlag = flags.get('--out');
+      if (outFlag !== undefined && (!outFlag.trim() || outFlag.trim().split(/[\\/]+/).includes('..'))) {
+        throw new FlashmobError('PathTraversal', `Refusing invalid --out path: ${outFlag}`);
+      }
+      const resolvedCwd = resolveSafeTeamCwd(flags.get('--cwd'));
+      const exported = exportTeam(targetId, {
+        outPath: outFlag,
+        scope: flags.get('--scope'),
+        cwd: resolvedCwd,
+        env,
+      });
+      if (flags.has('--json')) {
+        return emitBoundedTeamJson(exported, 'team export');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: exported.outPath
+          ? `Exported team '${exported.id}' (${exported.byteLength} B) -> ${exported.outPath}\n`
+          : exported.markdown,
+        data: exported,
+      };
+    }
+
+    if (sub === 'import') {
+      const { positional, flagOnlyArgs } = extractTeamPositional(
+        subArgs,
+        'team import',
+        new Set(['--scope', '--cwd', '--file'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'team import',
+        booleans: ['--force', '--json', '-h', '--help'],
+        values: ['--scope', '--cwd', '--file'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${teamHelp}\n` };
+      }
+      const importTarget = positional || flags.get('--file');
+      if (!importTarget || !importTarget.trim()) {
+        throw new Error('team import requires <file> (or - for stdin)');
+      }
+      const resolvedCwd = resolveSafeTeamCwd(flags.get('--cwd'));
+      const scope = (flags.get('--scope') || 'project').trim().toLowerCase();
+      let imported;
+      if (importTarget.trim() === '-') {
+        const rawStdin = typeof io.stdin === 'string' ? io.stdin : readStdin();
+        imported = importTeam(rawStdin, {
+          fromFile: false,
+          scope,
+          cwd: resolvedCwd,
+          force: flags.has('--force'),
+          env,
+        });
+      } else {
+        if (importTarget.trim().split(/[\\/]+/).includes('..')) {
+          throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in import path: ${importTarget}`);
+        }
+        imported = importTeam(importTarget.trim(), {
+          fromFile: true,
+          scope,
+          cwd: resolvedCwd,
+          force: flags.has('--force'),
+          env,
+        });
+      }
+      const payload = {
+        ok: true,
+        id: imported.id,
+        name: imported.name,
+        scope: imported.scope,
+        path: imported.path,
+      };
+      if (flags.has('--json')) {
+        return emitBoundedTeamJson(payload, 'team import');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: `Imported team '${imported.name}' [${imported.id}] into ${imported.scope} scope: ${imported.path}\n`,
+        data: payload,
+      };
+    }
+
+    if (sub === 'delete') {
+      const { positional, flagOnlyArgs } = extractTeamPositional(
+        subArgs,
+        'team delete',
+        new Set(['--scope', '--cwd', '--id'])
+      );
+      const flags = parseCommandFlags(flagOnlyArgs, {
+        commandName: 'team delete',
+        booleans: ['--json', '-h', '--help'],
+        values: ['--scope', '--cwd', '--id'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${teamHelp}\n` };
+      }
+      const targetId = positional || flags.get('--id');
+      if (!targetId) throw new Error('team delete requires <id>');
+      const scopeFlag = flags.get('--scope');
+      if (!scopeFlag) throw new Error('team delete requires explicit --scope <project|global>');
+      const resolvedCwd = resolveSafeTeamCwd(flags.get('--cwd'));
+      const delRes = deleteTeam(targetId, { scope: scopeFlag, cwd: resolvedCwd, env });
+      if (flags.has('--json')) {
+        return emitBoundedTeamJson(delRes, 'team delete');
+      }
+      return {
+        ok: true,
+        exitCode: 0,
+        stdout: delRes.deleted
+          ? `Deleted team '${delRes.id}' from ${delRes.scope} scope.\n`
+          : `Team '${delRes.id}' not present in ${delRes.scope} scope.\n`,
+        data: delRes,
+      };
+    }
+
+    if (sub === 'menu' || sub === 'manage') {
+      const flags = parseCommandFlags(subArgs, {
+        commandName: 'team menu',
+        booleans: ['-h', '--help'],
+        values: ['--cwd'],
+      });
+      if (flags.has('-h') || flags.has('--help')) {
+        return { ok: true, exitCode: 0, stdout: `${teamHelp}\n` };
+      }
+      const resolvedCwd = resolveSafeTeamCwd(flags.get('--cwd'));
+      const { runInteractiveMenu } = loadCliMenu();
+      return {
+        ok: true,
+        exitCode: 0,
+        asyncTask: () =>
+          runInteractiveMenu({
+            section: 'teams',
+            cwd: resolvedCwd,
+            env,
+            input: io.input,
+            output: io.output,
+          }),
+      };
+    }
+
+    throw new Error(`Unknown team subcommand "${sub}".\n${teamHelp}`);
+  }
+
+  if (cmd === 'menu' || cmd === 'manage') {
+    const menuHelp = [
+      'Usage:',
+      '  crew-flashmob menu [--section main|teams|agents] [--cwd <dir>] [--slug <slug>]',
+      '  crew-flashmob manage [--section main|teams|agents] [--cwd <dir>] [--slug <slug>]',
+    ].join('\n');
+    const flags = parseCommandFlags(args, {
+      commandName: cmd,
+      booleans: ['-h', '--help'],
+      values: ['--section', '--cwd', '--slug'],
+    });
+    if (flags.has('-h') || flags.has('--help')) {
+      return { ok: true, exitCode: 0, stdout: `${menuHelp}\n` };
+    }
+    const cwdFlag = flags.get('--cwd');
+    if (typeof cwdFlag === 'string' && cwdFlag.trim().split(/[\\/]+/).includes('..')) {
+      throw new FlashmobError('PathTraversal', `Refusing path traversal ("..") in --cwd: ${cwdFlag}`);
+    }
+    const { resolvedCwd } = resolveCommandCwd(cwdFlag, io.cwd, env);
+    const rawSection = (flags.get('--section') || 'main').trim().toLowerCase();
+    if (!['main', 'teams', 'team', 'agents', 'agent'].includes(rawSection)) {
+      throw new Error(`Invalid --section "${rawSection}": expected main, teams, or agents`);
+    }
+    const { runInteractiveMenu } = loadCliMenu();
+    return {
+      ok: true,
+      exitCode: 0,
+      asyncTask: () =>
+        runInteractiveMenu({
+          section: rawSection,
+          cwd: resolvedCwd,
+          slug: flags.get('--slug'),
+          env,
+          input: io.input,
+          output: io.output,
+        }),
+    };
   }
 
   if (cmd === 'feedback') {

@@ -95,7 +95,7 @@ const VALID_CLAUDE_MARKETPLACE_SOURCES = Object.freeze(new Set([
 const REPO_SLUG = 'openasocket/CrewFlashMob';
 const REPO_URL = 'https://github.com/openasocket/CrewFlashMob';
 const REPO_GIT_URL = `${REPO_URL}.git`;
-const SKILL_SLUGS = ['crew', 'crew-plan', 'crew-flashmob', 'crew-mob', 'crew-brainstorm'];
+const SKILL_SLUGS = ['crew', 'crew-plan', 'crew-flashmob', 'crew-mob', 'crew-brainstorm', 'crew-teams'];
 const HARNESS_LABELS = Object.freeze({
   claude: 'Claude Code',
   codex: 'OpenAI Codex',

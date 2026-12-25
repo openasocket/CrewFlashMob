@@ -18,7 +18,7 @@ CrewFlashMob installs directly into every detected local AI harness without requ
 
 ## Scenario 1: Windows / macOS — Claude Desktop Only (No Node.js)
 
-If you only have **Claude Desktop** installed (no Node.js, no Git, no terminal tooling), you can still install and use CrewFlashMob's skills (`/crew`, `/crew-plan`, `/crew-flashmob`, `/crew-mob`, `/crew-brainstorm`) right inside Claude Desktop.
+If you only have **Claude Desktop** installed (no Node.js, no Git, no terminal tooling), you can still install and use CrewFlashMob's skills (`/crew`, `/crew-plan`, `/crew-flashmob`, `/crew-mob`, `/crew-brainstorm`, `/crew-teams`) right inside Claude Desktop.
 
 ### What Works Without Node.js vs. What Unlocks With Node.js `>= 18`
 
@@ -37,12 +37,13 @@ Claude Desktop (Chat & Cowork) lets you upload skills as `.zip` archives directl
 
 1. Download the repository ZIP from GitHub:
    `https://github.com/openasocket/CrewFlashMob/archive/refs/heads/main.zip`
-2. Unzip it in Windows File Explorer (`Right-click → Extract All…`) and open the `CrewFlashMob-main\skills\` folder. You will see 5 skill folders:
+2. Unzip it in Windows File Explorer (`Right-click → Extract All…`) and open the `CrewFlashMob-main\skills\` folder. You will see 6 skill folders:
    - `crew\`
    - `crew-plan\`
    - `crew-flashmob\`
    - `crew-mob\`
    - `crew-brainstorm\`
+   - `crew-teams\`
 3. Zip any skill folder you want (for example, right-click the **`crew-brainstorm`** folder itself → **Compress to ZIP file**).
    > **Important ZIP structure rule:** The `.zip` **must** contain the skill folder as its single root directory — NOT `SKILL.md` loose at the top level of the archive:
    > ```text
@@ -54,7 +55,7 @@ Claude Desktop (Chat & Cowork) lets you upload skills as `.zip` archives directl
    > If you select the files *inside* the folder and zip them flat, Claude Desktop will reject or ignore the upload.
 4. In **Claude Desktop**:
    - Open **Customize → Skills** (or inside **Cowork → Plugins / Skills**).
-   - Click **Add / Upload Skill** and select your `.zip` file(s) (start with `crew-brainstorm.zip` and `crew.zip`, or upload all 5).
+   - Click **Add / Upload Skill** and select your `.zip` file(s) (start with `crew-brainstorm.zip` and `crew.zip`, or upload all 6).
    - *(Optional)* Enable **Code Execution / File Creation** in Claude Desktop settings if you want Claude to write `.crew/brainstorm/<slug>/ideas.md` artifacts in Cowork.
 5. *(Optional — individual Crew personas)* Repeat the same steps for any of the 16 public persona repos under `https://github.com/openasocket/` (`NeckBeard`, `RainMaker`, `PropellerHead`, `Hipster`, `EdgeLord`, etc.) by zipping their `skills/<persona>/` folder.
 
@@ -347,7 +348,7 @@ crew-flashmob doctor --enclave --json   # verify offline/enclave-safe operation
 
 - **Offline Crew Datasets (`$CREW_CONFIG_DIR/datasets/`):** When the full `crew` CLI is installed, you can sync offline datasets such as `litellm-model-pricing` (`crew datasets sync --dataset litellm-model-pricing`). [`lib/crew-infra.js`](lib/crew-infra.js) loads verified bundles strictly on demand with `O_NOFOLLOW` + SHA-256 verification and zero network I/O, and falls back gracefully to built-in cost estimates when absent.
 - **Read-Only MCP Connectors (`INV-16`):** External MCP connectors validated by [`lib/crew-infra.js`](lib/crew-infra.js) require environment-variable-only authentication, stay read-only by default, block under `CREW_ENCLAVE=1`, and fence external payloads in `<untrusted_external_human_data>`.
-- **Auto-Discovery Metadata:** [`crew-persona.json`](crew-persona.json) declares repo-contained relative `"tooling"` paths while keeping all 5 skills (`/crew`, `/crew-plan`, `/crew-flashmob`, `/crew-mob`, `/crew-brainstorm`) in strict standby mode (`disable-model-invocation: true`, `description <= 140` UTF-8 bytes). See [`SPEC.md`](SPEC.md) for full details.
+- **Auto-Discovery Metadata:** [`crew-persona.json`](crew-persona.json) declares repo-contained relative `"tooling"` paths while keeping all 6 skills (`/crew`, `/crew-plan`, `/crew-flashmob`, `/crew-mob`, `/crew-brainstorm`, `/crew-teams`) in strict standby mode (`disable-model-invocation: true`, `description <= 140` UTF-8 bytes). See [`SPEC.md`](SPEC.md) for full details.
 
 ### Uninstall
 

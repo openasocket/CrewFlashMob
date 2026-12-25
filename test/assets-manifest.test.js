@@ -30,7 +30,7 @@ test('crew-persona.json satisfies Crew Universe schema v1 invariants and version
   assert.ok(['dual-adaptive', 'dark-only', 'multi-theme'].includes(persona.themePosture));
   assert.ok(Array.isArray(persona.alterEgos) && persona.alterEgos.length >= 1 && persona.alterEgos.length <= 8);
   assert.ok(Array.isArray(persona.gates) && persona.gates.length >= 1 && persona.gates.length <= 8);
-  assert.deepEqual(persona.skills, ['crew', 'crew-plan', 'crew-flashmob', 'crew-mob', 'crew-brainstorm']);
+  assert.deepEqual(persona.skills, ['crew', 'crew-plan', 'crew-flashmob', 'crew-mob', 'crew-brainstorm', 'crew-teams']);
   assert.equal(fs.existsSync(path.join(ROOT, persona.installerScript)), true);
   assert.deepEqual(persona.installerTargets, {
     schemaVersion: 1,

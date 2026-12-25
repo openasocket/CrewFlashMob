@@ -604,7 +604,7 @@ test('ZTCP GATE 5: coordinator SKILL.md files enforce crew-graph + all 6 ZTCP pr
   assert.match(mobSkill, /autofix.*opt-in|\(opt-in\).*autofix/is, 'skills/crew-flashmob/SKILL.md must mark #7 autofix opt-in');
 
   // Guard total skill bytes so standby / JIT skill reads cannot silently bloat context
-  const skillDirs = ['crew', 'crew-plan', 'crew-flashmob', 'crew-mob', 'crew-brainstorm'];
+  const skillDirs = ['crew', 'crew-plan', 'crew-flashmob', 'crew-mob', 'crew-brainstorm', 'crew-teams'];
   for (const slug of skillDirs) {
     const raw = fs.readFileSync(path.join(REPO_ROOT, 'skills', slug, 'SKILL.md'), 'utf8');
     assert.match(raw, /^---\r?\n[\s\S]*?disable-model-invocation:\s*true/m, `${slug}/SKILL.md must stay in standby`);

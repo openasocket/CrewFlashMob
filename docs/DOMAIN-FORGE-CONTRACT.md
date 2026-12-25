@@ -8,11 +8,14 @@ tags:
   - personas
   - privacy-first-telemetry
 related:
+  - '[[AGENT-FORGE-AND-TEAMS]]'
   - '[[LIMITS-AND-CAPS]]'
   - '[[BRAINSTORM-MICROSPARK-CONTRACT]]'
 ---
 
 # Dynamic Domain Expert Forge & Privacy-First Feedback — Canonical Architecture Contract
+
+> **Looking for the practical walkthrough?** See [`docs/AGENT-FORGE-AND-TEAMS.md`](AGENT-FORGE-AND-TEAMS.md) for plain-English guidance on when and how to use Agent Forge, individual custom agents (`crew-flashmob agent create|keep|tweak|rename|evolve`), saved reusable teams (`crew-flashmob team`, `--team <id>`), and the interactive CLI menu (`crew-flashmob menu`, `/crew-teams`).
 
 This specification is the single source of truth for CrewFlashMob's **Dynamic Domain Expert Forge**, **Editable Single-File Markdown Persona Schema (`crew.agent.v1`)**, **Smart Archetype Verifier Pairing**, **3-Tier Overlay Registry**, **Full Crew Subsystem Integration**, and **Privacy-First Demand Telemetry & Voluntary Nominations**.
 

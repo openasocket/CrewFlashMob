@@ -339,7 +339,7 @@ test('all skills/*/SKILL.md and sibling openai.yaml satisfy minimal standby cont
   }
   skillNames.sort();
 
-  assert.deepEqual(skillNames, ['crew', 'crew-brainstorm', 'crew-flashmob', 'crew-mob', 'crew-plan']);
+  assert.deepEqual(skillNames, ['crew', 'crew-brainstorm', 'crew-flashmob', 'crew-mob', 'crew-plan', 'crew-teams']);
 
   for (const skillName of skillNames) {
     const skillDir = path.join(skillsDir, skillName);

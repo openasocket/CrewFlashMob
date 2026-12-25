@@ -24,9 +24,11 @@ Inspect the first argument or user intent and follow the matching skill:
    - Run `crew-flashmob status` (auto-detecting installed personas across harnesses + `$CREW_CONFIG_DIR/registry/personas`, active `.crew/flashmob/*/board.md` boards, and the detected runtime harness) and report concisely.
 4. **`report` (`/crew report [goal or target]`):**
    - Run `crew-flashmob audit-plan --write-artifacts --json` to batch installed Crew personas into read-only waves (`<= 8` slices/wave, `writes: false`) with resolved `skillPath` direct-`Read` briefs, run each wave with explicit file/line coverage floors so agents post compact `FINDING | ...` lines to `board.md`, then run `crew-flashmob report --boards <p1,p2> --out <md> --html <html> --assets-dir <dir>` to aggregate bucketed findings, executive SVG/HTML risk visuals, **and the `$0` deterministic companion `*-remediation.md` Agent Remediation Playbook** (standalone for any security/risk agent: `crew-flashmob remediate --boards|--report|--sarif|--stdin --out <md> --json` — never burn LLM tokens hand-formatting remediation Markdown).
-5. **Ensemble activation verbs (`on`, `off`, `enable`, `disable`, `lite`, `full`, `paranoid`):**
+5. **`teams`, `agents`, or `manage` (`/crew teams`, `/crew agents`, `/crew manage`):**
+   - Read and follow the installed `crew-teams` skill (`../crew-teams/SKILL.md`) to list, create, edit, rename, promote, export/import, or delete reusable Crew teams (`crew-flashmob team ...`, `--team <id>`) and individual custom/forged agents (`crew-flashmob agent ...`), or launch the interactive terminal menu (`crew-flashmob menu`).
+6. **Ensemble activation verbs (`on`, `off`, `enable`, `disable`, `lite`, `full`, `paranoid`):**
    - Defer to the installed Crew personas' session activation hooks (`hooks/activation.js`); do not start a flashmob.
-6. **General multi-persona request (no explicit subcommand):**
+7. **General multi-persona request (no explicit subcommand):**
    - If the task is exploratory or risky, plan first using the installed `crew-plan` skill (`../crew-plan/SKILL.md`) and ask for go-ahead.
    - If the user explicitly asked to execute in parallel across personas, run the installed `crew-flashmob` skill (`../crew-flashmob/SKILL.md`).
 
